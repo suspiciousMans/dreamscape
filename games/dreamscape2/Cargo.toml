@@ -1,0 +1,26 @@
+[package]
+name = "dreamscape2"
+version = "0.1.0"
+edition = "2021"
+# Proprietary — see ../../LICENSE. Not a crates.io crate.
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+name = "dreamscape2"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dreamscape2"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../../engine" }
+sdl2 = { workspace = true }
+glam = { workspace = true }
+hecs = { workspace = true }
+anyhow = "1.0"
+log = "0.4"
+env_logger = "0.11"
+serde = { workspace = true }
+ron = { workspace = true }
