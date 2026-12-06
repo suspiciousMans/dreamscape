@@ -139,6 +139,14 @@ impl Flow {
             let mut r = Rng::new(seed);
             run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
         }
+        // Who you are this run.
+        let form = self.save.booklet.form;
+        if form.unlocked(&self.save.booklet.codex()) {
+            run.form = form;
+            if let Some(a) = form.start_ability() {
+                run.abilities[0] = Some(a);
+            }
+        }
         // The relic you carry, and the day you came back.
         if let Some(rel) = self.save.equipped_relic().cloned() {
             run.relic_fx = rel.effect;
@@ -455,6 +463,24 @@ impl Flow {
         let p = self.picks[i];
         let run = self.run.as_mut().unwrap();
         let banked = run.take(p);
+        if let Pick::Pact(pact) = p {
+            let owed = crate::pacts::effects(&[pact]).owed_dust;
+            if owed > 0 {
+                match crate::pacts::owed_payment(self.save.booklet.dust.max(0) as u32) {
+                    crate::pacts::OwedPayment::Dust(n) => {
+                        self.save.booklet.dust -= n as i32;
+                        self.toast("PACT: OWED", format!("-{n} dust"), 2.0);
+                    }
+                    crate::pacts::OwedPayment::LoseCard => {
+                        let lost = run.boons.pop();
+                        self.toast("PACT: OWED", lost.map_or("nothing to take".to_string(), |b| format!("lost {}", b.name())), 2.0);
+                    }
+                }
+            } else {
+                self.toast(format!("PACT: {}", pact.name().to_uppercase()), pact.desc(), 2.5);
+            }
+        }
+        let run = self.run.as_mut().unwrap();
         run.nerve = run.nerve.min(run.nerve_max());
         if banked {
             self.toast("A SHARD, BANKED", "", 2.0);
@@ -465,7 +491,7 @@ impl Flow {
 
     pub fn reroll(&mut self) {
         let run = self.run.as_mut().unwrap();
-        if self.screen != Screen::Pick || run.rerolls == 0 {
+        if self.screen != Screen::Pick || run.rerolls == 0 || run.pact_fx().no_reroll_skip {
             self.sfx.push(Sfx::Deny);
             return;
         }
@@ -481,8 +507,17 @@ impl Flow {
             return;
         }
         let run = self.run.as_mut().unwrap();
-        run.dust_bonus += 5;
-        self.toast("SKIPPED", "+5 dust", 1.5);
+        let fx = run.pact_fx();
+        if fx.no_reroll_skip {
+            self.sfx.push(Sfx::Deny);
+            return;
+        }
+        if fx.skip_pays_nothing {
+            self.toast("SKIPPED", "sleepless: nothing", 1.5);
+        } else {
+            run.dust_bonus += 5;
+            self.toast("SKIPPED", "+5 dust", 1.5);
+        }
         self.after_pick();
     }
 
@@ -828,5 +863,48 @@ mod tests {
         g.continue_run();
         assert_eq!(g.deck.as_ref().unwrap().total(), 5);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pacts_bind_and_pay() {
+        let mut f = Flow::new(None);
+        f.start_run(false, 0, false, Some(5));
+        let run = f.run.as_mut().unwrap();
+        let before = (run.need, run.dust_mul(), run.difficulty());
+        f.screen = Screen::Pick;
+        f.picks = vec![Pick::Pact(crate::pacts::Pact::ShortFuse), Pick::Pact(crate::pacts::Pact::TheLongWay)];
+        f.choose_pick(0);
+        f.screen = Screen::Pick;
+        f.choose_pick(1);
+        let run = f.run.as_ref().unwrap();
+        assert_eq!(run.need, before.0 + 1);
+        assert!(run.dust_mul() > before.1 * 1.4);
+        assert!(run.difficulty() > before.2);
+    }
+
+    #[test]
+    fn no_regrets_forbids_reroll_and_skip() {
+        let mut f = Flow::new(None);
+        f.start_run(false, 0, false, Some(6));
+        f.run.as_mut().unwrap().pacts.push(crate::pacts::Pact::NoRegrets);
+        f.screen = Screen::Pick;
+        let rr = f.run.as_ref().unwrap().rerolls;
+        f.reroll();
+        assert_eq!(f.run.as_ref().unwrap().rerolls, rr);
+        f.skip_pick();
+        assert_eq!(f.screen, Screen::Pick);
+    }
+
+    #[test]
+    fn a_form_starts_with_its_gift() {
+        let mut f = Flow::new(None);
+        f.save.booklet.nightmares = 1;
+        f.save.booklet.form = crate::forms::Form::Ember;
+        f.start_run(false, 0, false, Some(7));
+        assert_eq!(f.run.as_ref().unwrap().abilities[0], Some(crate::run::Ability::Dash));
+        let mut g = Flow::new(None);
+        g.save.booklet.form = crate::forms::Form::Hare;
+        g.start_run(false, 0, false, Some(7));
+        assert_eq!(g.run.as_ref().unwrap().form, crate::forms::Form::Crystal);
     }
 }

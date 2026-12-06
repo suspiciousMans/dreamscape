@@ -84,6 +84,22 @@ pub struct Booklet {
     pub ascension_unlocked: u8,
     pub achievements: Vec<String>,
     pub total_kills: u32,
+    /// Fastest short wake, in seconds.
+    #[serde(default)]
+    pub fastest_wake: Option<u32>,
+    /// Who the dreamer is this run.
+    #[serde(default)]
+    pub form: crate::forms::Form,
+}
+
+impl Booklet {
+    /// More than one form is open.
+    pub fn codex_open(&self) -> bool {
+        crate::forms::ALL.iter().filter(|f| f.unlocked(&self.codex())).count() > 1
+    }
+    pub fn codex(&self) -> crate::forms::Codex {
+        crate::forms::Codex { fastest_wake: self.fastest_wake, deepest_long: self.best_long, nightmares_beaten: self.nightmares, dreams: self.codex_dreams.len(), wakes: self.wakes }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -291,6 +307,10 @@ impl Booklet {
         self.dust += dust;
         self.runs += 1;
         self.wakes += 1;
+        if !run.long && run.stats.deeper == 0 {
+            let s = run.stats.seconds as u32;
+            self.fastest_wake = Some(self.fastest_wake.map_or(s, |f| f.min(s)));
+        }
         self.nightmares += run.stats.nightmares;
         self.deepers += run.stats.deeper;
         self.total_kills += run.stats.kills;

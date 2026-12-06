@@ -320,6 +320,8 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v.push(Row { label: "TODAY'S DREAM".into(), value: done.map(|d| format!("best {d}")).unwrap_or_else(|| f.date.clone()), enabled: true });
     let deck_n = f.deck_card_ids().len();
     v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< ON: {deck_n} cards >") } else { "< OFF >".into() }, enabled: !b.cards.is_empty() });
+    let fm = b.form;
+    v.push(Row { label: "FORM".into(), value: format!("< {} >", fm.label()), enabled: b.codex_open() });
     v.push(Row { label: "LUCID STORE".into(), value: format!("{} dust", b.dust), enabled: true });
     v.push(Row { label: "BOOKLET".into(), value: format!("{} cards", b.cards.len()), enabled: true });
     v.push(Row { label: "CODEX".into(), value: String::new(), enabled: true });
@@ -372,6 +374,7 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let r = Rect::from_min_size(Pos2::new(x, 150.0 * u + lift), Vec2::new(cw, 330.0 * u));
         let col = match pk {
             Pick::Cursed(..) => RED,
+            Pick::Pact(_) => GOLD,
             _ => rarity_color(pk.rarity()),
         };
         panel(p, r, a(col, if sel { 1.0 } else { 0.55 }), u);
@@ -381,6 +384,7 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let (kind, name_col) = match pk {
             Pick::Ability(_) => ("ABILITY", CYAN),
             Pick::Cursed(..) => ("CURSED", RED),
+            Pick::Pact(_) => ("PACT", GOLD),
             Pick::Boon(_) => ("UPGRADE", PAPER),
         };
         text(p, r.left_top() + Vec2::new(14.0 * u, 12.0 * u), Align2::LEFT_TOP, &format!("{}  ·  {}", i + 1, kind), 20.0 * u, a(col, 0.9));
@@ -391,10 +395,14 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     // Footer.
     let mut hint = format!("left/right choose   ENTER take");
-    if run.rerolls > 0 {
-        hint += &format!("   R reroll ({} left)", run.rerolls);
+    if run.pact_fx().no_reroll_skip {
+        hint += "   (no regrets: no reroll, no skip)";
+    } else {
+        if run.rerolls > 0 {
+            hint += &format!("   R reroll ({} left)", run.rerolls);
+        }
+        hint += "   X skip for 5 dust";
     }
-    hint += "   X skip for 5 dust";
     text(p, Pos2::new(m.w * 0.5, 510.0 * u), Align2::CENTER_TOP, &hint, 24.0 * u, a(PAPER, 0.8));
     // The build so far.
     let mut line = String::new();

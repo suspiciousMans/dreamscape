@@ -7,7 +7,9 @@ mod deck;
 mod dream;
 mod flow;
 mod gfx;
+mod forms;
 mod meta;
+mod pacts;
 mod rng;
 mod relics;
 mod retention;
@@ -209,6 +211,12 @@ impl Dreamscape {
                     let max = f.save.booklet.ascension_unlocked as i32;
                     f.title_asc = (f.title_asc as i32 + dx).clamp(0, max) as u8;
                     f.sfx.push(Sfx::Select);
+                }
+                "FORM" => {
+                    let c = f.save.booklet.codex();
+                    f.save.booklet.form = f.save.booklet.form.cycle(&c, dx);
+                    f.sfx.push(Sfx::Select);
+                    f.persist();
                 }
                 "DECK" if !f.save.booklet.cards.is_empty() => {
                     f.save.deck_on = !f.save.deck_on;

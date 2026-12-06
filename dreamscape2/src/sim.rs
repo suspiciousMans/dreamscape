@@ -43,6 +43,8 @@ pub struct Mods {
     pub boss_hp: i32,
     pub strike_bonus: i32,
     pub grace: f32,
+    /// How far foes notice you (pacts).
+    pub alert: f32,
 }
 
 impl Mods {
@@ -58,10 +60,12 @@ impl Mods {
         }
         speed *= 0.9f32.powi(banes(Bane::Heavy));
         speed *= 1.0 + run.relic_fx.speed_pct as f32 / 100.0;
+        speed *= run.form.speed_mult() * run.pact_fx().player_speed_mult;
         if run.perks.iter().any(|p| p == "long_stride") {
             speed *= 1.08;
         }
         let mut sight = 14.0 * 1.25f32.powi(run.count(Boon::WideEyes)) * 0.8f32.powi(banes(Bane::Dim));
+        sight *= run.form.sight_mult();
         if twists.contains(&Twist::Blackout) {
             sight *= 0.55;
         }
@@ -102,6 +106,7 @@ impl Mods {
             boss_hp: run.asc().boss_hp,
             strike_bonus: run.relic_dmg,
             grace: 0.25 * run.relic_fx.grace_bonus as f32,
+            alert: run.pact_fx().alert_mult,
         }
     }
     pub fn plain() -> Mods {
@@ -1211,7 +1216,7 @@ impl Sim {
                     self.foes[i].beam = t * 0.9 * speed.min(1.5) + self.foes[i].spawn.phase;
                     let to = Vec2::new(ppos.x - self.foes[i].pos.x, ppos.z - self.foes[i].pos.z);
                     let d = to.length();
-                    if d < self.sight() * 0.9 && d > 0.1 {
+                    if d < self.sight() * 0.9 * self.mods.alert && d > 0.1 {
                         let ang = to.y.atan2(to.x);
                         let mut diff_a = (ang - self.foes[i].beam).rem_euclid(std::f32::consts::TAU);
                         if diff_a > std::f32::consts::PI {
@@ -1258,7 +1263,7 @@ impl Sim {
         for a in alerts {
             self.events.push(Ev::Seen);
             for f in self.foes.iter_mut() {
-                if f.kind == FoeKind::Pacer && (f.pos - a).length() < 14.0 {
+                if f.kind == FoeKind::Pacer && (f.pos - a).length() < 14.0 * self.mods.alert {
                     f.alert = 4.0;
                 }
             }

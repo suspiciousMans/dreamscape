@@ -323,6 +323,8 @@ pub enum Pick {
     Ability(Ability),
     /// Strong, with a price.
     Cursed(Boon, Bane),
+    /// A run-long rule that pays dust at wake.
+    Pact(crate::pacts::Pact),
 }
 
 impl Pick {
@@ -331,6 +333,7 @@ impl Pick {
             Pick::Boon(b) => b.name().to_string(),
             Pick::Ability(a) => a.name().to_string(),
             Pick::Cursed(b, _) => format!("{} (CURSED)", b.name()),
+            Pick::Pact(p) => format!("PACT: {}", p.name().to_uppercase()),
         }
     }
     pub fn text(&self) -> String {
@@ -338,6 +341,7 @@ impl Pick {
             Pick::Boon(b) => b.text().to_string(),
             Pick::Ability(a) => a.text().to_string(),
             Pick::Cursed(b, c) => format!("{} But: {}", b.text(), c.text()),
+            Pick::Pact(p) => format!("{} Pays +{}% dust at wake.", p.desc(), (p.bonus() * 100.0).round() as i32),
         }
     }
     pub fn rarity(&self) -> Rarity {
@@ -345,6 +349,7 @@ impl Pick {
             Pick::Boon(b) => b.rarity(),
             Pick::Ability(_) => Rarity::Rare,
             Pick::Cursed(b, _) => b.rarity().max_rare(),
+            Pick::Pact(_) => Rarity::Rare,
         }
     }
 }
@@ -539,6 +544,11 @@ pub struct Run {
     pub relic_reach: f32,
     #[serde(default)]
     pub relic_dmg: i32,
+    /// Pacts taken this run, and who the dreamer is.
+    #[serde(default)]
+    pub pacts: Vec<crate::pacts::Pact>,
+    #[serde(default)]
+    pub form: crate::forms::Form,
 }
 
 impl Run {
@@ -547,7 +557,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0,
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(),
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;
@@ -595,13 +605,16 @@ impl Run {
         }
         v
     }
+    pub fn pact_fx(&self) -> crate::pacts::Effects {
+        crate::pacts::effects(&self.pacts)
+    }
     pub fn dust_mul(&self) -> f32 {
         let mut m = 1.0 + 0.15 * self.count(Boon::DustHoarder) as f32;
         m *= 0.75f32.powi(self.banes.iter().filter(|b| **b == Bane::Thin).count() as i32);
         if self.perks.iter().any(|p| p == "dust_magnet") {
             m *= 1.2;
         }
-        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0)
+        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0) * (1.0 + crate::pacts::dust_bonus(&self.pacts))
     }
     /// How hard foes press at this depth.
     pub fn difficulty(&self) -> f32 {
@@ -610,6 +623,7 @@ impl Run {
         let mut f = base * self.asc().foe_speed;
         f *= 1.0 + 0.15 * self.banes.iter().filter(|b| **b == Bane::Louder).count() as f32;
         f *= 0.92f32.powi(self.count(Boon::HeavyAir));
+        f *= self.form.difficulty_mult() * self.pact_fx().enemy_speed_mult;
         if self.perks.iter().any(|p| p == "heavy_eyelids") && self.depth <= 3 {
             f *= 0.85;
         }
@@ -647,6 +661,7 @@ impl Run {
         if self.asc().fewer_picks {
             n = n.saturating_sub(1).max(2);
         }
+        n = n.saturating_sub(self.form.fewer_choices() + self.pact_fx().fewer_cards).max(2);
         let mut out: Vec<Pick> = vec![];
         let deep = (self.depth as f32 / 20.0).min(0.25);
         let luck = if self.has(Boon::LuckyMemory) { 0.06 } else { 0.0 };
@@ -674,9 +689,18 @@ impl Run {
             let allowed = match p {
                 Pick::Boon(b) | Pick::Cursed(b, _) => b.stacks() || !self.has(b),
                 Pick::Ability(a) => !self.abilities.contains(&Some(a)),
+                Pick::Pact(_) => false,
             };
             if allowed && !out.contains(&p) && !out.iter().any(|o| same_card(o, &p)) {
                 out.push(p);
+            }
+        }
+        // From depth 3 a pact may replace the last card.
+        if let Some(pact) = crate::pacts::roll_pact(self.dream_seed() ^ 0x9AC7, self.depth, &self.pacts) {
+            if !nightmare_reward {
+                if let Some(last) = out.last_mut() {
+                    *last = Pick::Pact(pact);
+                }
             }
         }
         out
@@ -690,6 +714,11 @@ impl Run {
             Pick::Cursed(b, bane) => {
                 self.banes.push(bane);
                 self.take_boon(b)
+            }
+            Pick::Pact(p) => {
+                self.pacts.push(p);
+                self.need += p.effects().extra_shards;
+                false
             }
             Pick::Ability(a) => {
                 if self.abilities[0].is_none() {
@@ -746,6 +775,7 @@ fn same_card(a: &Pick, b: &Pick) -> bool {
     let key = |p: &Pick| match p {
         Pick::Boon(b) | Pick::Cursed(b, _) => format!("b{:?}", b),
         Pick::Ability(a) => format!("a{:?}", a),
+        Pick::Pact(p) => format!("p{:?}", p),
     };
     key(a) == key(b)
 }
