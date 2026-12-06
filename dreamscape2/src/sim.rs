@@ -799,6 +799,10 @@ impl Sim {
             let d = dir.normalize();
             self.p.dir = Vec2::new(d.x, -d.y);
         }
+        if self.dream.theme.first_person() && inp.view.length() > 0.1 {
+            // You face where you look.
+            self.p.dir = inp.view.normalize();
+        }
         // Convert intent (x right, y forward = -z) to world.
         let mut wv = Vec2::new(dir.x, -dir.y) * speed;
         if feature == Feature::Gale {

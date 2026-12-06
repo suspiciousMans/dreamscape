@@ -100,6 +100,7 @@ struct Dreamscape {
     bot: Bot,
     auto_wait: f32,
     snap_cam: bool,
+    fp_yaw: f32,
     settings_seen: Settings,
     res_applied: f32,
 }
@@ -116,7 +117,7 @@ impl Dreamscape {
         Dreamscape {
             audio: AudioOut::new(o.mute),
             flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
-            frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, settings_seen: settings,
+            frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, fp_yaw: 0.0, settings_seen: settings,
             res_applied: -1.0,
         }
     }
@@ -921,11 +922,32 @@ impl Game for Dreamscape {
             } else if shot {
                 Input::default()
             } else {
-                self.game_input(ctx)
+                let mut inp = self.game_input(ctx);
+                let fp = self.flow.sim.as_ref().map_or(false, |s| s.dream.theme.first_person());
+                if fp {
+                    // Arrows turn the head; the stick's x turns it too. A/D and the stick's y walk.
+                    let i = &ctx.input;
+                    let turn = i.is_key_down(K::Right) as i32 as f32 - i.is_key_down(K::Left) as i32 as f32;
+                    self.fp_yaw += turn * 2.2 * dt;
+                    let fwd = Vec2::new(self.fp_yaw.sin(), -self.fp_yaw.cos());
+                    let right = Vec2::new(self.fp_yaw.cos(), self.fp_yaw.sin());
+                    let mx = i.is_key_down(K::D) as i32 as f32 - i.is_key_down(K::A) as i32 as f32;
+                    let my = i.is_key_down(K::W) as i32 as f32 - i.is_key_down(K::S) as i32 as f32;
+                    let w = right * mx + fwd * my;
+                    let w = if w.length() > 1.0 { w.normalize() } else { w };
+                    inp.mv = Vec2::new(w.x, -w.y);
+                    inp.view = fwd;
+                }
+                inp
             };
             self.flow.update_play(&inp, dt);
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.cam.follow(sim.p.pos, sim.mods.has_twist(Twist::Tiny), dt, self.snap_cam);
+                self.cam.fp = sim.dream.theme.first_person();
+                if self.cam.fp {
+                    self.cam.eyes(sim.p.pos, self.fp_yaw);
+                } else {
+                    self.cam.follow(sim.p.pos, sim.mods.has_twist(Twist::Tiny), dt, self.snap_cam);
+                }
                 self.snap_cam = false;
             }
         } else {

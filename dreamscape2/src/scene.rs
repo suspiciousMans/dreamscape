@@ -22,12 +22,21 @@ pub struct Camera {
     pub target: Vec3,
     pub overhead: bool,
     pub shake: f32,
+    /// Seen through the dreamer's eyes.
+    pub fp: bool,
 }
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0 }
+        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0, fp: false }
     }
+    /// Look out of the dreamer's eyes, facing `yaw` (0 = north, -z).
+    pub fn eyes(&mut self, p: Vec3, yaw: f32) {
+        let fwd = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+        self.pos = p + Vec3::Y * 1.55;
+        self.target = self.pos + fwd * 6.0 - Vec3::Y * 0.1;
+    }
+
     /// Follow the dreamer from behind and above.
     pub fn follow(&mut self, p: Vec3, tiny: bool, dt: f32, snap: bool) {
         let k = if tiny { 1.9 } else { 1.0 };
@@ -44,7 +53,7 @@ impl Camera {
         Mat4::look_at_rh(self.pos + j, self.target + j, Vec3::Y)
     }
     pub fn proj(&self, aspect: f32) -> Mat4 {
-        Mat4::perspective_rh(55f32.to_radians(), aspect, 0.3, 140.0)
+        Mat4::perspective_rh(if self.fp { 75f32 } else { 55f32 }.to_radians(), aspect, 0.3, 140.0)
     }
 }
 
@@ -180,7 +189,9 @@ impl Scene {
         self.draw_props(gl, sim, &spec, t, sight);
         self.draw_objects(gl, sim, &spec, t, dream_t);
         self.draw_foes(gl, sim, &spec, t);
-        self.draw_player(gl, sim, t);
+        if !sim.dream.theme.first_person() {
+            self.draw_player(gl, sim, t);
+        }
         // The sea, the wind and the doors.
         {
             let spec = sim.dream.theme.spec();
@@ -389,6 +400,64 @@ impl Scene {
                     for k in 0..3 {
                         g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 0.2 + 0.3 * k as f32, 0.0), Vec3::new(1.0, 0.25, 0.7), h + k as f32, 0.0, 0.0), &Look::flat(mix(spec.wall, c, 0.3 * (k as f32 / 2.0))));
                     }
+                }
+                Prop::Desk => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.8, Vec3::new(1.8, 0.14, 1.0)), &Look::flat(scale3(spec.wall, 0.8)));
+                    for (dx, dz) in [(-0.8, -0.4), (0.8, -0.4), (-0.8, 0.4), (0.8, 0.4)] {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(dx, 0.4, dz), Vec3::new(0.12, 0.8, 0.12)), &Look::flat(scale3(spec.wall, 0.6)));
+                    }
+                }
+                Prop::Partition => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.1, Vec3::new(2.2, 2.2, 0.18)), &Look::flat(scale3(spec.wall, 0.85)));
+                }
+                Prop::Tree => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.3, Vec3::new(0.5, 2.6, 0.5)), &Look::flat([0.28, 0.2, 0.16]));
+                    g.draw(gl, Mesh::Cone, &xform(at + Vec3::Y * 3.2, Vec3::new(2.2, 3.0, 2.2)), &Look::flat(scale3(spec.floor, 0.8)));
+                }
+                Prop::Hedge => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.6, Vec3::new(2.0, 1.2, 0.9)), &Look::flat(scale3(spec.wall, 0.75)));
+                }
+                Prop::Machine => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.0, Vec3::new(1.6, 2.0, 1.4)), &Look::flat(scale3(spec.wall, 0.55)));
+                    let spin = t * 2.0 + h;
+                    g.draw(gl, Mesh::Cylinder, &xform_rot(at + Vec3::new(0.0, 2.2, 0.0), Vec3::new(1.2, 0.18, 1.2), spin, 0.0, 0.0), &Look::glow(c, 0.7));
+                }
+                Prop::Pipe => {
+                    g.draw(gl, Mesh::Cylinder, &xform_rot(at + Vec3::Y * 2.4, Vec3::new(0.35, 3.0, 0.35), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::flat(scale3(spec.wall, 0.6)));
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.35, 2.4, 0.35)), &Look::flat(scale3(spec.wall, 0.6)));
+                }
+                Prop::Bench => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.5, Vec3::new(2.0, 0.14, 0.7)), &Look::flat(scale3(spec.wall, 0.8)));
+                    for dx in [-0.8, 0.8] {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(dx, 0.25, 0.0), Vec3::new(0.14, 0.5, 0.6)), &Look::flat(scale3(spec.wall, 0.6)));
+                    }
+                }
+                Prop::Lamp => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.14, 2.4, 0.14)), &Look::flat(scale3(spec.wall, 0.5)));
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 2.5, Vec3::splat(0.6)), &Look::glow(c, 1.2));
+                }
+                Prop::Bookshelf => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.4, Vec3::new(1.8, 2.8, 0.6)), &Look::flat(scale3(spec.wall, 0.55)));
+                    for k in 0..4 {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(0.0, 0.5 + 0.65 * k as f32, 0.32), Vec3::new(1.6, 0.4, 0.08)), &Look::flat(mix(spec.wall, c, 0.2 + 0.2 * (k as f32 / 3.0))));
+                    }
+                }
+                Prop::CloudPuff => {
+                    let y = 2.6 + (t * 0.4 + h).sin() * 0.3;
+                    for (dx, r) in [(-0.7, 0.9), (0.0, 1.2), (0.8, 0.9)] {
+                        g.draw(gl, Mesh::Sphere, &xform(at + Vec3::new(dx, y, 0.0), Vec3::new(r * 1.4, r, r)), &Look::flat([0.95, 0.95, 1.0]));
+                    }
+                }
+                Prop::Moon => {
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 4.5, Vec3::splat(2.2)), &Look::glow([0.95, 0.95, 0.85], 1.0));
+                }
+                Prop::FloatingStairs => {
+                    for k in 0..6 {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(k as f32 * 0.5 - 1.2, 0.5 + k as f32 * 0.45 + (t + k as f32).sin() * 0.05, 0.0), Vec3::new(0.7, 0.2, 1.1)), &Look::flat(spec.wall));
+                    }
+                }
+                Prop::RingGate => {
+                    g.draw(gl, Mesh::Torus, &xform_rot(at + Vec3::Y * 1.6, Vec3::new(3.0, 3.0, 0.5), 0.0, 0.0, 0.0), &Look::glow(c, 0.8));
                 }
                 Prop::Hoop => {
                     for k in 0..10 {
