@@ -64,6 +64,7 @@ pub struct Card {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Booklet {
     pub dust: i32,
     pub cards: Vec<Card>,

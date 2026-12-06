@@ -30,5 +30,8 @@ nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-ru
 `DREAMSCAPE_SHOT=/path.png`, `DREAMSCAPE_SHOT_AT=frames`, `DREAMSCAPE_AUTOPILOT=1`, `DREAMSCAPE_MUTE=1`,
 `DREAMSCAPE_SAVE=/path` (save file).
 
-## Not carried over from the original
-Co-op, Steam, relics, the deck/hand scoring system, six extra foe types and a few themes.
+## Ported from the original
+Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck and hand scoring system, relics with pity-backed pulls, the lottery, tickets, daily fortune and streaks, the four-tab Lucid Store, pacts, forms, and shareable `DS-XXXXX-XXXXX-XXXXX` dream codes.
+
+## Not carried over yet
+Co-op, Steam, companions and the lore notes/ending, the extra hard-mode rules (shard rules, tunnel vision, pressure, tactics), secret rooms and the moth shop, pack merge and fusion.

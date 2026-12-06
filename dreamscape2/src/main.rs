@@ -686,6 +686,11 @@ impl Dreamscape {
                     "pick" => {
                         f.run.as_mut().unwrap().banes.push(run::Bane::Dim);
                         f.on_reached();
+                        if std::env::var("DREAMSCAPE_PACT").is_ok() {
+                            if let Some(last) = f.picks.last_mut() {
+                                *last = run::Pick::Pact(pacts::Pact::TheLongWay);
+                            }
+                        }
                     }
                     "event" => {
                         f.event = Some(3);

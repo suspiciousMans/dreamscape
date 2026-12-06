@@ -305,7 +305,7 @@ fn rows(p: &Painter, origin: Pos2, width: f32, rows: &[Row], cursor: usize, size
         let c = if !r.enabled { a(DIM, 0.5) } else if sel { color } else { a(PAPER, 0.85) };
         text(p, Pos2::new(origin.x + 4.0, y), Align2::LEFT_TOP, &r.label, size, c);
         if !r.value.is_empty() {
-            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else { a(DIM, 0.95) });
+            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else { a(PAPER, 0.72) });
         }
     }
 }
@@ -348,7 +348,7 @@ pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     text(p, Pos2::new(76.0 * u, 168.0 * u), Align2::LEFT_TOP, "fall asleep. sink. wake up if you can.", 28.0 * u, a(GOLD, k * 0.9));
     let r = title_rows(f);
-    rows(p, Pos2::new(80.0 * u, 250.0 * u), 520.0 * u, &r, f.cursor, 32.0 * u, ink, t);
+    rows(p, Pos2::new(80.0 * u, 208.0 * u), 520.0 * u, &r, f.cursor, 24.0 * u, ink, t);
     let b = &f.save.booklet;
     text(p, Pos2::new(80.0 * u, m.h - 40.0 * u), Align2::LEFT_BOTTOM, &format!("best depth {}   ·   {} wakes   ·   {} nightmares beaten", b.best_depth, b.wakes, b.nightmares), 22.0 * u, a(PAPER, 0.6));
     text(p, Pos2::new(80.0 * u, m.h - 16.0 * u), Align2::LEFT_BOTTOM, "up/down choose   left/right change   ENTER select   F1 controls", 20.0 * u, a(DIM, 0.8));
