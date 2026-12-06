@@ -37,6 +37,8 @@ pub struct Frame {
     pub snap: [f32; 2],
     pub accent: [f32; 3],
     pub pattern: i32,
+    /// Per-dream texture warp: amount, frequency, phase.
+    pub warp: [f32; 3],
     pub glow: f32,
     pub breathe: f32,
     pub rise: f32,
@@ -181,10 +183,10 @@ pub struct Gfx {
     breathe: std::cell::Cell<f32>,
 }
 
-const UNIFORMS: [&str; 28] = [
+const UNIFORMS: [&str; 29] = [
     "uModel", "uView", "uProj", "uColor", "uSun", "uSunColor", "uAmbient", "uLightPos", "uLightCol", "uLightCount", "uSnap",
     "uFogStart", "uFogEnd", "uFogCap", "uBreathe", "uRise", "uTime", "uPulse", "uEmissive", "uAccent", "uFogColor",
-    "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD",
+    "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD", "uWarp",
 ];
 
 impl Gfx {
@@ -251,6 +253,7 @@ impl Gfx {
             gl.uniform_3_f32(self.l("uFogColor"), f.fog_color[0], f.fog_color[1], f.fog_color[2]);
             gl.uniform_3_f32(self.l("uAccent"), f.accent[0], f.accent[1], f.accent[2]);
             gl.uniform_1_i32(self.l("uPattern"), f.pattern);
+            gl.uniform_3_f32(self.l("uWarp"), f.warp[0], f.warp[1], f.warp[2]);
             gl.uniform_1_f32(self.l("uGlow"), f.glow);
             gl.uniform_1_f32(self.l("uRise"), f.rise);
             gl.uniform_1_f32(self.l("uTime"), f.time);

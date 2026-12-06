@@ -14,6 +14,7 @@ uniform float uTime;
 uniform int uPattern;      // 0 = none; the texture of this dream's surfaces
 uniform float uPatternAmt; // 0 = flat colour (props, foes), 1 = full pattern
 uniform float uGlow;       // theme glow 0..1
+uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
@@ -45,6 +46,47 @@ vec2 pattern(vec2 q, int id) {
     }
     if (id == 11) { vec2 f = fract(q); float d = abs(f.x - 0.5) + abs(f.y - 0.5); return vec2(0.75 + 0.5 * step(0.5, d), step(d, 0.12)); }
     if (id == 12) { vec2 f = fract(q) - 0.5; float dot_ = smoothstep(0.2, 0.15, length(f)); return vec2(0.85, dot_ * (0.5 + 0.5 * sin(t * 2.0 + q.x * 2.0))); }
+    if (id == 13) { // swirl
+        vec2 c = fract(q * 0.35) - 0.5; float v = sin(atan(c.y, c.x) * 3.0 + length(c) * 14.0 - t * 0.5);
+        return vec2(0.78 + 0.3 * step(0.0, v), smoothstep(0.1, 0.0, abs(v)));
+    }
+    if (id == 14) { // eyes
+        vec2 f = fract(q * 0.5) - 0.5; float lid = 0.2 * (1.0 - pow(abs(f.x) * 2.0, 2.0));
+        float inside = step(abs(f.y), lid) * step(abs(f.x), 0.5);
+        float rim = step(abs(abs(f.y) - lid), 0.02) * step(abs(f.x), 0.5);
+        float pupil = smoothstep(0.08, 0.05, length(f)) * inside;
+        return vec2(0.78 + 0.3 * inside, max(pupil, rim * 0.7));
+    }
+    if (id == 15) { // kaleido
+        vec2 p = abs(fract(q * 0.5) - 0.5);
+        float v = sin(p.x * 22.0) + sin(p.y * 22.0) + sin((p.x + p.y) * 15.0 + t * 0.6);
+        return vec2(0.78 + 0.16 * v, step(1.9, v));
+    }
+    if (id == 16) { // cobweb
+        vec2 c = fract(q * 0.5) - 0.5; float a = atan(c.y, c.x); float r = length(c);
+        float spoke = step(0.46, abs(fract(a * 1.2732) - 0.5));
+        float ring = step(0.44, abs(fract(r * 5.0) - 0.5)) * step(r, 0.5);
+        return vec2(0.85, max(spoke * step(r, 0.5), ring) * 0.55);
+    }
+    if (id == 17) { // tunnel
+        float r = length(fract(q * 0.3) - 0.5); float k = fract(0.5 / (r + 0.1) - t * 0.3);
+        return vec2(0.6 + 0.5 * k, step(0.93, k));
+    }
+    if (id == 18) { // faces
+        vec2 f = fract(q * 0.5) - 0.5;
+        float eyes = step(length(vec2(abs(f.x) - 0.14, f.y - 0.1)), 0.05);
+        float mouth = step(abs(f.y + 0.12 - 0.9 * f.x * f.x), 0.022) * step(abs(f.x), 0.2);
+        float head = step(length(f), 0.36);
+        return vec2(0.78 + 0.18 * head, max(eyes, mouth) * head);
+    }
+    if (id == 19) { // cells
+        vec2 g = q * 0.6; vec2 i = floor(g); vec2 fp = fract(g); float d1 = 9.0, d2 = 9.0;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            vec2 o = vec2(x, y); vec2 pt = vec2(hash(i + o), hash(i + o + 7.3)); float d = length(o + pt - fp);
+            if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+        }
+        return vec2(0.72 + 0.35 * d1, step(d2 - d1, 0.06));
+    }
     return vec2(1.0, 0.0);
 }
 
@@ -55,6 +97,9 @@ void main() {
     if (uPattern > 0 && uPatternAmt > 0.0) {
         // Floors read from above, walls from the side.
         vec2 q = abs(vNormal.y) > 0.5 ? vWorld.xz * 0.5 : (abs(vNormal.x) > 0.5 ? vWorld.zy * 0.5 : vWorld.xy * 0.5);
+        if (uWarp.x > 0.0) {
+            q += uWarp.x * vec2(sin(q.y * uWarp.y + uWarp.z + uTime * 0.2), cos(q.x * uWarp.y * 0.9 + uWarp.z * 1.3 + uTime * 0.17)) * 1.4;
+        }
         pa = pattern(q, uPattern);
         pa.x = mix(1.0, pa.x, uPatternAmt);
         pa.y *= uPatternAmt;

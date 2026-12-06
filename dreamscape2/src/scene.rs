@@ -148,12 +148,25 @@ impl Scene {
         }
         lights.truncate(12);
 
+        // Every dream folds its own texture a little differently, and now and then wears a stranger one.
+        let (pattern, warp) = {
+            let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x57A7_E0F1);
+            let pat = if spec.pattern > 0 && r.chance(0.35) { 1 + r.below(19) as i32 } else { spec.pattern };
+            let amt = if r.chance(0.7) { r.range(0.05, 0.32) } else { 0.0 };
+            static FORCE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+            let force = *FORCE.get_or_init(|| std::env::var("DREAMSCAPE_PAT").ok().and_then(|v| v.parse().ok()));
+            (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)])
+        };
+        let mut view = cam.view(t);
+        if sim.mods.has_twist(Twist::Inverted) {
+            view = Mat4::from_rotation_z(std::f32::consts::PI) * view;
+        }
         let frame = Frame {
-            view: cam.view(t), proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
+            view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
             sun_color: scale3(mix([0.9, 0.9, 1.0], spec.accent, 0.2), 0.55 * dim),
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
             fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent: spec.accent,
-            pattern: spec.pattern, glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
+            pattern, warp, glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
             pulse, lights,
         };
         unsafe {
@@ -168,6 +181,11 @@ impl Scene {
         self.draw_objects(gl, sim, &spec, t, dream_t);
         self.draw_foes(gl, sim, &spec, t);
         self.draw_player(gl, sim, t);
+        if let Some(gp) = sim.echo_ghost() {
+            self.gfx.set_blend(gl, true);
+            self.gfx.draw(gl, Mesh::Octahedron, &xform_rot(gp + Vec3::Y * 1.0, Vec3::new(0.9, 1.25, 0.9), t * 1.2, 0.0, 0.0), &Look::glow([0.6, 0.8, 1.0], 1.4).alpha(0.4));
+            self.gfx.set_blend(gl, false);
+        }
         // Particles.
         g.set_blend(gl, true);
         let mut i = 0;

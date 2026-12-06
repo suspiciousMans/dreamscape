@@ -315,6 +315,9 @@ pub struct DreamStats {
     pub time_bonus: bool,
 }
 
+/// Seconds behind you the ECHO ghost walks.
+pub const ECHO_DELAY: f32 = 5.0;
+
 pub struct Sim {
     pub dream: Dream,
     pub mods: Mods,
@@ -613,7 +616,7 @@ impl Sim {
 
         // ---- trail for mimics and echo
         self.trail.push_back((self.t, self.p.pos));
-        while self.trail.front().map_or(false, |f| f.0 < self.t - MIMIC_DELAY - 1.0) {
+        while self.trail.front().map_or(false, |f| f.0 < self.t - MIMIC_DELAY.max(ECHO_DELAY) - 1.0) {
             self.trail.pop_front();
         }
 
@@ -689,6 +692,15 @@ impl Sim {
                 b.t = 0.0;
             }
         }
+    }
+
+    /// Where you stood ECHO_DELAY seconds ago (with the Echo twist).
+    pub fn echo_ghost(&self) -> Option<Vec3> {
+        if !self.mods.has_twist(Twist::Echo) {
+            return None;
+        }
+        let want = self.t - ECHO_DELAY;
+        self.trail.iter().find(|(ts, _)| *ts >= want).map(|(_, p)| *p).filter(|_| self.t >= ECHO_DELAY)
     }
 
     // ------------------------------------------------------------ player
@@ -1769,6 +1781,14 @@ impl Sim {
                 let (cx, cz) = cell_of(np.x, np.z);
                 if self.dream.grid.at(cx, cz) != Cell::Wall {
                     self.shard_pos = np;
+                }
+            }
+        }
+        if !self.shard_taken && !self.dream.nightmare && self.mods.has_twist(Twist::Echo) {
+            if let Some(g) = self.echo_ghost() {
+                if (g + Vec3::Y * 0.9 - self.shard_pos).length() < 0.9 {
+                    self.shard_taken = true;
+                    self.events.push(Ev::Shard);
                 }
             }
         }

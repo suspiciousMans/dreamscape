@@ -644,9 +644,13 @@ pub enum Twist {
     Mirrored,
     Kaleidoscope,
     Breathing,
+    /// The picture turns upside down; the controls do not.
+    Inverted,
+    /// A ghost of you, five seconds behind, can bank the shard.
+    Echo,
 }
 
-pub const ALL_TWISTS: [Twist; 12] = [
+pub const ALL_TWISTS: [Twist; 14] = [
     Twist::LowGravity,
     Twist::Flooded,
     Twist::Blackout,
@@ -659,6 +663,8 @@ pub const ALL_TWISTS: [Twist; 12] = [
     Twist::Mirrored,
     Twist::Kaleidoscope,
     Twist::Breathing,
+    Twist::Inverted,
+    Twist::Echo,
 ];
 
 impl Twist {
@@ -676,6 +682,8 @@ impl Twist {
             Twist::Mirrored => "MIRRORED",
             Twist::Kaleidoscope => "KALEIDOSCOPE",
             Twist::Breathing => "BREATHING",
+            Twist::Inverted => "UPSIDE DOWN",
+            Twist::Echo => "ECHOING",
         }
     }
     pub fn blurb(self) -> &'static str {
@@ -692,6 +700,8 @@ impl Twist {
             Twist::Mirrored => "Left is right and right is left.",
             Twist::Kaleidoscope => "The frame folds into four mirrored quadrants.",
             Twist::Breathing => "The walls swell and settle.",
+            Twist::Inverted => "Everything is the wrong way up. Your hands know the right way.",
+            Twist::Echo => "You are five seconds ago. Your ghost can take the shard for you.",
         }
     }
 }
