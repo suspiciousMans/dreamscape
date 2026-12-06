@@ -14,6 +14,11 @@ uniform float uTime;
 uniform int uPattern;      // 0 = none; the texture of this dream's surfaces
 uniform float uPatternAmt; // 0 = flat colour (props, foes), 1 = full pattern
 uniform float uGlow;       // theme glow 0..1
+uniform vec3 uPal[5];       // this dream's colours
+uniform int uPalN;
+uniform float uBands;      // how many times the gradient wraps across the field
+uniform vec2 uNK;          // integer tile count, ring tightness
+uniform vec3 uWv[4];       // four random waves: fx, fy, phase
 uniform vec4 uSpot;        // sight pool: x, z, radius, strength
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
@@ -24,97 +29,88 @@ float noise(vec2 p) {
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
 
-// Returns (pattern brightness, accent amount).
-vec2 pattern(vec2 q, int id) {
-    float t = uTime;
-    if (id == 1) { return vec2(0.82 + 0.3 * mod(floor(q.x) + floor(q.y), 2.0), 0.0); }
-    if (id == 2) { return vec2(0.85 + 0.25 * step(0.5, fract(q.x * 0.5)), 0.0); }
-    if (id == 3) { vec2 g = abs(fract(q) - 0.5); float l = step(0.46, max(g.x, g.y)); return vec2(0.9, l); }
-    if (id == 4) { float d = abs(fract(q.x + q.y) - 0.5) + abs(fract(q.x - q.y) - 0.5); return vec2(0.8 + 0.3 * step(0.5, d), 0.0); }
-    if (id == 5) { return vec2(0.65 + 0.7 * noise(q * 1.7 + t * 0.05), 0.0); }
-    if (id == 6) { float row = floor(q.y); return vec2(0.78 + 0.35 * hash(vec2(floor(q.x + row * 0.37), row)), step(0.94, fract(q.y))); }
-    if (id == 7) { vec2 f = fract(q); float edge = step(0.93, max(f.x, f.y)); return vec2(0.95 - 0.2 * edge + 0.1 * sin((q.x + q.y) * 2.0 + t), 0.0); }
-    if (id == 8) {
-        float n = noise(q * 1.3);
-        float vein = smoothstep(0.06, 0.0, abs(n - 0.5)) * (0.6 + 0.4 * sin(t * 2.0 + q.x));
-        return vec2(0.75 + 0.3 * noise(q * 3.0), vein);
-    }
-    if (id == 9) { float r = length(fract(q * 0.5) - 0.5); float ring = smoothstep(0.06, 0.0, abs(fract(r * 6.0 - t * 0.5) - 0.5) - 0.38); return vec2(0.85, ring); }
+const float TAU = 6.2831853;
+float wv(int k, vec2 q) { return sin(uWv[k].x * q.x + uWv[k].y * q.y + uWv[k].z); }
+float plasma(vec2 q) { return (wv(0, q) + wv(1, q) + wv(2, q) + wv(3, q)) / 8.0 + 0.5; }
+float tri(float x) { return 1.0 - abs(2.0 * fract(x) - 1.0); }
+vec3 grad(float t) {
+    float x = fract(t) * float(uPalN);
+    int i = int(floor(x)) % uPalN;
+    int j = (i + 1) % uPalN;
+    float f = x - floor(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(uPal[i], uPal[j], f);
+}
+// One scalar per surface point; the gradient turns it into colour.
+float field(vec2 q, int id) {
+    float n = uNK.x, k = uNK.y;
+    if (id == 1) { float c = sin(TAU * n * q.x) * sin(TAU * n * q.y); return sign(c) * sqrt(abs(c)) * 0.5 + 0.5; }
+    if (id == 2) { return sin(TAU * (n * q.x + 0.2 * wv(0, q))) * 0.5 + 0.5; }
+    if (id == 3) { float l = cos(TAU * n * q.x) + cos(TAU * n * q.y) + cos(TAU * n * (q.x + q.y)); return floor((l / 3.0 + 0.5) * 4.0) / 4.0 + 0.1; }
+    if (id == 4) { return abs(sin(TAU * n * (q.x + q.y) * 0.5)) * 0.5 + abs(sin(TAU * n * (q.x - q.y) * 0.5)) * 0.5; }
+    if (id == 5) { return plasma(q); }
+    if (id == 6) { return sin(TAU * (n * q.y + 0.2 * wv(1, q))) * 0.5 + 0.5; }
+    if (id == 7) { float a = sin(TAU * q.x), b = sin(TAU * q.y); return fract(atan(b, a) / TAU * 2.0 + length(vec2(a, b)) * 0.7); }
+    if (id == 8) { float a = wv(0, q) + wv(1, q), b = wv(2, q) + wv(3, q); return 0.05 + 0.9 * max(pow(1.0 - min(abs(a), 1.0), 6.0), pow(1.0 - min(abs(b), 1.0), 8.0)); }
+    if (id == 9) { float r = cos(TAU * q.x) + cos(TAU * q.y) + wv(0, q) * 0.3; return sin(k * r) * 0.5 + 0.5; }
     if (id == 10) {
-        vec2 c = fract(q * 0.5) - 0.5; float a = atan(c.y, c.x); float r = length(c);
-        float pet = smoothstep(0.03, 0.0, abs(r - 0.28 - 0.1 * sin(a * 6.0 + t * 0.4)));
-        return vec2(0.8 + 0.25 * step(0.25, r), pet);
+        vec2 l = fract(q * min(n, 3.0)) * 2.0 - 1.0; float r = length(l); float a = atan(l.y, l.x) / TAU + 0.5;
+        float w = sin(r * 7.0 - tri(a * 8.0) * 2.0 + uWv[0].z); return (w * 0.5 + 0.5) * max(1.0 - r * 0.4, 0.0) + 0.1;
     }
-    if (id == 11) { vec2 f = fract(q); float d = abs(f.x - 0.5) + abs(f.y - 0.5); return vec2(0.75 + 0.5 * step(0.5, d), step(d, 0.12)); }
-    if (id == 12) { vec2 f = fract(q) - 0.5; float dot_ = smoothstep(0.2, 0.15, length(f)); return vec2(0.85, dot_ * (0.5 + 0.5 * sin(t * 2.0 + q.x * 2.0))); }
-    if (id == 13) { // swirl
-        vec2 c = fract(q * 0.35) - 0.5; float v = sin(atan(c.y, c.x) * 3.0 + length(c) * 14.0 - t * 0.5);
-        return vec2(0.78 + 0.3 * step(0.0, v), smoothstep(0.1, 0.0, abs(v)));
+    if (id == 11) { return floor(plasma(q) * 5.0) / 5.0; }
+    if (id == 12) { float p = plasma(q); return p * p; }
+    if (id == 13) { float a = sin(TAU * q.x), b = sin(TAU * q.y); return fract(atan(b, a) / TAU * 3.0 + length(vec2(a, b)) + 0.2 * wv(0, q)); }
+    if (id == 14) {
+        vec2 c = floor(q * n); vec2 l = fract(q * n) * 2.0 - 1.0;
+        float lid = max(1.0 - l.x * l.x, 0.0) * 0.45;
+        if (l.y * l.y >= lid) return 0.0;
+        vec2 look = vec2(0.3, 0.2) * sin(c * 2.7 + uWv[1].z);
+        float d = length(vec2(l.x - look.x, (l.y - look.y) * 1.2));
+        return d < 0.16 ? 0.75 : (d < 0.38 ? 0.5 : 0.25);
     }
-    if (id == 14) { // eyes
-        vec2 f = fract(q * 0.5) - 0.5; float lid = 0.2 * (1.0 - pow(abs(f.x) * 2.0, 2.0));
-        float inside = step(abs(f.y), lid) * step(abs(f.x), 0.5);
-        float rim = step(abs(abs(f.y) - lid), 0.02) * step(abs(f.x), 0.5);
-        float pupil = smoothstep(0.08, 0.05, length(f)) * inside;
-        return vec2(0.78 + 0.3 * inside, max(pupil, rim * 0.7));
+    if (id == 15) { float a = tri(2.0 * q.x), b = tri(2.0 * q.y); vec2 p = a > b ? vec2(a, b) : vec2(b, a); return plasma(p * 0.5 * TAU / TAU); }
+    if (id == 16) {
+        vec2 l = fract(q * n) * 2.0 - 1.0; float r = length(l); float a = atan(l.y, l.x);
+        float thread = pow(abs(cos(a * 4.0)), 40.0); float ring = pow(abs(sin(r * 9.0)), 12.0);
+        return 0.2 + 0.7 * max(thread, ring) * max(1.0 - r * 0.3, 0.0);
     }
-    if (id == 15) { // kaleido
-        vec2 p = abs(fract(q * 0.5) - 0.5);
-        float v = sin(p.x * 22.0) + sin(p.y * 22.0) + sin((p.x + p.y) * 15.0 + t * 0.6);
-        return vec2(0.78 + 0.16 * v, step(1.9, v));
+    if (id == 17) {
+        float d = sqrt(pow(sin(0.5 * TAU * q.x * 0.5), 2.0) + pow(sin(0.5 * TAU * q.y * 0.5), 2.0));
+        float depth = 0.35 / (1.45 - d + 0.1); return fract(depth * k);
     }
-    if (id == 16) { // cobweb
-        vec2 c = fract(q * 0.5) - 0.5; float a = atan(c.y, c.x); float r = length(c);
-        float spoke = step(0.46, abs(fract(a * 1.2732) - 0.5));
-        float ring = step(0.44, abs(fract(r * 5.0) - 0.5)) * step(r, 0.5);
-        return vec2(0.85, max(spoke * step(r, 0.5), ring) * 0.55);
+    if (id == 18) {
+        vec2 l = fract(q * n) * 2.0 - 1.0;
+        float e1 = length(l - vec2(-0.35, -0.25)) < 0.14 ? 1.0 : 0.0, e2 = length(l - vec2(0.35, -0.25)) < 0.14 ? 1.0 : 0.0;
+        float mouth = (abs(l.y - 0.35 - 0.25 * l.x * l.x) < 0.07 && abs(l.x) < 0.45) ? 1.0 : 0.0;
+        float head = (l.x * l.x + l.y * l.y * 0.8 < 0.75) ? 1.0 : 0.0;
+        return (e1 + e2 + mouth > 0.0) ? 0.8 : (head > 0.0 ? 0.45 : 0.1);
     }
-    if (id == 17) { // tunnel
-        float r = length(fract(q * 0.3) - 0.5); float k = fract(0.5 / (r + 0.1) - t * 0.3);
-        return vec2(0.6 + 0.5 * k, step(0.93, k));
-    }
-    if (id == 18) { // faces
-        vec2 f = fract(q * 0.5) - 0.5;
-        float eyes = step(length(vec2(abs(f.x) - 0.14, f.y - 0.1)), 0.05);
-        float mouth = step(abs(f.y + 0.12 - 0.9 * f.x * f.x), 0.022) * step(abs(f.x), 0.2);
-        float head = step(length(f), 0.36);
-        return vec2(0.78 + 0.18 * head, max(eyes, mouth) * head);
-    }
-    if (id == 20) { // marble: two big colours melting into each other
-        float v = sin(q.x * 1.3 + 2.2 * sin(q.y * 0.9 + t * 0.15)) + sin(q.y * 1.1 + 2.2 * sin(q.x * 0.8 - t * 0.12));
-        float ring = smoothstep(0.12, 0.0, abs(fract(v * 0.8) - 0.5) - 0.38);
-        return vec2(0.85 + 0.15 * ring, smoothstep(-0.15, 0.15, v));
-    }
-    if (id == 19) { // cells
-        vec2 g = q * 0.6; vec2 i = floor(g); vec2 fp = fract(g); float d1 = 9.0, d2 = 9.0;
+    if (id == 19) {
+        vec2 g = q * n * 1.5; vec2 i = floor(g); vec2 fp = fract(g); float d1 = 9.0;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-            vec2 o = vec2(x, y); vec2 pt = vec2(hash(i + o), hash(i + o + 7.3)); float d = length(o + pt - fp);
-            if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+            vec2 o = vec2(x, y); vec2 pt = vec2(hash(i + o), hash(i + o + 7.3)); d1 = min(d1, length(o + pt - fp));
         }
-        return vec2(0.72 + 0.35 * d1, step(d2 - d1, 0.06));
+        return d1;
     }
-    return vec2(1.0, 0.0);
+    float v = sin(TAU * (q.x + 0.5 * sin(TAU * q.y + uWv[0].z))) + sin(TAU * (q.y + 0.5 * sin(TAU * q.x + uWv[1].z)));
+    return v * 0.25 + 0.5;
 }
 
 void main() {
     vec3 base = uColor.rgb;
     vec3 emis = vec3(0.0);
-    vec2 pa = vec2(1.0, 0.0);
     if (uPattern > 0 && uPatternAmt > 0.0) {
-        // Floors read from above, walls from the side.
-        vec2 q = abs(vNormal.y) > 0.5 ? vWorld.xz * 0.5 : (abs(vNormal.x) > 0.5 ? vWorld.zy * 0.5 : vWorld.xy * 0.5);
+        // Floors read from above, walls from the side. One tile is four metres.
+        vec2 q = abs(vNormal.y) > 0.5 ? vWorld.xz * 0.25 : (abs(vNormal.x) > 0.5 ? vWorld.zy * 0.25 : vWorld.xy * 0.25);
         if (uWarp.x > 0.0) {
-            q += uWarp.x * vec2(sin(q.y * uWarp.y + uWarp.z + uTime * 0.2), cos(q.x * uWarp.y * 0.9 + uWarp.z * 1.3 + uTime * 0.17)) * 1.4;
+            q += uWarp.x * 0.5 * vec2(sin(q.y * uWarp.y * 3.0 + uWarp.z + uTime * 0.2), cos(q.x * uWarp.y * 2.7 + uWarp.z * 1.3 + uTime * 0.17));
         }
-        pa = pattern(q, uPattern);
-        pa.x = mix(1.0, pa.x, uPatternAmt);
-        pa.y *= uPatternAmt;
+        float v = field(q, uPattern);
+        vec3 pc = grad(v * uBands + uTime * 0.02);
+        base = mix(base, pc, 0.85 * uPatternAmt);
     }
-    base *= pa.x;
     float n = hash(floor(vUV * 5.0) + floor(vWorld.xy + vWorld.zz));
     base *= 0.93 + 0.14 * n;
-    base = mix(base, uAccent, pa.y * 0.75);
-    emis += uAccent * pa.y * (0.4 + uGlow);
     vec3 col = base * vLit + base * uEmissive + emis;
     col = mix(col, uFogColor, vFog);
     if (uSpot.w > 0.0) {

@@ -41,6 +41,11 @@ pub struct Frame {
     pub warp: [f32; 3],
     /// The pool of sight: x, z, radius, how dark it is outside.
     pub spot: [f32; 4],
+    pub pal: [[f32; 3]; 5],
+    pub pal_n: i32,
+    pub bands: f32,
+    pub nk: [f32; 2],
+    pub waves: [[f32; 3]; 4],
     pub glow: f32,
     pub breathe: f32,
     pub rise: f32,
@@ -185,10 +190,10 @@ pub struct Gfx {
     breathe: std::cell::Cell<f32>,
 }
 
-const UNIFORMS: [&str; 30] = [
+const UNIFORMS: [&str; 35] = [
     "uModel", "uView", "uProj", "uColor", "uSun", "uSunColor", "uAmbient", "uLightPos", "uLightCol", "uLightCount", "uSnap",
     "uFogStart", "uFogEnd", "uFogCap", "uBreathe", "uRise", "uTime", "uPulse", "uEmissive", "uAccent", "uFogColor",
-    "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot",
+    "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
 ];
 
 impl Gfx {
@@ -256,6 +261,13 @@ impl Gfx {
             gl.uniform_3_f32(self.l("uAccent"), f.accent[0], f.accent[1], f.accent[2]);
             gl.uniform_1_i32(self.l("uPattern"), f.pattern);
             gl.uniform_3_f32(self.l("uWarp"), f.warp[0], f.warp[1], f.warp[2]);
+            let pal: Vec<f32> = f.pal.iter().flatten().copied().collect();
+            gl.uniform_3_f32_slice(self.l("uPal"), &pal);
+            gl.uniform_1_i32(self.l("uPalN"), f.pal_n);
+            gl.uniform_1_f32(self.l("uBands"), f.bands);
+            gl.uniform_2_f32(self.l("uNK"), f.nk[0], f.nk[1]);
+            let wv: Vec<f32> = f.waves.iter().flatten().copied().collect();
+            gl.uniform_3_f32_slice(self.l("uWv"), &wv);
             gl.uniform_4_f32(self.l("uSpot"), f.spot[0], f.spot[1], f.spot[2], f.spot[3]);
             gl.uniform_1_f32(self.l("uGlow"), f.glow);
             gl.uniform_1_f32(self.l("uRise"), f.rise);

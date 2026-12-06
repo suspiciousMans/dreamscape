@@ -176,7 +176,29 @@ impl Scene {
         }
         // A strange texture may take the opposite colour for its second tone.
         let accent = if loud { [0.8 * (1.0 - spec.floor[0]), 0.8 * (1.0 - spec.floor[1] * 0.8), 0.8 * (1.0 - spec.floor[2])] } else { spec.accent };
+        let (pal, pal_n, bands, nk, waves) = {
+            let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x7199_1CE5);
+            let hue = |h: f32| -> [f32; 3] {
+                let f = |n: f32| { let k = (n + h * 6.0) % 6.0; 0.25 + 0.75 * (k.min(4.0 - k)).clamp(0.0, 1.0) };
+                [f(5.0), f(3.0), f(1.0)]
+            };
+            let mut p = [[0.0f32; 3]; 5];
+            p[0] = spec.floor; p[1] = accent;
+            let n = 3 + r.below(3);
+            let h0 = r.f();
+            for i in 2..5 {
+                p[i] = if r.chance(0.4) { hue(r.f()) } else { hue((h0 + 0.17 * i as f32 + 0.5 * (i % 2) as f32) % 1.0) };
+            }
+            let mut w = [[0.0f32; 3]; 4];
+            for k in 0..4 {
+                let (mut a, mut b) = (r.below(7) as i32 - 3, r.below(7) as i32 - 3);
+                if a == 0 && b == 0 { a = 1; b = 2; }
+                w[k] = [a as f32 * 6.2832, b as f32 * 6.2832, r.range(0.0, 6.28)];
+            }
+            (p, n as i32, r.range(1.5, 4.5), [2.0 + r.below(3) as f32, 2.0 + r.below(3) as f32], w)
+        };
         let frame = Frame {
+            pal, pal_n, bands, nk, waves,
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
             sun_color: scale3(mix([0.9, 0.9, 1.0], spec.accent, 0.2), 0.55 * dim),
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
