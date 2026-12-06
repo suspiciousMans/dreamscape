@@ -29,7 +29,7 @@ use meta::*;
 use scene::{Camera, Scene};
 use sim::*;
 
-const BLOOM: BloomSettings = BloomSettings { threshold: 0.85, knee: 0.15, intensity: 0.22, iterations: 2 };
+const BLOOM: BloomSettings = BloomSettings { threshold: 0.93, knee: 0.1, intensity: 0.14, iterations: 2 };
 
 struct Opts {
     shot: Option<String>,

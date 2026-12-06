@@ -60,6 +60,24 @@ impl Bot {
                 inp.strike = true;
             }
         }
+        // The stranger foes are fought, not waited out: face them and swing.
+        let mut fight: Option<Vec2> = None;
+        for f in &s.foes {
+            if f.dead || !f.kind.is_extra() || f.kind == FoeKind::Moths && f.st != 2 {
+                continue;
+            }
+            let to = Vec2::new(f.pos.x - p.x, f.pos.z - p.z);
+            if to.length() < 2.8 && (f.stagger <= 0.0 || f.kind == FoeKind::Leech) {
+                fight = Some(to);
+                if f.kind != FoeKind::Mask || f.aim > 0.0 || f.st == 2 {
+                    inp.strike = s.p.strike_cd <= 0.0;
+                }
+            }
+        }
+        if s.p.leech.is_some() {
+            inp.jump = (s.t * 6.0) as i32 % 2 == 0;
+        }
+
         if let Some(b) = &s.boss {
             let to = Vec2::new(b.pos.x - p.x, b.pos.z - p.z);
             if !b.dead && b.state == BossState::Rest && to.length() < 3.2 {
@@ -102,7 +120,7 @@ impl Bot {
         let ahead = Vec2::new(p.x, p.z) + dir * 3.2;
         let mut blocked = false;
         for f in &s.foes {
-            if f.dead || !f.harmful() || f.kind == FoeKind::Mimic {
+            if f.dead || !f.harmful() || !matches!(f.kind, FoeKind::Pacer | FoeKind::Drifter | FoeKind::Stalker) {
                 continue;
             }
             let fp = Vec2::new(f.pos.x, f.pos.z);
@@ -128,7 +146,13 @@ impl Bot {
             // Use abilities when in trouble.
             inp.ability = [true, true];
         }
-        inp.mv = mv;
+        inp.mv = match fight {
+            Some(to) if s.p.leech.is_none() && s.p.strike_cd > 0.1 => {
+                let d = to.normalize_or_zero();
+                Vec2::new(d.x, -d.y) * 0.35
+            }
+            _ => mv,
+        };
         inp
     }
 }

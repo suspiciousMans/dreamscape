@@ -257,6 +257,14 @@ impl Scene {
                             h = 0.6;
                         }
                         let col = spec.wall;
+                        if feature == Feature::Watchers && h > 1.0 && (cx * 31 + cz * 17) % 5 == 0 {
+                            // An eye in the wall, turning toward the shard.
+                            let to = Vec3::new(sim.shard_pos.x - wx, 0.0, sim.shard_pos.z - wz).normalize_or_zero();
+                            let blink = ((t * 0.7 + (cx * 3 + cz) as f32).sin() > 0.93) as i32 as f32;
+                            let e = Vec3::new(wx, 2.0, wz) + to * 1.02;
+                            g.draw(gl, Mesh::Sphere, &xform(e, Vec3::new(0.8, 0.8 * (1.0 - blink * 0.85), 0.3)), &Look::glow([1.0, 0.97, 0.9], 0.7));
+                            g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
+                        }
                         g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.05 + spec.mood.glow * 0.1, pattern: 1.0, breathe: breathing });
                     }
                     Cell::Void => {}
@@ -413,6 +421,12 @@ impl Scene {
                 FoeKind::Sentry => [0.5, 0.55, 0.7],
                 FoeKind::Drifter => [0.7, 0.4, 0.95],
                 FoeKind::Jester => [1.0, 0.7, 0.2],
+                FoeKind::Tooth => [0.92, 0.9, 0.8],
+                FoeKind::Weeper => [0.35, 0.55, 0.85],
+                FoeKind::Lullaby => [0.85, 0.6, 0.75],
+                FoeKind::Moths => [0.9, 0.9, 1.0],
+                FoeKind::Mask => [0.9, 0.85, 0.7],
+                FoeKind::Leech => [0.45, 0.12, 0.2],
             };
             let tint = match f.elite {
                 Elite::Fast => mix(base, [1.0, 0.9, 0.2], 0.5),
@@ -461,6 +475,48 @@ impl Scene {
                         g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::new(a.cos() * 0.45, -0.5 + (a * 2.0).sin() * 0.1, a.sin() * 0.45), Vec3::new(0.08, 1.0, 0.08)), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.6));
                     }
                 }
+                FoeKind::Tooth => {
+                    let wind = if f.st == 1 { 1.0 + 0.2 * (t * 50.0).sin() } else { 1.0 };
+                    let sq = if f.st == 3 { 0.6 } else { 1.0 };
+                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 0.9 * sq, Vec3::new(0.9, 1.8 * sq, 0.9) * sc * wind, f.face, 0.0, 0.0), &look(if f.st == 1 { [1.0, 0.3, 0.3] } else { col }, if f.st == 1 { 0.9 } else { 0.2 }));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.5, Vec3::splat(0.2 * sc)), &Look::glow([0.1, 0.0, 0.0], 0.0));
+                }
+                FoeKind::Weeper => {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.9, Vec3::new(0.7, 1.8, 0.7) * sc), &look(col, 0.3));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.0, Vec3::splat(0.6 * sc * (1.0 + if f.st == 1 { 0.3 } else { 0.0 }))), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.5));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.0, 1.7 - (t * 2.0).sin().abs() * 0.3, 0.3), Vec3::splat(0.12)), &Look::glow([0.6, 0.9, 1.0], 1.3));
+                }
+                FoeKind::Lullaby => {
+                    let sway = (t * 1.2).sin() * 0.06;
+                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(2.2, 2.8, 2.2) * sc, f.face, sway, 0.0), &look(col, 0.2));
+                    let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.5 + fwd * 1.0, Vec3::new(1.6, 2.4, 0.4), f.face, 0.0, 0.0), &look([0.45, 0.4, 0.5], 0.0));
+                    if f.st == 2 {
+                        g.set_blend(gl, true);
+                        g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, 0.06, p.z), Vec3::new(f.aim * 2.0, 0.08, f.aim * 2.0)), &Look::glow([1.0, 0.6, 0.9], 1.2).alpha(0.4));
+                        g.set_blend(gl, false);
+                    }
+                }
+                FoeKind::Moths => {
+                    let flap = (t * 30.0 + f.spawn.phase + f.aim).sin() * 0.6;
+                    let c = if f.st == 1 || f.st == 2 { [1.0, 0.4, 0.4] } else { col };
+                    g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(0.25, 0.25, 0.5)), &look(c, 0.8));
+                    for sgn in [-1.0f32, 1.0] {
+                        g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::new(sgn * 0.3, 0.0, 0.0), Vec3::new(0.45, 0.04, 0.4), 0.0, 0.0, sgn * flap), &look(c, 0.6));
+                    }
+                }
+                FoeKind::Mask => {
+                    let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.9, Vec3::new(0.8, 1.8, 0.8) * sc), &look([0.3, 0.25, 0.3], 0.1));
+                    let up = f.aim <= 0.0 && f.st != 2;
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.3 + fwd * 0.7, Vec3::new(1.2, 1.5, 0.15), f.face, 0.0, 0.0), &look(if up { col } else { mix(col, [0.4, 0.2, 0.2], 0.7) }, if f.st == 1 { 1.0 } else { 0.2 }));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.45 + fwd * 0.78, Vec3::splat(0.14)), &Look::glow([1.0, 0.2, 0.2], 1.0));
+                }
+                FoeKind::Leech => {
+                    let latched = f.st == 2;
+                    let wr = (t * 6.0 + f.spawn.phase).sin() * 0.1;
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * if latched { 0.0 } else { 0.35 }, Vec3::new(0.6 + wr, 0.35, 0.9 - wr) * sc), &look(col, if latched { 0.9 } else { 0.3 }));
+                }
                 FoeKind::Jester => {
                     g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.9, Vec3::splat(0.9 * sc)), &look(col, 0.4));
                     g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.65, Vec3::new(0.7, 1.1, 0.7) * sc, 0.0, 0.0, 0.25 * (t * 3.0).sin()), &look([0.9, 0.2, 0.7], 0.5));
@@ -468,6 +524,21 @@ impl Scene {
                 }
             }
             let _ = spec;
+        }
+        if spec.feature == Feature::Echoes {
+            // Afterimages: where you were 0.6, 1.2 and 1.8 seconds ago.
+            g.set_blend(gl, true);
+            for (k, back) in [0.6f32, 1.2, 1.8].iter().enumerate() {
+                let want = sim.t - back;
+                if let Some((_, pp)) = sim.trail.iter().find(|(ts, _)| *ts >= want) {
+                    g.draw(gl, Mesh::Cylinder, &xform(*pp + Vec3::Y * 0.7, Vec3::new(0.6, 1.2, 0.6)), &Look::glow(spec.accent, 0.8).alpha(0.38 - k as f32 * 0.1));
+                    g.draw(gl, Mesh::Sphere, &xform(*pp + Vec3::Y * 1.45, Vec3::splat(0.55)), &Look::glow(spec.accent, 0.8).alpha(0.38 - k as f32 * 0.1));
+                }
+            }
+            g.set_blend(gl, false);
+        }
+        for tr in &sim.tears {
+            g.draw(gl, Mesh::Sphere, &xform(tr.pos, Vec3::splat(0.4 + 0.05 * (t * 10.0).sin())), &Look::glow([0.4, 0.7, 1.0], 1.2));
         }
         // The hunter.
         if let Some(b) = &sim.boss {

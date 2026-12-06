@@ -133,9 +133,15 @@ pub enum Theme {
     MeltingClockworks,
     JellyfishSky,
     WhiteDissolve,
+    NightmareFactory,
+    SkyStairs,
+    AfterimageFields,
+    SynesthesiaHall,
+    WatchingWallpaper,
+    Awakening,
 }
 
-pub const ALL_THEMES: [Theme; 14] = [
+pub const ALL_THEMES: [Theme; 20] = [
     Theme::Lobby,
     Theme::LiminalOffice,
     Theme::VoidPlatforms,
@@ -150,6 +156,12 @@ pub const ALL_THEMES: [Theme; 14] = [
     Theme::MeltingClockworks,
     Theme::JellyfishSky,
     Theme::WhiteDissolve,
+    Theme::NightmareFactory,
+    Theme::SkyStairs,
+    Theme::AfterimageFields,
+    Theme::SynesthesiaHall,
+    Theme::WatchingWallpaper,
+    Theme::Awakening,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -172,18 +184,46 @@ pub enum FoeKind {
     Sentry,
     Drifter,
     Jester,
+    Tooth,
+    Weeper,
+    Lullaby,
+    Moths,
+    Mask,
+    Leech,
 }
 
-pub const ALL_FOES: [FoeKind; 6] = [
+pub const ALL_FOES: [FoeKind; 12] = [
     FoeKind::Pacer,
     FoeKind::Stalker,
     FoeKind::Mimic,
     FoeKind::Sentry,
     FoeKind::Drifter,
     FoeKind::Jester,
+    FoeKind::Tooth,
+    FoeKind::Weeper,
+    FoeKind::Lullaby,
+    FoeKind::Moths,
+    FoeKind::Mask,
+    FoeKind::Leech,
 ];
 
 impl FoeKind {
+    /// The first depth this foe can turn up on its own.
+    pub fn min_depth(self) -> u32 {
+        match self {
+            FoeKind::Tooth => 2,
+            FoeKind::Weeper => 3,
+            FoeKind::Lullaby => 5,
+            FoeKind::Moths => 6,
+            FoeKind::Mask => 7,
+            FoeKind::Leech => 8,
+            _ => 0,
+        }
+    }
+    pub fn is_extra(self) -> bool {
+        self.min_depth() > 0
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             FoeKind::Pacer => "PACER",
@@ -192,6 +232,12 @@ impl FoeKind {
             FoeKind::Sentry => "SENTRY",
             FoeKind::Drifter => "DRIFTER",
             FoeKind::Jester => "JESTER",
+            FoeKind::Tooth => "TOOTH",
+            FoeKind::Weeper => "WEEPER",
+            FoeKind::Lullaby => "LULLABY",
+            FoeKind::Moths => "MOTHS",
+            FoeKind::Mask => "MASK",
+            FoeKind::Leech => "LEECH",
         }
     }
     pub fn blurb(self) -> &'static str {
@@ -202,6 +248,12 @@ impl FoeKind {
             FoeKind::Sentry => "Sweeps a beam. Being seen wakes the pacers.",
             FoeKind::Drifter => "Swings across the gaps you have to jump.",
             FoeKind::Jester => "Harmless. Its touch throws you somewhere else.",
+            FoeKind::Tooth => "A fast, short lunge out of the dark. Watch it wind up.",
+            FoeKind::Weeper => "Keeps its distance and spits slow tears.",
+            FoeKind::Lullaby => "Slow, big, armoured in front. Its song rings the floor.",
+            FoeKind::Moths => "Four pale flyers ring you and dive one at a time.",
+            FoeKind::Mask => "A shield on its face. Strike it from behind, or after it slams.",
+            FoeKind::Leech => "Latches on and drains your nerve. Jump to shake it off.",
         }
     }
     pub fn hp(self) -> i32 {
@@ -212,6 +264,12 @@ impl FoeKind {
             FoeKind::Sentry => 3,
             FoeKind::Drifter => 2,
             FoeKind::Jester => 1,
+            FoeKind::Tooth => 2,
+            FoeKind::Weeper => 2,
+            FoeKind::Lullaby => 6,
+            FoeKind::Moths => 1,
+            FoeKind::Mask => 3,
+            FoeKind::Leech => 2,
         }
     }
 }
@@ -231,6 +289,10 @@ pub enum Feature {
     Loop,
     /// Purple fog patches slow you down.
     Fog,
+    /// Ghosts of you trail behind as you move (Afterimage Fields).
+    Echoes,
+    /// Eyes set in the walls turn to look at the shard.
+    Watchers,
     /// The floor dissolves behind you while you move.
     Dissolve,
     /// Low gravity, always.
@@ -324,7 +386,7 @@ impl Theme {
                 props: [Prop::Pillar, Prop::Doorway], mood: mood(0.0, 0.1, 0.0, 0.0),
                 foes: &[Stalker, Sentry], feature: Feature::None,
                 nouns: &["OFFICE", "CUBICLE", "PRINTER", "STAIRWELL", "MEETING", "FILING CABINET", "BREAK ROOM", "SPREADSHEET"],
-                next: &[(DrownedLibrary, 3), (Lobby, 2)],
+                next: &[(NightmareFactory, 1), (DrownedLibrary, 3), (Lobby, 2)],
                 root: 174.6, scale: MIN, sky: false,
             },
             VoidPlatforms => Spec {
@@ -336,7 +398,7 @@ impl Theme {
                 props: [Prop::Crystal, Prop::Orb], mood: mood(0.0, 0.5, 0.0, 0.1),
                 foes: &[Drifter, Jester], feature: Feature::Crumble,
                 nouns: &["VOID", "ISLAND", "STEPPING STONE", "EDGE", "CHASM", "LEDGE", "ABYSS", "PLATFORM"],
-                next: &[(JellyfishSky, 3), (Garden, 2), (MyceliumGrove, 2), (Lobby, 2)],
+                next: &[(SkyStairs, 2), (JellyfishSky, 3), (Garden, 2), (MyceliumGrove, 2), (Lobby, 2)],
                 root: 130.8, scale: WHOLE, sky: true,
             },
             Garden => Spec {
@@ -348,7 +410,7 @@ impl Theme {
                 props: [Prop::Spire, Prop::Orb], mood: mood(0.15, 0.2, 0.0, 0.0),
                 foes: &[Pacer, Stalker], feature: Feature::Fog,
                 nouns: &["GARDEN", "HEDGE", "FOUNTAIN", "ROSE", "TRELLIS", "POND", "ORCHARD", "GAZEBO"],
-                next: &[(CursedForest, 3), (MyceliumGrove, 3), (Lobby, 1), (Elfworks, 1)],
+                next: &[(AfterimageFields, 2), (CursedForest, 3), (MyceliumGrove, 3), (Lobby, 1), (Elfworks, 1)],
                 root: 220.0, scale: MAJ, sky: false,
             },
             CursedForest => Spec {
@@ -384,7 +446,7 @@ impl Theme {
                 props: [Prop::Pillar, Prop::Crystal], mood: mood(0.0, 0.35, 0.0, 0.2),
                 foes: &[Mimic, Pacer], feature: Feature::None,
                 nouns: &["MIRROR", "REFLECTION", "GLASS", "TWIN", "HALL OF MIRRORS", "SILVER", "FRAME", "ECHO"],
-                next: &[(FractalCathedral, 3), (Lobby, 2), (Elfworks, 2)],
+                next: &[(WatchingWallpaper, 2), (FractalCathedral, 3), (Lobby, 2), (Elfworks, 2)],
                 root: 261.6, scale: MAJ, sky: false,
             },
             MyceliumGrove => Spec {
@@ -432,7 +494,7 @@ impl Theme {
                 props: [Prop::Crystal, Prop::Clock], mood: mood(0.2, 0.7, 110.0, 0.1),
                 foes: &[Jester, Pacer, Mimic], feature: Feature::Sinking,
                 nouns: &["WORKSHOP", "JESTER", "TOY", "GEAR", "JEWEL", "BAUBLE", "AUTOMATON", "CARNIVAL"],
-                next: &[(MeltingClockworks, 3), (VoidPlatforms, 2), (JellyfishSky, 2)],
+                next: &[(SynesthesiaHall, 2), (MeltingClockworks, 3), (VoidPlatforms, 2), (JellyfishSky, 2)],
                 root: 233.1, scale: MAJ, sky: false,
             },
             MeltingClockworks => Spec {
@@ -444,7 +506,7 @@ impl Theme {
                 props: [Prop::Clock, Prop::Hoop], mood: mood(0.4, 0.3, 72.0, 0.2),
                 foes: &[Stalker, Sentry], feature: Feature::Loop,
                 nouns: &["CLOCK", "PENDULUM", "HOUR", "GEARWORK", "TICK", "MINUTE", "SUNDIAL", "ALARM"],
-                next: &[(JellyfishSky, 3), (Lobby, 2)],
+                next: &[(SynesthesiaHall, 1), (JellyfishSky, 3), (Lobby, 2)],
                 root: 123.5, scale: ODD, sky: false,
             },
             JellyfishSky => Spec {
@@ -471,17 +533,94 @@ impl Theme {
                 next: &[(Lobby, 1)],
                 root: 261.6, scale: MAJ, sky: true,
             },
+            NightmareFactory => Spec {
+                name: "Nightmare Factory",
+                blurb: "Pipes, presses and a shift that never ends. Something is being made.",
+                layout: L::Maze,
+                floor: [0.30, 0.25, 0.22], wall: [0.47, 0.24, 0.16], accent: [1.0, 0.47, 0.0],
+                fog: [0.20, 0.08, 0.08], sky_top: [0.12, 0.04, 0.04], pattern: 3,
+                props: [Prop::Pillar, Prop::Spire], mood: mood(0.1, 0.1, 96.0, 0.0),
+                foes: &[Sentry, Sentry, Mimic, Stalker], feature: Feature::None,
+                nouns: &["FACTORY", "ASSEMBLY LINE", "PRESS", "FURNACE", "BOILER", "CONVEYOR", "SHIFT", "RIVET"],
+                next: &[(VoidPlatforms, 1), (LiminalOffice, 2), (Garden, 1), (CursedForest, 1), (DrownedLibrary, 1), (Elfworks, 1)],
+                root: 110.0, scale: ODD, sky: false,
+            },
+            SkyStairs => Spec {
+                name: "Sky Stairs",
+                blurb: "Staircases of cloud climb in a spiral to nowhere in particular.",
+                layout: L::Platforms,
+                floor: [0.90, 0.92, 1.0], wall: [0.78, 0.82, 0.94], accent: [1.0, 0.78, 0.47],
+                fog: [0.55, 0.70, 0.95], sky_top: [0.30, 0.50, 0.90], pattern: 8,
+                props: [Prop::Hoop, Prop::Orb], mood: mood(0.0, 0.3, 0.0, 0.3),
+                foes: &[Drifter, Drifter, Jester], feature: Feature::Drift,
+                nouns: &["STAIRS", "CLOUD", "LANDING", "BALUSTRADE", "HEIGHT", "UPSTAIRS", "STEP", "SPIRAL"],
+                next: &[(VoidPlatforms, 1), (MirrorHall, 2), (Garden, 1), (JellyfishSky, 1)],
+                root: 261.6, scale: MAJ, sky: true,
+            },
+            AfterimageFields => Spec {
+                name: "Afterimage Fields",
+                blurb: "Pastel meadow. Everything you do is repeated a moment later, by someone else.",
+                layout: L::Scatter,
+                floor: [0.92, 0.84, 0.96], wall: [0.98, 0.78, 0.86], accent: [1.0, 0.59, 0.78],
+                fog: [0.85, 0.80, 0.90], sky_top: [0.75, 0.70, 0.95], pattern: 8,
+                props: [Prop::Orb, Prop::Mushroom], mood: mood(0.3, 0.2, 0.0, 0.9),
+                foes: &[Mimic, Mimic, Mimic, Pacer], feature: Feature::Echoes,
+                nouns: &["FIELD", "AFTERIMAGE", "ECHO", "MEADOW", "TRACE", "BLUR", "REPEAT", "GHOST"],
+                next: &[(Garden, 2), (SynesthesiaHall, 1), (MirrorHall, 1), (JellyfishSky, 1)],
+                root: 293.7, scale: WHOLE, sky: false,
+            },
+            SynesthesiaHall => Spec {
+                name: "Synesthesia Hall",
+                blurb: "You can hear the colours. The floor keeps the beat, and does not forgive.",
+                layout: L::Hall,
+                floor: [0.12, 0.08, 0.24], wall: [0.24, 0.12, 0.47], accent: [1.0, 0.24, 0.47],
+                fog: [0.10, 0.05, 0.20], sky_top: [0.08, 0.03, 0.18], pattern: 5,
+                props: [Prop::Pillar, Prop::Crystal], mood: mood(0.2, 0.6, 110.0, 0.3),
+                foes: &[Sentry, Sentry, Jester], feature: Feature::Beat,
+                nouns: &["HALL", "CHORD", "PULSE", "TONE", "BASS", "SPECTRUM", "BEAT", "HUM"],
+                next: &[(AfterimageFields, 1), (Elfworks, 1), (LiminalOffice, 1), (MeltingClockworks, 1)],
+                root: 164.8, scale: ODD, sky: false,
+            },
+            WatchingWallpaper => Spec {
+                name: "The Watching Wallpaper",
+                blurb: "Floral wallpaper. The flowers are eyes, and they follow what you want.",
+                layout: L::Maze,
+                floor: [0.31, 0.24, 0.20], wall: [0.67, 0.59, 0.43], accent: [1.0, 0.90, 0.78],
+                fog: [0.20, 0.17, 0.12], sky_top: [0.15, 0.12, 0.08], pattern: 9,
+                props: [Prop::Doorway, Prop::Book], mood: mood(0.5, 0.1, 0.0, 0.1),
+                foes: &[Stalker, Stalker, Stalker, Sentry], feature: Feature::Watchers,
+                nouns: &["WALLPAPER", "PARLOUR", "DOILY", "EYE", "CURTAIN", "SETTEE", "MANTEL", "GAZE"],
+                next: &[(LiminalOffice, 1), (MirrorHall, 1), (MeltingClockworks, 1), (CursedForest, 1)],
+                root: 207.7, scale: MIN, sky: false,
+            },
+            Awakening => Spec {
+                name: "The Awakening",
+                blurb: "Warm light on a bench. Nothing here wants anything from you.",
+                layout: L::Hall,
+                floor: [0.94, 0.86, 0.71], wall: [0.98, 0.92, 0.78], accent: [1.0, 0.94, 0.78],
+                fog: [0.95, 0.85, 0.70], sky_top: [1.0, 0.92, 0.80], pattern: 0,
+                props: [Prop::Orb, Prop::Pillar], mood: mood(0.0, 0.5, 0.0, 0.0),
+                foes: &[], feature: Feature::None,
+                nouns: &["MORNING", "WINDOW", "SHEET", "SUNLIGHT", "KETTLE", "ALARM", "BENCH", "WARMTH"],
+                next: &[(Lobby, 1)],
+                root: 261.6, scale: MAJ, sky: false,
+            },
         }
     }
 
     pub fn is_secret(self) -> bool {
         self == Theme::WhiteDissolve
     }
+
+    /// Dreams the director owns: never picked as an exit.
+    pub fn is_special(self) -> bool {
+        self == Theme::Awakening || self == Theme::WhiteDissolve
+    }
 }
 
 /// The next dream, chosen from the current dream's exits (never the secret one).
 pub fn next_theme(cur: Theme, rng: &mut Rng) -> Theme {
-    let opts: Vec<(Theme, u32)> = cur.spec().next.iter().copied().filter(|(t, w)| *w > 0 && !t.is_secret()).collect();
+    let opts: Vec<(Theme, u32)> = cur.spec().next.iter().copied().filter(|(t, w)| *w > 0 && !t.is_special()).collect();
     if opts.is_empty() {
         Theme::Lobby
     } else {
@@ -874,6 +1013,24 @@ fn make_grid(theme: Theme, depth: u32, rng: &mut Rng) -> (Grid, Option<Pos>) {
 }
 
 /// Floor cells with room around them (for patrols).
+/// A theme's own foes, now and then something stranger once the depth allows.
+fn pick_foe_kind(own: &[FoeKind], depth: u32, theme: Theme, rng: &mut Rng, spawns: &[Spawn]) -> FoeKind {
+    if theme != Theme::Lobby && rng.chance(0.28) {
+        let have = |k: FoeKind| spawns.iter().filter(|s| s.kind == k).count();
+        let pool: Vec<FoeKind> = ALL_FOES
+            .iter()
+            .copied()
+            .filter(|k| k.is_extra() && depth >= k.min_depth())
+            .filter(|k| !(matches!(k, FoeKind::Lullaby | FoeKind::Moths) && have(*k) >= 1))
+            .filter(|k| !(*k == FoeKind::Weeper && have(*k) >= 2) && !(*k == FoeKind::Tooth && have(*k) >= 3) && !(*k == FoeKind::Mask && have(*k) >= 2) && !(*k == FoeKind::Leech && have(*k) >= 2))
+            .collect();
+        if !pool.is_empty() {
+            return *rng.pick(&pool);
+        }
+    }
+    *rng.pick(own)
+}
+
 fn open_cell(g: &Grid, c: Pos) -> bool {
     let mut n = 0;
     for dz in -2i32..=2 {
@@ -989,14 +1146,14 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     }
 
     // Foes.
-    let want = (1 + depth as usize / 2).min(9) * if swarm { 2 } else { 1 };
+    let want = if spec.foes.is_empty() { 0 } else { (1 + depth as usize / 2).min(9) * if swarm { 2 } else { 1 } };
     let mut spawns = Vec::new();
     let mut taken: Vec<Pos> = vec![start, portal, shard];
     let far_from = |a: Pos, b: Pos| (a.0 as i32 - b.0 as i32).abs() + (a.1 as i32 - b.1 as i32).abs();
     let mut tries = 0;
     while spawns.len() < want && tries < 400 {
         tries += 1;
-        let kind = *rng.pick(spec.foes);
+        let kind = pick_foe_kind(spec.foes, depth, theme, rng, &spawns);
         let c = (1 + rng.below(grid.w - 2), 1 + rng.below(grid.h - 2));
         if !grid.floor(c.0 as i32, c.1 as i32) || taken.iter().any(|t| far_from(*t, c) < 5) {
             continue;
@@ -1041,6 +1198,11 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
                 spawns.push(Spawn { kind, cell: (a.0 as usize, a.1 as usize), to: (b.0 as usize, b.1 as usize), phase: rng.f() * 6.28 });
                 taken.push((gx as usize, gz as usize));
                 continue;
+            }
+            k if k.is_extra() => {
+                if !open_cell(&grid, c) || spec.layout == LayoutKind::Platforms && matches!(k, FoeKind::Lullaby | FoeKind::Mask) {
+                    continue;
+                }
             }
             _ => {}
         }

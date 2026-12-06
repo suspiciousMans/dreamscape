@@ -142,6 +142,12 @@ pub enum Ev {
     WardBroke,
     Gate,
     Crumble,
+    Latched,
+    Shaken,
+    Spit,
+    Slam,
+    Lunge,
+    Clash,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,6 +176,11 @@ pub struct Foe {
     pub cool: f32,
     pub face: f32,
     pub beam: f32,
+    /// New foes: state machine step, its timer, and a spare value (ring radius, armour wear, moth index).
+    pub st: u8,
+    pub stt: f32,
+    pub aim: f32,
+    pub dir: Vec2,
 }
 
 impl Foe {
@@ -181,6 +192,12 @@ impl Foe {
             FoeKind::Sentry => 0.6,
             FoeKind::Drifter => 0.75,
             FoeKind::Jester => 0.6,
+            FoeKind::Tooth => 0.7,
+            FoeKind::Weeper => 0.7,
+            FoeKind::Lullaby => 1.2,
+            FoeKind::Moths => 0.45,
+            FoeKind::Mask => 0.9,
+            FoeKind::Leech => 0.5,
         };
         if self.elite == Elite::Big {
             r * 1.45
@@ -196,6 +213,10 @@ impl Foe {
             FoeKind::Pacer | FoeKind::Mimic | FoeKind::Drifter => true,
             FoeKind::Stalker => self.moving,
             FoeKind::Sentry | FoeKind::Jester => false,
+            FoeKind::Tooth => self.st != 3,
+            FoeKind::Weeper | FoeKind::Lullaby | FoeKind::Mask => true,
+            FoeKind::Moths => self.st == 2,
+            FoeKind::Leech => false,
         }
     }
 }
@@ -245,6 +266,10 @@ pub struct Player {
     pub speed_now: f32,
     pub on_vein: bool,
     pub in_fog: bool,
+    /// Index of the leech riding the dreamer, with the jumps toward shaking it and their window.
+    pub leech: Option<usize>,
+    pub shakes: u32,
+    pub shake_t: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -293,6 +318,14 @@ pub struct Sim {
     rng: Rng,
     stutter: f32,
     pub last_view: Vec2,
+    pub tears: Vec<Tear>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tear {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub life: f32,
 }
 
 fn v3(c: (f32, f32), y: f32) -> Vec3 {
@@ -314,7 +347,7 @@ impl Sim {
                 let r = rng.f();
                 elite = if r < 0.2 { Elite::Fast } else if r < 0.32 { Elite::Big } else { Elite::None };
             }
-            foes.push(make_foe(*s, elite));
+            foes.extend(make_foes(*s, elite));
         }
         let boss = if dream.nightmare {
             let tier = boss_tier.max(1);
@@ -351,13 +384,13 @@ impl Sim {
             pos: start, vy: 0.0, dir: Vec2::new(0.0, -1.0), grounded: true, coyote: 0.0, jumps_left: mods.extra_jumps,
             iframes: 1.0, nerve: nerve.clamp(1, mods.nerve_max), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
             ward: false, swing: 0.0, strike_cd: 0.0, cd: [0.0; 2], last_safe: start, safe_t: 0.0,
-            anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false,
+            anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false, leech: None, shakes: 0, shake_t: 0.0,
         };
         let mut s = Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
             reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
-            field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0),
+            field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![],
         };
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
@@ -550,6 +583,7 @@ impl Sim {
 
         // ---- foes, boss
         self.update_foes(dt);
+        self.update_extras(dt);
         self.update_boss(dt);
 
         // ---- pickups
@@ -595,13 +629,19 @@ impl Sim {
         self.p.vy = 0.0;
         self.p.last_safe = s;
         self.p.iframes = 1.2;
-        let spawns: Vec<_> = self.foes.iter().filter(|f| !f.dead).map(|f| (f.spawn, f.elite, f.hp)).collect();
+        let spawns: Vec<_> = self.foes.iter().filter(|f| !f.dead).map(|f| (f.spawn, f.elite, f.hp, f.aim)).collect();
         self.foes.retain(|f| f.dead);
-        for (s, e, hp) in spawns {
+        for (s, e, hp, idx) in spawns {
             let mut f = make_foe(s, e);
             f.hp = hp;
+            if s.kind == FoeKind::Moths {
+                f.aim = idx;
+            }
             self.foes.push(f);
         }
+        self.p.leech = None;
+        self.p.shakes = 0;
+        self.tears.clear();
         for t in self.tiles.iter_mut() {
             *t = -1.0;
         }
@@ -680,6 +720,12 @@ impl Sim {
         let supported = self.supported(nx, nz);
         if was_grounded || self.p.coyote > 0.0 {
             self.p.coyote = if was_grounded { 0.1 } else { self.p.coyote - dt };
+        }
+        if inp.jump && self.p.leech.is_some() {
+            self.p.shakes += 1;
+            if self.p.shakes == 1 {
+                self.p.shake_t = 2.0;
+            }
         }
         if inp.jump {
             let can_ground = was_grounded || self.p.coyote > 0.0;
@@ -803,12 +849,28 @@ impl Sim {
             if d > reach + f.radius() || (d > 0.4 && to.normalize().dot(dir) < 0.2) {
                 continue;
             }
+            // The mask's shield turns a strike from the front; the lullaby's armour halves it.
+            let toward_striker = Vec2::new(origin.x - f.pos.x, origin.z - f.pos.z);
+            if f.kind == FoeKind::Mask && f.aim <= 0.0 && f.st != 2 && Sim::front_cone(f, toward_striker, std::f32::consts::FRAC_PI_3) {
+                f.stagger = f.stagger.max(0.15);
+                self.events.push(Ev::Clash);
+                continue;
+            }
+            let armoured = f.kind == FoeKind::Lullaby && Sim::front_cone(f, toward_striker, 60f32.to_radians());
             let mut dmg = 1;
             if f.stagger > 0.0 {
                 dmg += sharp.min(2);
             }
             if glaive {
                 dmg += 1;
+            }
+            if armoured {
+                f.dir.x += 0.5;
+                if f.dir.x >= 1.0 {
+                    f.dir.x -= 1.0;
+                } else {
+                    dmg = 0;
+                }
             }
             f.hp -= dmg;
             f.stagger = 1.3;
@@ -910,6 +972,7 @@ impl Sim {
         let mut alerts: Vec<Vec3> = vec![];
         let mut touches: Vec<(usize, Vec3)> = vec![];
         let mut tele = false;
+        let mut latch: Option<usize> = None;
         for i in 0..self.foes.len() {
             if self.foes[i].dead {
                 self.foes[i].unravel -= dt;
@@ -1003,6 +1066,9 @@ impl Sim {
                         }
                     }
                 }
+                FoeKind::Tooth | FoeKind::Weeper | FoeKind::Lullaby | FoeKind::Moths | FoeKind::Mask | FoeKind::Leech => {
+                    self.update_new_foe(i, dt, speed);
+                }
                 FoeKind::Jester => {
                     self.foes[i].t += dt;
                     let a = self.foes[i].t * 0.7 + self.foes[i].spawn.phase;
@@ -1020,7 +1086,9 @@ impl Sim {
             let d = Vec2::new(f.pos.x - ppos.x, f.pos.z - ppos.z).length();
             let dy = (f.pos.y - ppos.y).abs();
             if d < f.radius() + 0.32 && dy < 1.4 {
-                if f.harmful() {
+                if f.kind == FoeKind::Leech && f.stagger <= 0.0 && self.p.leech.is_none() && self.p.iframes <= 0.0 {
+                    latch = Some(i);
+                } else if f.harmful() {
                     touches.push((i, f.pos));
                 } else if f.kind == FoeKind::Jester && f.cool <= 0.0 && f.stagger <= 0.0 {
                     tele = true;
@@ -1036,11 +1104,351 @@ impl Sim {
                 }
             }
         }
+        if let Some(i) = latch {
+            self.p.leech = Some(i);
+            self.p.shakes = 0;
+            self.foes[i].st = 2;
+            self.foes[i].stt = 2.0;
+            self.events.push(Ev::Latched);
+        }
         if tele {
             self.teleport_player();
         }
         if let Some((_, from)) = touches.first().copied() {
             self.damage(from);
+        }
+    }
+
+
+    // ------------------------------------------------------------ the stranger foes
+
+    /// Move `pos` by `delta` if the destination is still floor.
+    fn foe_walk(&self, pos: Vec3, delta: Vec3) -> Vec3 {
+        let np = pos + delta;
+        let (cx, cz) = cell_of(np.x, np.z);
+        if self.dream.grid.floor(cx, cz) && !self.gone(cx, cz) {
+            Vec3::new(np.x, pos.y, np.z)
+        } else {
+            // Slide along one axis.
+            let a = Vec3::new(pos.x + delta.x, pos.y, pos.z);
+            let (ax, az) = cell_of(a.x, a.z);
+            if self.dream.grid.floor(ax, az) && !self.gone(ax, az) {
+                return a;
+            }
+            let b = Vec3::new(pos.x, pos.y, pos.z + delta.z);
+            let (bx, bz) = cell_of(b.x, b.z);
+            if self.dream.grid.floor(bx, bz) && !self.gone(bx, bz) {
+                return b;
+            }
+            pos
+        }
+    }
+
+    /// Is `from_dir` (a direction from the foe toward the striker) inside the foe's front cone?
+    pub fn front_cone(f: &Foe, toward: Vec2, half_angle: f32) -> bool {
+        let fwd = Vec2::new(f.face.sin(), f.face.cos());
+        toward.normalize_or_zero().dot(fwd) > half_angle.cos()
+    }
+
+    fn update_new_foe(&mut self, i: usize, dt: f32, speed: f32) {
+        let ppos = self.p.pos;
+        let grid_w = self.dream.grid.w;
+        let kind = self.foes[i].kind;
+        let pos = self.foes[i].pos;
+        let to_p = Vec2::new(ppos.x - pos.x, ppos.z - pos.z);
+        let d = to_p.length();
+        let dirp = if d > 1e-3 { to_p / d } else { Vec2::new(0.0, 1.0) };
+        let home = self.foes[i].home;
+        let leash_ok = |p: Vec3, r: f32| Vec2::new(p.x - home.x, p.z - home.z).length() < r;
+        match kind {
+            FoeKind::Tooth => {
+                self.foes[i].stt -= dt;
+                match self.foes[i].st {
+                    0 => {
+                        if d < 12.0 && leash_ok(pos, 8.0 + 4.0) {
+                            self.foes[i].face = dirp.x.atan2(dirp.y);
+                            let step = Vec3::new(dirp.x, 0.0, dirp.y) * BASE_SPEED * 0.6 * speed * dt;
+                            self.foes[i].pos = self.foe_walk(pos, step);
+                            self.foes[i].moving = true;
+                            if d < 6.0 {
+                                self.foes[i].st = 1;
+                                self.foes[i].stt = 0.5;
+                                self.foes[i].dir = dirp;
+                            }
+                        }
+                    }
+                    1 => {
+                        self.foes[i].dir = dirp;
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 2;
+                            self.foes[i].stt = 0.5;
+                            self.events.push(Ev::Lunge);
+                        }
+                    }
+                    2 => {
+                        let dir = self.foes[i].dir;
+                        let step = Vec3::new(dir.x, 0.0, dir.y) * (5.0 / 0.5) * dt;
+                        self.foes[i].pos = self.foe_walk(pos, step);
+                        self.foes[i].face = dir.x.atan2(dir.y);
+                        self.foes[i].moving = true;
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 3;
+                            self.foes[i].stt = 1.5;
+                        }
+                    }
+                    _ => {
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 0;
+                        }
+                    }
+                }
+            }
+            FoeKind::Weeper => {
+                self.foes[i].t += dt;
+                self.foes[i].face = dirp.x.atan2(dirp.y);
+                let sp = BASE_SPEED * 0.8 * 0.5 * speed * dt;
+                if d < 8.0 {
+                    self.foes[i].pos = self.foe_walk(pos, Vec3::new(-dirp.x, 0.0, -dirp.y) * sp);
+                    self.foes[i].moving = true;
+                } else if d > 12.0 && d < 24.0 && leash_ok(pos, 12.0) {
+                    let target = self.chase_target(pos, ppos, grid_w);
+                    let mv = Vec3::new(target.x - pos.x, 0.0, target.z - pos.z).normalize_or_zero() * sp;
+                    self.foes[i].pos = self.foe_walk(pos, mv);
+                    self.foes[i].moving = true;
+                }
+                self.foes[i].stt -= dt;
+                if self.foes[i].st == 0 {
+                    if self.foes[i].stt <= 0.0 && d < 14.0 && self.tears.len() < 2 {
+                        self.foes[i].st = 1;
+                        self.foes[i].stt = 0.8;
+                    } else if self.foes[i].stt <= 0.0 {
+                        self.foes[i].stt = 0.3;
+                    }
+                } else if self.foes[i].stt <= 0.0 {
+                    self.foes[i].st = 0;
+                    self.foes[i].stt = 3.0;
+                    let from = self.foes[i].pos + Vec3::Y * 1.0;
+                    let v = Vec3::new(dirp.x, 0.0, dirp.y) * BASE_SPEED * 0.4;
+                    self.tears.push(Tear { pos: from, vel: v, life: 6.0 });
+                    self.events.push(Ev::Spit);
+                }
+            }
+            FoeKind::Lullaby => {
+                // Turn slowly toward you; walk at a crawl; sing the floor into a ring now and then.
+                let want = dirp.x.atan2(dirp.y);
+                let mut da = (want - self.foes[i].face + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                da = da.clamp(-1.6 * dt, 1.6 * dt);
+                self.foes[i].face += da;
+                self.foes[i].stt -= dt;
+                match self.foes[i].st {
+                    0 => {
+                        if d < 12.0 && d > 2.2 && leash_ok(pos, 10.0) {
+                            let target = self.chase_target(pos, ppos, grid_w);
+                            let mv = Vec3::new(target.x - pos.x, 0.0, target.z - pos.z).normalize_or_zero() * BASE_SPEED * 0.35 * speed * dt;
+                            self.foes[i].pos = self.foe_walk(pos, mv);
+                            self.foes[i].moving = true;
+                        }
+                        if self.foes[i].stt <= 0.0 && d < 5.0 {
+                            self.foes[i].st = 1;
+                            self.foes[i].stt = 0.8;
+                        } else if self.foes[i].stt <= 0.0 {
+                            self.foes[i].stt = 0.4;
+                        }
+                    }
+                    1 => {
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 2;
+                            self.foes[i].aim = 0.0;
+                            self.events.push(Ev::Slam);
+                        }
+                    }
+                    _ => {
+                        self.foes[i].aim += 8.0 * dt;
+                        let ring = self.foes[i].aim;
+                        if self.p.grounded && self.p.phase <= 0.0 && (d - ring).abs() < 0.6 && self.p.iframes <= 0.0 {
+                            self.damage(self.foes[i].pos);
+                        }
+                        if ring > 6.0 {
+                            self.foes[i].st = 0;
+                            self.foes[i].stt = 5.0;
+                            self.foes[i].aim = 0.0;
+                        }
+                    }
+                }
+            }
+            FoeKind::Mask => {
+                let want = dirp.x.atan2(dirp.y);
+                let mut da = (want - self.foes[i].face + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                da = da.clamp(-std::f32::consts::FRAC_PI_2 * dt, std::f32::consts::FRAC_PI_2 * dt);
+                self.foes[i].stt -= dt;
+                if self.foes[i].aim > 0.0 {
+                    self.foes[i].aim -= dt;
+                }
+                match self.foes[i].st {
+                    0 => {
+                        self.foes[i].face += da;
+                        if d < 8.0 && leash_ok(pos, 12.0) {
+                            let target = self.chase_target(pos, ppos, grid_w);
+                            let mv = Vec3::new(target.x - pos.x, 0.0, target.z - pos.z).normalize_or_zero() * BASE_SPEED * 0.5 * speed * dt;
+                            self.foes[i].pos = self.foe_walk(pos, mv);
+                            self.foes[i].moving = true;
+                        }
+                        if d < 6.0 && self.foes[i].aim <= 0.0 {
+                            self.foes[i].st = 1;
+                            self.foes[i].stt = 0.7;
+                        }
+                    }
+                    1 => {
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 2;
+                            self.foes[i].stt = 0.2;
+                            self.events.push(Ev::Slam);
+                        }
+                    }
+                    2 => {
+                        if d < 3.0 && self.p.iframes <= 0.0 {
+                            self.damage(self.foes[i].pos);
+                        }
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 3;
+                            self.foes[i].stt = 0.8;
+                        }
+                    }
+                    _ => {
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 0;
+                            self.foes[i].aim = 2.0; // shield down while it recovers its breath
+                        }
+                    }
+                }
+            }
+            FoeKind::Moths => {
+                // Ring the dreamer; one dives at a time.
+                let idx = self.foes[i].aim as usize % 4;
+                self.foes[i].t += dt;
+                let awake = d < 14.0;
+                match self.foes[i].st {
+                    0 => {
+                        let a = self.t * 0.6 + idx as f32 * std::f32::consts::FRAC_PI_2;
+                        let r = 4.0 + (self.t * 0.7 + idx as f32).sin();
+                        let target = if awake { Vec3::new(ppos.x + a.cos() * r, 1.6, ppos.z + a.sin() * r) } else { Vec3::new(home.x + a.cos() * 1.5, 1.6, home.z + a.sin() * 1.5) };
+                        let mv = (target - pos) * (1.0 - (-dt * 3.0).exp());
+                        let np = pos + mv;
+                        let (cx, cz) = cell_of(np.x, np.z);
+                        self.foes[i].pos = if self.dream.grid.at(cx, cz) == Cell::Wall { pos } else { np };
+                        self.foes[i].moving = true;
+                        let turn = ((self.t / 2.5) as usize) % 4;
+                        if awake && turn == idx && (self.t % 2.5) < dt * 1.5 {
+                            self.foes[i].st = 1;
+                            self.foes[i].stt = 0.5;
+                        }
+                    }
+                    1 => {
+                        self.foes[i].stt -= dt;
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 2;
+                            self.foes[i].stt = 1.1;
+                            let dir = Vec3::new(ppos.x - pos.x, 0.4 - pos.y, ppos.z - pos.z).normalize_or_zero();
+                            self.foes[i].dir = Vec2::new(dir.x, dir.z);
+                            self.foes[i].aim = idx as f32 + 0.0;
+                        }
+                    }
+                    2 => {
+                        self.foes[i].stt -= dt;
+                        let dir = self.foes[i].dir;
+                        let mut np = pos + Vec3::new(dir.x, 0.0, dir.y) * BASE_SPEED * speed * dt;
+                        np.y = (pos.y - 3.0 * dt).max(0.6);
+                        let (cx, cz) = cell_of(np.x, np.z);
+                        if self.dream.grid.at(cx, cz) != Cell::Wall {
+                            self.foes[i].pos = np;
+                        }
+                        self.foes[i].moving = true;
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 3;
+                            self.foes[i].stt = 1.0;
+                        }
+                    }
+                    _ => {
+                        self.foes[i].stt -= dt;
+                        self.foes[i].pos.y += 2.0 * dt;
+                        if self.foes[i].stt <= 0.0 {
+                            self.foes[i].st = 0;
+                        }
+                    }
+                }
+            }
+            FoeKind::Leech => {
+                if self.foes[i].st == 2 && self.p.leech == Some(i) {
+                    // Riding the dreamer.
+                    self.foes[i].pos = Vec3::new(ppos.x, ppos.y + 0.6, ppos.z);
+                    self.foes[i].stt -= dt;
+                    if self.foes[i].stt <= 0.0 {
+                        self.foes[i].stt = 2.0;
+                        self.p.iframes = 0.0;
+                        self.damage(self.foes[i].pos);
+                        self.p.iframes = 0.6;
+                    }
+                } else {
+                    self.foes[i].st = 0;
+                    self.foes[i].pos.y = 0.0;
+                    if d < 10.0 && leash_ok(pos, 14.0) {
+                        self.foes[i].face = dirp.x.atan2(dirp.y);
+                        let target = self.chase_target(pos, ppos, grid_w);
+                        let mv = Vec3::new(target.x - pos.x, 0.0, target.z - pos.z).normalize_or_zero() * BASE_SPEED * 0.6 * speed * dt;
+                        self.foes[i].pos = self.foe_walk(pos, mv);
+                        self.foes[i].moving = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn update_extras(&mut self, dt: f32) {
+        // Tears drift toward where you were.
+        let ppos = self.p.pos;
+        let mut hit: Option<Vec3> = None;
+        for t in self.tears.iter_mut() {
+            t.pos += t.vel * dt;
+            t.life -= dt;
+            if Vec2::new(t.pos.x - ppos.x, t.pos.z - ppos.z).length() < 0.6 + RADIUS && (t.pos.y - ppos.y - 0.6).abs() < 1.2 {
+                hit = Some(t.pos);
+                t.life = 0.0;
+            }
+        }
+        let g = &self.dream.grid;
+        self.tears.retain(|t| {
+            let (cx, cz) = cell_of(t.pos.x, t.pos.z);
+            t.life > 0.0 && g.at(cx, cz) != Cell::Wall
+        });
+        if let Some(from) = hit {
+            self.damage(from);
+        }
+        // A leech lets go after three jumps in two seconds.
+        if self.p.leech.is_some() {
+            if self.p.shake_t > 0.0 {
+                self.p.shake_t -= dt;
+                if self.p.shake_t <= 0.0 {
+                    self.p.shakes = 0;
+                }
+            }
+            if self.p.shakes >= 3 {
+                if let Some(i) = self.p.leech.take() {
+                    let away = Vec2::new(self.foes[i].pos.x - ppos.x, self.foes[i].pos.z - ppos.z);
+                    let a = if away.length() > 0.01 { away.normalize() } else { Vec2::new(1.0, 0.0) };
+                    self.foes[i].st = 0;
+                    self.foes[i].stagger = 1.5;
+                    let np = self.foe_walk(Vec3::new(ppos.x, 0.0, ppos.z), Vec3::new(a.x, 0.0, a.y) * 3.0);
+                    self.foes[i].pos = np;
+                    self.events.push(Ev::Shaken);
+                }
+                self.p.shakes = 0;
+            }
+        }
+        if let Some(i) = self.p.leech {
+            if self.foes.get(i).map_or(true, |f| f.dead) {
+                self.p.leech = None;
+            }
         }
     }
 
@@ -1249,5 +1657,100 @@ fn make_foe(s: Spawn, elite: Elite) -> Foe {
     Foe {
         kind: s.kind, pos, home: pos, to, spawn: s, t: 0.0, hp: s.kind.hp() + if elite == Elite::Big { 1 } else { 0 },
         stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
+        st: 0, stt: 0.0, aim: 0.0, dir: Vec2::new(0.0, 1.0),
+    }
+}
+
+/// Moths come four to a flock; everything else comes alone.
+fn make_foes(s: Spawn, elite: Elite) -> Vec<Foe> {
+    if s.kind == FoeKind::Moths {
+        (0..4)
+            .map(|k| {
+                let mut f = make_foe(s, elite);
+                f.aim = k as f32;
+                f.hp = 1;
+                f
+            })
+            .collect()
+    } else {
+        vec![make_foe(s, elite)]
+    }
+}
+
+#[cfg(test)]
+mod foe_tests {
+    use super::*;
+
+    fn arena(kind: FoeKind, off: f32) -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        let dream = generate(Theme::Awakening, 9, 5, false, false);
+        let mut sim = Sim::new(dream, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        sim.foes.clear();
+        let c = Dream::center(sim.dream.start);
+        sim.p.pos = Vec3::new(c.0, 0.0, c.1);
+        sim.p.iframes = 0.0;
+        let sp = Spawn { kind, cell: sim.dream.start, to: sim.dream.start, phase: 0.0 };
+        let mut f = make_foe(sp, Elite::None);
+        f.pos = Vec3::new(c.0 + off, 0.0, c.1);
+        f.home = f.pos;
+        sim.foes.push(f);
+        sim
+    }
+
+    fn run(sim: &mut Sim, secs: f32, inp: Input) {
+        for _ in 0..(secs * 60.0) as i32 {
+            sim.step(&inp, 1.0 / 60.0);
+        }
+    }
+
+    fn idle() -> Input {
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, ability: [false; 2] }
+    }
+
+    #[test]
+    fn a_tooth_lunges_and_then_has_to_recover() {
+        let mut s = arena(FoeKind::Tooth, 5.0);
+        run(&mut s, 3.0, idle());
+        assert!(s.stats.hits >= 1 || s.foes[0].st != 0, "the tooth did nothing");
+    }
+
+    #[test]
+    fn a_leech_latches_and_three_jumps_shake_it() {
+        let mut s = arena(FoeKind::Leech, 0.6);
+        run(&mut s, 0.2, idle());
+        assert_eq!(s.p.leech, Some(0));
+        let nerve = s.p.nerve;
+        run(&mut s, 2.3, idle());
+        assert!(s.p.nerve < nerve, "a latched leech drains nerve");
+        let jump = Input { jump: true, ..idle() };
+        for _ in 0..3 {
+            run(&mut s, 0.02, jump.clone());
+            run(&mut s, 0.3, idle());
+        }
+        assert!(s.p.leech.is_none(), "three jumps shake the leech off");
+    }
+
+    #[test]
+    fn a_mask_blocks_a_front_strike() {
+        let mut s = arena(FoeKind::Mask, 1.6);
+        s.foes[0].face = -std::f32::consts::FRAC_PI_2; // faces the player (negative x)
+        s.p.dir = Vec2::new(1.0, 0.0);
+        s.foes[0].stagger = 0.0;
+        let hp = s.foes[0].hp;
+        s.step(&Input { strike: true, ..idle() }, 1.0 / 60.0);
+        assert_eq!(s.foes[0].hp, hp, "the shield turns the strike");
+    }
+
+    #[test]
+    fn a_weeper_spits_tears() {
+        let mut s = arena(FoeKind::Weeper, 9.0);
+        run(&mut s, 5.0, idle());
+        assert!(!s.tears.is_empty() || s.stats.hits > 0);
+    }
+
+    #[test]
+    fn moths_come_four_at_a_time() {
+        let sp = Spawn { kind: FoeKind::Moths, cell: (3, 3), to: (3, 3), phase: 0.0 };
+        assert_eq!(make_foes(sp, Elite::None).len(), 4);
     }
 }
