@@ -1,0 +1,617 @@
+//! The run's state machine: which screen, what happens between dreams, what
+//! waking does. No GL; the autopilot drives it in tests exactly like a player.
+
+use crate::dream::*;
+use crate::meta::*;
+use crate::rng::Rng;
+use crate::run::*;
+use crate::sim::*;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Title,
+    Playing,
+    Pick,
+    Event,
+    WakeDoor,
+    Summary,
+    Cards,
+    Store,
+    Codex,
+    Booklet,
+    Achievements,
+    Settings,
+    Pause,
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sfx {
+    Sim(Ev),
+    Select,
+    Confirm,
+    Back,
+    Wake,
+    CardFlip,
+    Buy,
+    Deny,
+    Pick,
+    Descend,
+}
+
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub text: String,
+    pub sub: String,
+    pub left: f32,
+    pub total: f32,
+}
+
+pub struct Flow {
+    pub save: SaveFile,
+    pub path: Option<PathBuf>,
+    pub screen: Screen,
+    pub run: Option<Run>,
+    pub sim: Option<Sim>,
+    pub picks: Vec<Pick>,
+    pub picks_after_nightmare: bool,
+    pub cursor: usize,
+    pub event: Option<usize>,
+    pub report: Option<WakeReport>,
+    pub reveal: usize,
+    pub toasts: Vec<Toast>,
+    pub sfx: Vec<Sfx>,
+    pub twists: Vec<Twist>,
+    pub next_theme: Theme,
+    pub rng: Rng,
+    pub date: String,
+    pub title_long: bool,
+    pub title_asc: u8,
+    pub title_daily: bool,
+    pub settings_cursor: usize,
+    pub store_cursor: usize,
+    pub page: usize,
+    pub dream_clock: f32,
+    pub screen_t: f32,
+    pub quit: bool,
+    pub notices: Vec<String>,
+    pub seen_help: Vec<FoeKind>,
+    pub prev: Screen,
+}
+
+impl Flow {
+    pub fn new(path: Option<PathBuf>) -> Flow {
+        let save = path.as_deref().map(load).unwrap_or_default();
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        Flow {
+            title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
+            event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
+            date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title,
+        }
+    }
+
+    pub fn set_screen(&mut self, s: Screen) {
+        if self.screen != s {
+            self.prev = self.screen;
+            self.screen = s;
+            self.screen_t = 0.0;
+            self.cursor = 0;
+        }
+    }
+
+    pub fn persist(&mut self) {
+        if let Some(p) = self.path.clone() {
+            if let Err(e) = save(&p, &self.save) {
+                log::warn!("could not save: {e}");
+            }
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, sub: impl Into<String>, secs: f32) {
+        self.toasts.push(Toast { text: text.into(), sub: sub.into(), left: secs, total: secs });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn can_continue(&self) -> bool {
+        self.save.run.is_some()
+    }
+
+    // ------------------------------------------------------------ runs
+
+    pub fn start_run(&mut self, long: bool, asc: u8, daily: bool, seed: Option<u64>) {
+        let seed = seed.unwrap_or_else(|| if daily { daily_seed(&self.date) } else { self.rng.next_u64() });
+        let perks = self.save.booklet.perks_for_run();
+        let mut run = Run::new(seed, long, asc.min(self.save.booklet.ascension_unlocked), daily, perks);
+        if run.perks.iter().any(|p| p == "first_light") {
+            let mut r = Rng::new(seed);
+            run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
+        }
+        run.nerve = run.nerve_max();
+        self.save.run = None;
+        self.next_theme = Theme::Lobby;
+        self.run = Some(run);
+        self.enter_dream();
+        self.persist();
+    }
+
+    pub fn continue_run(&mut self) {
+        if let Some(s) = self.save.run.clone() {
+            self.next_theme = s.next_theme;
+            self.run = Some(s.run);
+            self.enter_dream();
+        }
+    }
+
+    fn enter_dream(&mut self) {
+        let run = self.run.as_mut().expect("a run");
+        run.theme = self.next_theme;
+        let depth = run.depth;
+        let nightmare = Run::is_nightmare_depth(depth);
+        let mut r = Rng::new(run.dream_seed() ^ 0xD1CE);
+        let twists = run.roll_twists(&mut r, depth);
+        let swarm = twists.contains(&Twist::Swarm);
+        let dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        let mods = Mods::from_run(run, &twists);
+        let nerve = run.nerve.clamp(1, mods.nerve_max);
+        let sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        // Bookkeeping.
+        let theme = sim.dream.theme;
+        let name = sim.dream.name.clone();
+        let line = sim.dream.line.clone();
+        run.history.push(DreamRecord { theme: Some(theme), name: name.clone(), depth, twists: twists.clone(), shard: false, nightmare });
+        for s in &sim.dream.spawns {
+            self.save.booklet.note_foe(s.kind);
+        }
+        self.save.booklet.note_dream(theme, depth);
+        self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme });
+        self.twists = twists.clone();
+        self.sim = Some(sim);
+        self.dream_clock = 0.0;
+        self.set_screen(Screen::Playing);
+        self.sfx.push(Sfx::Descend);
+        let sub = if twists.is_empty() { line } else { format!("{} — {}", twists.iter().map(|t| t.name()).collect::<Vec<_>>().join(" + "), twists[0].blurb()) };
+        self.toast(format!("DEPTH {depth}: {name}"), sub, 4.5);
+        // The first time you meet a kind of foe, it is explained.
+        let kinds: Vec<FoeKind> = self.sim.as_ref().unwrap().dream.spawns.iter().map(|s| s.kind).collect();
+        for k in kinds {
+            if !self.seen_help.contains(&k) && self.save.settings.hints {
+                self.seen_help.push(k);
+                self.toast(k.name(), k.blurb(), 5.0);
+            }
+        }
+        if nightmare {
+            self.toast("A NIGHTMARE", "Collect three sigils, or make the hunter come undone while it rests.", 5.0);
+        }
+        let achieved = self.save.booklet.check_achievements(None);
+        self.announce(achieved);
+        let _ = theme;
+    }
+
+    fn announce(&mut self, ids: Vec<&'static str>) {
+        for id in ids {
+            if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
+                self.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
+            }
+        }
+    }
+
+    /// One frame of play.
+    pub fn update_play(&mut self, input: &Input, dt: f32) {
+        for t in self.toasts.iter_mut() {
+            t.left -= dt;
+        }
+        self.toasts.retain(|t| t.left > 0.0);
+        self.screen_t += dt;
+        if self.screen != Screen::Playing {
+            return;
+        }
+        let Some(sim) = self.sim.as_mut() else { return };
+        self.dream_clock += dt;
+        sim.step(input, dt);
+        let evs = sim.take_events();
+        let mut reached = false;
+        for ev in evs {
+            self.sfx.push(Sfx::Sim(ev));
+            let run = self.run.as_mut().unwrap();
+            match ev {
+                Ev::Shard => {
+                    run.shards += 1;
+                    run.stats.shards_total += 1;
+                    if let Some(r) = run.history.last_mut() {
+                        r.shard = true;
+                    }
+                    let (have, need) = (run.shards, run.need);
+                    self.toast("A LUCIDITY SHARD", format!("{have} / {need}"), 2.5);
+                }
+                Ev::Caught => {
+                    run.stats.caught += 1;
+                    let mut sub = "Back to the start of this dream.".to_string();
+                    if run.asc().caught_costs_shard && run.shards > 0 {
+                        run.shards -= 1;
+                        sub = "It cost you a shard.".into();
+                    }
+                    self.toast("CAUGHT", sub, 3.0);
+                }
+                Ev::Hit => run.stats.hits += 1,
+                Ev::Fell => run.stats.falls += 1,
+                Ev::Kill => run.stats.kills += 1,
+                Ev::Ability(_) => run.stats.abilities_used += 1,
+                Ev::LoopReset => {
+                    self.toast("THE DREAM FORGETS", "Back to the start. What you hold stays.", 3.0);
+                }
+                Ev::PortalOpen => self.toast("THE PORTAL OPENS", "", 2.5),
+                Ev::Sigil => {
+                    let n = self.sim.as_ref().unwrap().sigils_taken.iter().filter(|s| **s).count();
+                    self.toast("A SIGIL", format!("{n} / 3"), 2.0);
+                }
+                Ev::Saved => self.toast("ANCHORED", "The dream anchor held.", 2.5),
+                Ev::Reached => reached = true,
+                _ => {}
+            }
+        }
+        if let Some(run) = self.run.as_mut() {
+            run.stats.seconds += dt;
+        }
+        if reached {
+            self.on_reached();
+        }
+    }
+
+    fn on_reached(&mut self) {
+        let sim = self.sim.as_ref().unwrap();
+        let (nightmare, hasty_bonus, gilded) = (sim.dream.nightmare, sim.stats.time_bonus, sim.mods.has_twist(Twist::Gilded));
+        let boss_killed = sim.boss.as_ref().map_or(false, |b| b.dead);
+        let nerve = sim.p.nerve;
+        let kills = sim.stats.kills;
+        let run = self.run.as_mut().unwrap();
+        run.nerve = (nerve + 1).min(run.nerve_max());
+        if nightmare {
+            run.stats.nightmares += 1;
+            run.dust_bonus += if boss_killed { 25 } else { 15 };
+        }
+        if !self.twists.is_empty() {
+            run.stats.twists_survived += self.twists.len() as u32;
+        }
+        if hasty_bonus {
+            run.dust_bonus += 12;
+            self.toasts.push(Toast { text: "JUST IN TIME".into(), sub: "+12 dust".into(), left: 2.5, total: 2.5 });
+        }
+        if gilded {
+            let run = self.run.as_mut().unwrap();
+            run.dust_bonus += 10;
+            if !run.history.last().map_or(false, |r| r.shard) {
+                run.shards += 1;
+                run.stats.shards_total += 1;
+                if let Some(r) = run.history.last_mut() {
+                    r.shard = true;
+                }
+            }
+        }
+        let _ = kills;
+        let run = self.run.as_ref().unwrap();
+        let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
+        self.picks = run.roll_picks(&mut r, nightmare);
+        self.picks_after_nightmare = nightmare;
+        self.set_screen(Screen::Pick);
+    }
+
+    // ------------------------------------------------------------ picks
+
+    pub fn choose_pick(&mut self, i: usize) {
+        if self.screen != Screen::Pick || i >= self.picks.len() {
+            return;
+        }
+        let p = self.picks[i];
+        let run = self.run.as_mut().unwrap();
+        let banked = run.take(p);
+        run.nerve = run.nerve.min(run.nerve_max());
+        if banked {
+            self.toast("A SHARD, BANKED", "", 2.0);
+        }
+        self.sfx.push(Sfx::Pick);
+        self.after_pick();
+    }
+
+    pub fn reroll(&mut self) {
+        let run = self.run.as_mut().unwrap();
+        if self.screen != Screen::Pick || run.rerolls == 0 {
+            self.sfx.push(Sfx::Deny);
+            return;
+        }
+        run.rerolls -= 1;
+        let mut r = Rng::new(self.rng.next_u64());
+        self.picks = run.roll_picks(&mut r, self.picks_after_nightmare);
+        self.cursor = 0;
+        self.sfx.push(Sfx::Select);
+    }
+
+    pub fn skip_pick(&mut self) {
+        if self.screen != Screen::Pick {
+            return;
+        }
+        let run = self.run.as_mut().unwrap();
+        run.dust_bonus += 5;
+        self.toast("SKIPPED", "+5 dust", 1.5);
+        self.after_pick();
+    }
+
+    fn after_pick(&mut self) {
+        let run = self.run.as_ref().unwrap();
+        if run.can_wake() {
+            self.set_screen(Screen::WakeDoor);
+        } else {
+            self.advance();
+        }
+    }
+
+    /// Onward: maybe an event, then the next dream.
+    fn advance(&mut self) {
+        let run = self.run.as_mut().unwrap();
+        let after_nightmare = Run::is_nightmare_depth(run.depth);
+        run.depth += 1;
+        let mut r = Rng::new(run.dream_seed() ^ 0xE7E7);
+        let mut theme = next_theme(run.theme, &mut r);
+        if run.stats.deeper > 0 && r.chance(0.18) {
+            theme = Theme::WhiteDissolve;
+        }
+        self.next_theme = theme;
+        let due = run.depth >= 3 && !after_nightmare && !Run::is_nightmare_depth(run.depth) && r.chance(1.0 / 6.0);
+        if due {
+            self.event = Some(r.below(EVENTS.len()));
+            self.set_screen(Screen::Event);
+        } else {
+            self.enter_dream();
+            self.persist();
+        }
+    }
+
+    pub fn choose_event(&mut self, b: bool) {
+        let Some(i) = self.event else { return };
+        let ev = &EVENTS[i];
+        let (label, outcome) = if b { ev.b } else { ev.a };
+        let mut r = Rng::new(self.rng.next_u64());
+        let run = self.run.as_mut().unwrap();
+        let mut msg = String::new();
+        // The moth wants dust to give you a heart.
+        if i == 0 && !b {
+            if self.save.booklet.dust >= 20 {
+                self.save.booklet.dust -= 20;
+            } else {
+                msg = "You have no dust to offer. It watches, unbothered.".into();
+            }
+        }
+        if msg.is_empty() {
+            match outcome {
+                Outcome::Dust(n) => {
+                    run.dust_bonus += n;
+                    msg = format!("+{n} dust");
+                }
+                Outcome::Nerve(n) => {
+                    let ok = !(i == 0 && !b && msg.is_empty() && false);
+                    if ok {
+                        run.nerve = (run.nerve + n).min(run.nerve_max());
+                    }
+                    msg = "+1 nerve".into();
+                }
+                Outcome::Shard => {
+                    run.shards += 1;
+                    run.stats.shards_total += 1;
+                    msg = "A shard.".into();
+                }
+                Outcome::RandomBoon => {
+                    let b = *r.pick(&COMMON_BOONS);
+                    run.take(Pick::Boon(b));
+                    msg = format!("You gained {}.", b.name());
+                }
+                Outcome::Curse(d) => {
+                    let bane = *r.pick(&[Bane::Louder, Bane::Dim, Bane::Heavy, Bane::Thin]);
+                    run.banes.push(bane);
+                    run.dust_bonus += d;
+                    msg = format!("{} (+{d} dust)", bane.name());
+                }
+                Outcome::Nothing => msg = "Nothing happens. You are fairly sure.".into(),
+            }
+        }
+        let _ = label;
+        self.event = None;
+        self.toast("THE DREAM CONTINUES", msg, 3.0);
+        self.enter_dream();
+        self.persist();
+    }
+
+    // ------------------------------------------------------------ waking
+
+    pub fn wake_door(&mut self, deeper: bool) {
+        if self.screen != Screen::WakeDoor {
+            return;
+        }
+        if deeper {
+            self.run.as_mut().unwrap().go_deeper();
+            self.toast("NOT YET", "Three more shards. The climb steepens.", 3.0);
+            self.sfx.push(Sfx::Descend);
+            self.advance();
+        } else {
+            self.do_wake();
+        }
+    }
+
+    pub fn do_wake(&mut self) {
+        let run = self.run.take().unwrap();
+        let mut r = Rng::new(self.rng.next_u64());
+        let date = self.date.clone();
+        let report = self.save.booklet.wake(&run, &mut r, &date);
+        self.save.run = None;
+        self.sim = None;
+        let ach = report.new_achievements.clone();
+        self.report = Some(report);
+        self.reveal = 0;
+        self.persist();
+        self.sfx.push(Sfx::Wake);
+        self.set_screen(Screen::Summary);
+        self.announce(ach);
+    }
+
+    pub fn to_title(&mut self) {
+        self.run = None;
+        self.sim = None;
+        self.report = None;
+        self.set_screen(Screen::Title);
+    }
+
+    /// Quit to the title from a run: the run is already saved at the start of the dream.
+    pub fn save_and_quit_run(&mut self) {
+        self.persist();
+        self.to_title();
+    }
+
+    /// Settings changed.
+    pub fn commit_settings(&mut self) {
+        self.persist();
+    }
+
+    // ------------------------------------------------------------ autopilot
+
+    /// Make the choice a hands-off player would, for end-to-end tests.
+    pub fn auto_decide(&mut self) {
+        match self.screen {
+            Screen::Title => self.start_run(self.title_long, self.title_asc, false, None),
+            Screen::Pick => {
+                let i = self.picks.iter().position(|p| matches!(p, Pick::Boon(_) | Pick::Ability(_))).unwrap_or(0);
+                self.choose_pick(i)
+            }
+            Screen::Event => self.choose_event(false),
+            Screen::WakeDoor => self.wake_door(false),
+            Screen::Summary | Screen::Cards => self.to_title(),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::Bot;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static N: AtomicU32 = AtomicU32::new(0);
+    fn tmp() -> PathBuf {
+        std::env::temp_dir().join(format!("dream2-flow-{}-{}.ron", std::process::id(), N.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    /// Plays whole runs with the bot. Returns the number of dreams finished.
+    fn full_run(long: bool, asc: u8, seed: u64) -> (Flow, u32) {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.booklet.ascension_unlocked = 10;
+        f.start_run(long, asc, false, Some(seed));
+        let mut bot = Bot::new(true);
+        let mut dreams = 0;
+        let mut frames = 0u32;
+        while f.screen != Screen::Title && frames < 400_000 {
+            frames += 1;
+            if f.screen == Screen::Playing {
+                let inp = bot.act(f.sim.as_ref().unwrap(), 1.0 / 30.0);
+                let depth = f.run.as_ref().unwrap().depth;
+                f.update_play(&inp, 1.0 / 30.0);
+                if f.screen != Screen::Playing {
+                    dreams += 1;
+                    bot = Bot::new(true);
+                    let _ = depth;
+                }
+            } else {
+                f.auto_decide();
+            }
+        }
+        (f, dreams)
+    }
+
+    #[test]
+    fn a_short_run_goes_from_title_to_waking() {
+        let (f, dreams) = full_run(false, 0, 11);
+        assert_eq!(f.screen, Screen::Title, "the run should end back at the title");
+        assert!(dreams >= 3, "a short run needs three shards, got {dreams} dreams");
+        assert_eq!(f.save.booklet.wakes, 1);
+        assert!(f.save.booklet.dust > 0);
+        assert!(f.save.run.is_none(), "a finished run leaves nothing to continue");
+        assert!(f.save.booklet.achievements.contains(&"wake_once".to_string()));
+        assert!(f.save.booklet.achievements.contains(&"first_shard".to_string()));
+    }
+
+    #[test]
+    fn long_runs_with_ascension_still_finish() {
+        for (seed, asc) in [(5u64, 0u8), (6, 3), (7, 10)] {
+            let (f, dreams) = full_run(true, asc, seed);
+            assert_eq!(f.screen, Screen::Title, "seed {seed} asc {asc}");
+            assert!(dreams >= 6, "{dreams}");
+            assert_eq!(f.save.booklet.wakes, 1);
+        }
+    }
+
+    #[test]
+    fn the_run_hits_a_nightmare_at_depth_five() {
+        let (f, _) = full_run(true, 0, 21);
+        assert!(f.save.booklet.nightmares >= 1, "a six-shard run passes depth 5");
+    }
+
+    #[test]
+    fn continue_resumes_the_saved_dream() {
+        let path = tmp();
+        let mut f = Flow::new(Some(path.clone()));
+        f.start_run(false, 0, false, Some(99));
+        let depth = f.run.as_ref().unwrap().depth;
+        let name = f.sim.as_ref().unwrap().dream.name.clone();
+        f.save_and_quit_run();
+        assert!(f.can_continue());
+        let mut g = Flow::new(Some(path.clone()));
+        assert!(g.can_continue(), "survives a restart");
+        g.continue_run();
+        assert_eq!(g.run.as_ref().unwrap().depth, depth);
+        assert_eq!(g.sim.as_ref().unwrap().dream.name, name, "same seed, same dream");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn daily_dreams_are_the_same_for_everyone() {
+        let mut a = Flow::new(None);
+        let mut b = Flow::new(None);
+        a.start_run(false, 0, true, None);
+        b.start_run(false, 0, true, None);
+        assert_eq!(a.sim.as_ref().unwrap().dream.name, b.sim.as_ref().unwrap().dream.name);
+        assert_eq!(a.run.as_ref().unwrap().seed, b.run.as_ref().unwrap().seed);
+    }
+
+    #[test]
+    fn rerolls_and_skips_work_once() {
+        let mut f = Flow::new(None);
+        f.start_run(false, 0, false, Some(4));
+        f.picks = f.run.as_ref().unwrap().roll_picks(&mut Rng::new(1), false);
+        f.run.as_mut().unwrap().shards = 0;
+        f.set_screen(Screen::Pick);
+        f.reroll();
+        assert_eq!(f.run.as_ref().unwrap().rerolls, 0);
+        f.reroll();
+        assert!(f.sfx.contains(&Sfx::Deny), "no second reroll");
+        f.skip_pick();
+        assert_eq!(f.run.as_ref().unwrap().dust_bonus, 5);
+        assert_eq!(f.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn going_deeper_keeps_the_run_alive() {
+        let mut f = Flow::new(None);
+        f.start_run(false, 0, false, Some(8));
+        {
+            let r = f.run.as_mut().unwrap();
+            r.shards = r.need;
+        }
+        f.set_screen(Screen::WakeDoor);
+        f.wake_door(true);
+        assert_eq!(f.screen, Screen::Playing);
+        let r = f.run.as_ref().unwrap();
+        assert_eq!(r.need, 6);
+        assert_eq!(r.depth, 2);
+    }
+}
