@@ -322,6 +322,12 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< ON: {deck_n} cards >") } else { "< OFF >".into() }, enabled: !b.cards.is_empty() });
     let fm = b.form;
     v.push(Row { label: "FORM".into(), value: format!("< {} >", fm.label()), enabled: b.codex_open() });
+    let l = &f.save.lore;
+    v.push(Row { label: "MEMORIES".into(), value: format!("{} notes", l.notes.len()), enabled: true });
+    if !l.dreamers.is_empty() {
+        let who = l.companion().map(|id| crate::lore::dreamer(l.save_seed, id).name).unwrap_or_else(|| "alone".into());
+        v.push(Row { label: "COMPANION".into(), value: format!("< {who} >"), enabled: true });
+    }
     v.push(Row { label: "DREAM CODE".into(), value: "enter".into(), enabled: true });
     v.push(Row { label: "LUCID STORE".into(), value: format!("{} dust", b.dust), enabled: true });
     v.push(Row { label: "BOOKLET".into(), value: format!("{} cards", b.cards.len()), enabled: true });
@@ -996,4 +1002,87 @@ pub fn draw_code(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         text(p, Pos2::new(m.w * 0.5, 390.0 * u), Align2::CENTER_TOP, &f.code_msg, 28.0 * u, RED);
     }
     text(p, Pos2::new(m.w * 0.5, 450.0 * u), Align2::CENTER_TOP, "Every run has a code. Wake, then share the one on the summary.", 24.0 * u, a(DIM, 0.9));
+}
+
+pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    let l = &f.save.lore;
+    frame_title(p, m, "MEMORIES", &format!("{} notes found", l.notes.len()), f);
+    let id = f.memory_dreamer.min(crate::lore::DREAMERS - 1);
+    let d = crate::lore::dreamer(l.save_seed, id);
+    let have = l.count(id);
+    let total = crate::lore::notes_for(id);
+    // The dreamers along the top.
+    let mut x = 60.0 * u;
+    for i in 0..crate::lore::DREAMERS {
+        let di = crate::lore::dreamer(l.save_seed, i);
+        let known = i == 0 || l.count(i) > 0 || l.dreamers.contains(&i);
+        let label = if i == 0 { "YOU".to_string() } else if known { di.name.to_uppercase() } else { "?".to_string() };
+        let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, &label, 24.0 * u, if i == id { ink(f) } else { a(DIM, 0.9) });
+        x += r.width() + 28.0 * u;
+    }
+    let who = if id == 0 { "you".to_string() } else { d.name.clone() };
+    let weight = if id == 0 || l.dreamers.contains(&id) { format!("   ·   weight: {}", d.weight.label()) } else { String::new() };
+    text(p, Pos2::new(60.0 * u, 150.0 * u), Align2::LEFT_TOP, &format!("{who}   ·   {have}/{total} notes{weight}"), 28.0 * u, GOLD);
+    if id != 0 && l.dreamers.contains(&id) {
+        text(p, Pos2::new(60.0 * u, 184.0 * u), Align2::LEFT_TOP, &crate::lore::describe(d.weight), 22.0 * u, a(CYAN, 0.9));
+    }
+    let mut y = 226.0 * u;
+    for k in 0..total {
+        if !l.has(id, k) {
+            continue;
+        }
+        let n = crate::lore::note(&d, k, crate::dream::Theme::Lobby);
+        text(p, Pos2::new(60.0 * u, y), Align2::LEFT_TOP, &format!("{}.", k + 1), 22.0 * u, a(DIM, 0.9));
+        y += wrap(p, Pos2::new(100.0 * u, y), m.w - 180.0 * u, &n.body, 24.0 * u, a(PAPER, 0.92)) + 10.0 * u;
+        if y > m.h - 70.0 * u {
+            break;
+        }
+    }
+    if have == 0 {
+        text(p, Pos2::new(60.0 * u, y), Align2::LEFT_TOP, "nothing yet. notes turn up in dreams: yours, and other people's.", 24.0 * u, a(PAPER, 0.7));
+    }
+    text(p, Pos2::new(m.w - 60.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, "left/right choose dreamer", 22.0 * u, a(DIM, 0.8));
+}
+
+pub fn draw_ending(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    let age = f.screen_t;
+    let dark = (age / 2.0).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(4, 2, 10), 0.7 * dark + 0.25));
+    let open = crate::lore::openness(age);
+    let c = Pos2::new(m.w * 0.5, m.h * 0.38);
+    // The eye: an almond that closes.
+    let w = 150.0 * u;
+    let h = 60.0 * u * open;
+    let mut pts = vec![];
+    for i in 0..=24 {
+        let s = i as f32 / 24.0;
+        let x = -w + 2.0 * w * s;
+        let y = -h * (1.0 - (2.0 * s - 1.0).powi(2));
+        pts.push(Pos2::new(c.x + x, c.y + y));
+    }
+    for i in (0..=24).rev() {
+        let s = i as f32 / 24.0;
+        let x = -w + 2.0 * w * s;
+        let y = h * (1.0 - (2.0 * s - 1.0).powi(2));
+        pts.push(Pos2::new(c.x + x, c.y + y));
+    }
+    p.add(egui::Shape::convex_polygon(pts, a(Color32::from_rgb(230, 225, 255), 0.9 * dark), Stroke::new(2.0 * u, a(GOLD, dark))));
+    if open > 0.1 {
+        p.circle_filled(c, 26.0 * u * open, a(Color32::from_rgb(40, 20, 90), dark));
+        p.circle_filled(c + Vec2::new(8.0 * u, -8.0 * u), 7.0 * u * open, a(Color32::WHITE, dark));
+    }
+    if let Some((i, held)) = crate::lore::line_at(age) {
+        let k = (held / 0.8).clamp(0.0, 1.0) * ((crate::lore::LINE_SECONDS - held) / 0.8).clamp(0.0, 1.0).max(if held < 4.0 { 1.0 } else { 0.0 });
+        wrap_center(p, Pos2::new(m.w * 0.5, m.h * 0.62), m.w * 0.7, crate::lore::ENDING_LINES[i], 30.0 * u, a(PAPER, k.clamp(0.0, 1.0)));
+    }
+    if age >= crate::lore::SPOKEN + crate::lore::CLOSING {
+        let k = ((age - crate::lore::CREDITS_AT) / 1.5).clamp(0.0, 1.0);
+        for (i, line) in crate::lore::CREDITS.iter().enumerate() {
+            text(p, Pos2::new(m.w * 0.5, m.h * 0.52 + i as f32 * 40.0 * u), Align2::CENTER_TOP, line, if i == 0 { 44.0 * u } else { 26.0 * u }, a(if i == 0 { GOLD } else { PAPER }, k));
+        }
+        text(p, Pos2::new(m.w * 0.5, m.h - 70.0 * u), Align2::CENTER_BOTTOM, "if the dark feels heavy off-screen too, talk to someone you trust. you are not alone in it.", 22.0 * u, a(PAPER, 0.8 * k));
+        text(p, Pos2::new(m.w * 0.5, m.h - 34.0 * u), Align2::CENTER_BOTTOM, "ENTER wake up", 24.0 * u, a(GOLD, k));
+    }
 }

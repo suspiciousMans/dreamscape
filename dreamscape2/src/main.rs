@@ -8,6 +8,7 @@ mod dream;
 mod flow;
 mod gfx;
 mod forms;
+mod lore;
 mod meta;
 mod pacts;
 mod rng;
@@ -213,6 +214,11 @@ impl Dreamscape {
                     f.title_asc = (f.title_asc as i32 + dx).clamp(0, max) as u8;
                     f.sfx.push(Sfx::Select);
                 }
+                "COMPANION" => {
+                    f.save.lore.companion = f.save.lore.next_companion();
+                    f.sfx.push(Sfx::Select);
+                    f.persist();
+                }
                 "FORM" => {
                     let c = f.save.booklet.codex();
                     f.save.booklet.form = f.save.booklet.form.cycle(&c, dx);
@@ -238,6 +244,10 @@ impl Dreamscape {
                     f.save.deck_on = true;
                     f.loadout_cursor = 0;
                     f.set_screen(Screen::Loadout);
+                }
+                "MEMORIES" => {
+                    f.memory_dreamer = 0;
+                    f.set_screen(Screen::Memories);
                 }
                 "DREAM CODE" => {
                     f.code_buf.clear();
@@ -592,6 +602,25 @@ impl Dreamscape {
                     }
                 }
             }
+            Screen::Memories => {
+                if n.left {
+                    f.memory_dreamer = (f.memory_dreamer + lore::DREAMERS - 1) % lore::DREAMERS;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.right {
+                    f.memory_dreamer = (f.memory_dreamer + 1) % lore::DREAMERS;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.back {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Ending => {
+                if f.screen_t >= lore::CREDITS_AT && n.ok {
+                    f.after_ending();
+                }
+            }
             Screen::Help => {
                 if n.back || n.ok {
                     f.sfx.push(Sfx::Back);
@@ -779,6 +808,18 @@ impl Dreamscape {
             }
             "settings" => f.set_screen(Screen::Settings),
             "help" => f.set_screen(Screen::Help),
+            "memories" | "ending" => {
+                let l = &mut f.save.lore;
+                l.save_seed = 4242;
+                for id in [0u32, 3, 5] {
+                    for k in 0..lore::notes_for(id).min(if id == 0 { 5 } else { 3 }) {
+                        l.found(id, k);
+                    }
+                }
+                l.dreamers = vec![3];
+                f.memory_dreamer = if which == "memories" { 0 } else { 3 };
+                f.set_screen(if which == "ending" { Screen::Ending } else { Screen::Memories });
+            }
             "code" => {
                 f.code_buf = "AB12".into();
                 f.set_screen(Screen::Code)
@@ -1074,6 +1115,8 @@ impl Game for Dreamscape {
                 Screen::Settings => ui::draw_settings(&p, &m, flow, wall),
                 Screen::Help => ui::draw_help(&p, &m, flow, wall),
                 Screen::Code => ui::draw_code(&p, &m, flow, wall),
+                Screen::Memories => ui::draw_memories(&p, &m, flow, wall),
+                Screen::Ending => ui::draw_ending(&p, &m, flow, wall),
                 Screen::Pause => {
                     ui::draw_hud(&p, &m, flow, wall);
                     ui::draw_pause(&p, &m, flow, wall);

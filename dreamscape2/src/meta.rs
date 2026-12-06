@@ -395,6 +395,8 @@ pub struct SaveFile {
     pub clean: crate::retention::CleanStreak,
     /// Small disposable cards that join the next deck run as tool cards.
     pub scraps: Vec<crate::run::Ability>,
+    /// The story: dreamers, notes, companion.
+    pub lore: crate::lore::Lore,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

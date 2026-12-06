@@ -61,11 +61,17 @@ impl Mods {
         speed *= 0.9f32.powi(banes(Bane::Heavy));
         speed *= 1.0 + run.relic_fx.speed_pct as f32 / 100.0;
         speed *= run.form.speed_mult() * run.pact_fx().player_speed_mult;
+        if run.burden == Some(crate::lore::Weight::Burnout) {
+            speed *= 0.88;
+        }
+        if run.burden == Some(crate::lore::Weight::Heartbreak) {
+            jump *= 0.88;
+        }
         if run.perks.iter().any(|p| p == "long_stride") {
             speed *= 1.08;
         }
         let mut sight = 14.0 * 1.25f32.powi(run.count(Boon::WideEyes)) * 0.8f32.powi(banes(Bane::Dim));
-        sight *= run.form.sight_mult();
+        sight *= run.form.sight_mult() * if run.burden == Some(crate::lore::Weight::Grief) { 0.85 } else { 1.0 };
         if twists.contains(&Twist::Blackout) {
             sight *= 0.55;
         }
@@ -105,8 +111,8 @@ impl Mods {
             twists: twists.to_vec(),
             boss_hp: run.asc().boss_hp,
             strike_bonus: run.relic_dmg,
-            grace: 0.25 * run.relic_fx.grace_bonus as f32,
-            alert: run.pact_fx().alert_mult,
+            grace: 0.25 * run.relic_fx.grace_bonus as f32 * if run.burden == Some(crate::lore::Weight::Guilt) { 0.7 } else { 1.0 },
+            alert: run.pact_fx().alert_mult * if run.burden == Some(crate::lore::Weight::Anxiety) { 1.25 } else { 1.0 },
         }
     }
     pub fn plain() -> Mods {

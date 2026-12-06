@@ -549,6 +549,9 @@ pub struct Run {
     pub pacts: Vec<crate::pacts::Pact>,
     #[serde(default)]
     pub form: crate::forms::Form,
+    /// A collected dreamer's weight, carried this run.
+    #[serde(default)]
+    pub burden: Option<crate::lore::Weight>,
 }
 
 impl Run {
@@ -557,7 +560,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(),
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None,
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;
@@ -614,7 +617,7 @@ impl Run {
         if self.perks.iter().any(|p| p == "dust_magnet") {
             m *= 1.2;
         }
-        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0) * (1.0 + crate::pacts::dust_bonus(&self.pacts))
+        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0) * (1.0 + crate::pacts::dust_bonus(&self.pacts)) * if self.burden == Some(crate::lore::Weight::Pressure) { 0.92 } else { 1.0 }
     }
     /// How hard foes press at this depth.
     pub fn difficulty(&self) -> f32 {
@@ -624,6 +627,9 @@ impl Run {
         f *= 1.0 + 0.15 * self.banes.iter().filter(|b| **b == Bane::Louder).count() as f32;
         f *= 0.92f32.powi(self.count(Boon::HeavyAir));
         f *= self.form.difficulty_mult() * self.pact_fx().enemy_speed_mult;
+        if self.burden == Some(crate::lore::Weight::Insomnia) {
+            f *= 1.12;
+        }
         if self.perks.iter().any(|p| p == "heavy_eyelids") && self.depth <= 3 {
             f *= 0.85;
         }
@@ -661,7 +667,7 @@ impl Run {
         if self.asc().fewer_picks {
             n = n.saturating_sub(1).max(2);
         }
-        n = n.saturating_sub(self.form.fewer_choices() + self.pact_fx().fewer_cards).max(2);
+        n = n.saturating_sub(self.form.fewer_choices() + self.pact_fx().fewer_cards + usize::from(self.burden == Some(crate::lore::Weight::Loneliness))).max(2);
         let mut out: Vec<Pick> = vec![];
         let deep = (self.depth as f32 / 20.0).min(0.25);
         let luck = if self.has(Boon::LuckyMemory) { 0.06 } else { 0.0 };

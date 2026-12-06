@@ -26,6 +26,8 @@ pub enum Screen {
     Help,
     Loadout,
     Code,
+    Memories,
+    Ending,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,17 +94,23 @@ pub struct Flow {
     pub code_msg: String,
     /// The code of the run that just ended.
     pub last_code: Option<String>,
+    /// The note just found: (title, body).
+    pub note_found: Option<(String, String)>,
+    pub memory_dreamer: u32,
 }
 
 impl Flow {
     pub fn new(path: Option<PathBuf>) -> Flow {
-        let save = path.as_deref().map(load).unwrap_or_default();
+        let mut save = path.as_deref().map(load).unwrap_or_default();
+        if save.lore.save_seed == 0 {
+            save.lore.save_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64 | 1).unwrap_or(0x5EED);
+        }
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
         }
     }
 
@@ -151,6 +159,14 @@ impl Flow {
             if let Some(a) = form.start_ability() {
                 run.abilities[0] = Some(a);
             }
+        }
+        // A collected dreamer rides along.
+        if let Some(id) = self.save.lore.companion() {
+            let w = crate::lore::dreamer(self.save.lore.save_seed, id).weight;
+            run.burden = Some(w);
+            let b = crate::lore::companion_boon(w);
+            run.take(Pick::Boon(b));
+            run.take(Pick::Boon(b));
         }
         // The relic you carry, and the day you came back.
         if let Some(rel) = self.save.equipped_relic().cloned() {
@@ -417,10 +433,38 @@ impl Flow {
                 self.toast("A DREAM TICKET", "A clean dream.", 2.5);
             }
         }
+        // The dream may have left a note.
+        let (dseed, depth) = {
+            let run = self.run.as_ref().unwrap();
+            (run.dream_seed(), run.depth)
+        };
+        let mut ending = false;
+        if let Some(found) = self.save.lore.collect(dseed, depth) {
+            let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
+            let theme = self.run.as_ref().map_or(crate::dream::Theme::Lobby, |r| r.theme);
+            let n = crate::lore::note(&d, found.k, theme);
+            self.toast(format!("A NOTE: {}", n.object.to_uppercase()), n.title.clone(), 3.0);
+            self.note_found = Some((n.title, n.body));
+            if found.collected {
+                self.toast(format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label()), 4.0);
+            }
+            ending = found.ending;
+        }
         let run = self.run.as_ref().unwrap();
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
         self.picks = run.roll_picks(&mut r, nightmare);
         self.picks_after_nightmare = nightmare;
+        if ending {
+            self.set_screen(Screen::Ending);
+        } else {
+            self.set_screen(Screen::Pick);
+        }
+    }
+
+    /// The eye is done speaking: back to the dream.
+    pub fn after_ending(&mut self) {
+        self.save.lore.ending_seen = true;
+        self.persist();
         self.set_screen(Screen::Pick);
     }
 
