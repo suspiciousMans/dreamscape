@@ -158,7 +158,7 @@ impl Scene {
             (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)])
         };
         let mut view = cam.view(t);
-        if sim.mods.has_twist(Twist::Inverted) {
+        if sim.mods.has_twist(Twist::Inverted) || spec.feature == Feature::Upside {
             view = Mat4::from_rotation_z(std::f32::consts::PI) * view;
         }
         let frame = Frame {
@@ -181,6 +181,46 @@ impl Scene {
         self.draw_objects(gl, sim, &spec, t, dream_t);
         self.draw_foes(gl, sim, &spec, t);
         self.draw_player(gl, sim, t);
+        // The sea, the wind and the doors.
+        {
+            let spec = sim.dream.theme.spec();
+            let w = sim.dream.grid.w as f32 * CELL;
+            let h = sim.dream.grid.h as f32 * CELL;
+            if spec.feature == Feature::Tide {
+                let (c, hw) = sim.tide_band();
+                self.gfx.set_blend(gl, true);
+                self.gfx.draw(gl, Mesh::Cube, &xform(Vec3::new(w * 0.5, 0.45 + 0.05 * (t * 2.0).sin(), c), Vec3::new(w, 0.5, hw * 2.0)), &Look::glow([0.4, 0.8, 1.0], 0.7).alpha(0.38));
+                self.gfx.set_blend(gl, false);
+            }
+            if spec.feature == Feature::Gale {
+                let push = sim.gale_push();
+                if push.abs() > 0.05 {
+                    self.gfx.set_blend(gl, true);
+                    let a = (push.abs() / 3.4).min(1.0);
+                    for i in 0..24 {
+                        let f = i as f32;
+                        let x = (f * 7.31 + 3.0).rem_euclid(w);
+                        let z0 = (f * 13.7).rem_euclid(h);
+                        let z = (z0 + t * push.signum() * 14.0 * (0.6 + (f * 0.37).fract())).rem_euclid(h);
+                        self.gfx.draw(gl, Mesh::Cube, &xform(Vec3::new(x, 0.8 + (f * 0.53).fract() * 2.5, z), Vec3::new(0.06, 0.06, 2.4)), &Look::glow([1.0, 1.0, 0.9], 1.2).alpha(0.5 * a));
+                    }
+                    self.gfx.set_blend(gl, false);
+                }
+            }
+            if !sim.dream.pads.is_empty() {
+                self.gfx.set_blend(gl, true);
+                for (i, &(a, b)) in sim.dream.pads.iter().enumerate() {
+                    let col = if i == 0 { [0.6, 0.9, 1.0] } else { [1.0, 0.7, 0.4] };
+                    for c in [a, b] {
+                        let (cx, cz) = Dream::center(c);
+                        let pulse = 1.0 + 0.1 * (t * 3.0 + i as f32).sin();
+                        self.gfx.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(cx, 0.08, cz), Vec3::new(1.9 * pulse, 1.9 * pulse, 0.2), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 1.6).alpha(0.8));
+                        self.gfx.draw(gl, Mesh::Cylinder, &xform(Vec3::new(cx, 1.2, cz), Vec3::new(1.1, 2.4, 1.1)), &Look::glow(col, 1.0).alpha(0.18));
+                    }
+                }
+                self.gfx.set_blend(gl, false);
+            }
+        }
         if let Some(gp) = sim.echo_ghost() {
             self.gfx.set_blend(gl, true);
             self.gfx.draw(gl, Mesh::Octahedron, &xform_rot(gp + Vec3::Y * 1.0, Vec3::new(0.9, 1.25, 0.9), t * 1.2, 0.0, 0.0), &Look::glow([0.6, 0.8, 1.0], 1.4).alpha(0.4));

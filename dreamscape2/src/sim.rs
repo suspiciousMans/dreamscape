@@ -326,6 +326,7 @@ pub struct Sim {
     pub boss: Option<Boss>,
     pub t: f32,
     pub shard_taken: bool,
+    pub pad_cd: f32,
     pub shard_pos: Vec3,
     pub sigils_taken: Vec<bool>,
     pub tiles: Vec<f32>,
@@ -421,7 +422,7 @@ impl Sim {
             anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false, leech: None, shakes: 0, shake_t: 0.0,
         };
         let mut s = Sim {
-            mods, p, foes, boss, t: 0.0, shard_taken: false, shard_pos, sigils_taken: vec![false; sigil_n],
+            mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
             reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
             field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
@@ -614,6 +615,27 @@ impl Sim {
             _ => {}
         }
 
+        // ---- warp pads
+        self.pad_cd = (self.pad_cd - dt).max(0.0);
+        if self.pad_cd <= 0.0 && self.p.grounded {
+            let here = self.p.pos;
+            let mut to = None;
+            for &(a, b) in &self.dream.pads {
+                for (from, dest) in [(a, b), (b, a)] {
+                    let c = Dream::center(from);
+                    if (here - v3(c, 0.0)).truncate_xz().length() < 0.9 {
+                        to = Some(dest);
+                    }
+                }
+            }
+            if let Some(dest) = to {
+                let c = Dream::center(dest);
+                self.p.pos = v3(c, 0.0);
+                self.pad_cd = 1.4;
+                self.p.last_safe = self.p.pos;
+                self.events.push(Ev::Teleported);
+            }
+        }
         // ---- trail for mimics and echo
         self.trail.push_back((self.t, self.p.pos));
         while self.trail.front().map_or(false, |f| f.0 < self.t - MIMIC_DELAY.max(ECHO_DELAY) - 1.0) {
@@ -694,6 +716,33 @@ impl Sim {
         }
     }
 
+    /// The tide's band along the dream: (centre z, half width).
+    pub fn tide_band(&self) -> (f32, f32) {
+        let span = self.dream.grid.h as f32 * CELL;
+        let k = 0.5 + 0.5 * (self.t * 0.28).sin();
+        (CELL + k * (span - 2.0 * CELL), 3.6)
+    }
+
+    pub fn in_tide(&self, z: f32) -> bool {
+        let (c, hw) = self.tide_band();
+        (z - c).abs() < hw
+    }
+
+    /// The gale's push along z right now (units per second): a 3 s gust every 9 s, alternating way.
+    pub fn gale_push(&self) -> f32 {
+        let period = 9.0;
+        let ph = self.t % period;
+        let n = (self.t / period) as i32;
+        let gust_len = 3.0;
+        if ph < period - gust_len {
+            return 0.0;
+        }
+        let k = (ph - (period - gust_len)) / gust_len;
+        let env = (k * std::f32::consts::PI).sin();
+        let dir = if n % 2 == 0 { 1.0 } else { -1.0 };
+        dir * env * 3.4
+    }
+
     /// Where you stood ECHO_DELAY seconds ago (with the Echo twist).
     pub fn echo_ghost(&self) -> Option<Vec3> {
         if !self.mods.has_twist(Twist::Echo) {
@@ -734,6 +783,9 @@ impl Sim {
         if feature == Feature::Drift {
             mul *= 1.0;
         }
+        if feature == Feature::Tide && self.in_tide(self.p.pos.z) {
+            mul *= 0.55;
+        }
         speed *= mul;
         if self.p.dash > 0.0 {
             let d = if self.p.dir.length() > 0.01 { self.p.dir } else { Vec2::new(0.0, -1.0) };
@@ -748,7 +800,10 @@ impl Sim {
             self.p.dir = Vec2::new(d.x, -d.y);
         }
         // Convert intent (x right, y forward = -z) to world.
-        let wv = Vec2::new(dir.x, -dir.y) * speed;
+        let mut wv = Vec2::new(dir.x, -dir.y) * speed;
+        if feature == Feature::Gale {
+            wv.y += self.gale_push();
+        }
         let mut nx = self.p.pos.x + wv.x * dt;
         let mut nz = self.p.pos.z + wv.y * dt;
         // Axis-separated collision against walls and closed gates.
@@ -1942,5 +1997,63 @@ mod foe_tests {
     fn moths_come_four_at_a_time() {
         let sp = Spawn { kind: FoeKind::Moths, cell: (3, 3), to: (3, 3), phase: 0.0 };
         assert_eq!(make_foes(sp, Elite::None).len(), 4);
+    }
+
+    fn on(theme: Theme, seed: u64) -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        let dream = generate(theme, 5, seed, false, false);
+        let mut sim = Sim::new(dream, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        sim.foes.clear();
+        sim
+    }
+
+    #[test]
+    fn the_tide_slows_what_stands_in_it() {
+        let mut sim = on(Theme::TidalAtrium, 3);
+        let (c, _) = sim.tide_band();
+        let x = Dream::center(sim.dream.start).0;
+        sim.p.pos = Vec3::new(x, 0.0, c);
+        assert!(sim.in_tide(sim.p.pos.z));
+        let mut dry = on(Theme::TidalAtrium, 3);
+        dry.t = sim.t;
+        let far = if c > sim.dream.grid.h as f32 * CELL * 0.5 { 2.0 } else { sim.dream.grid.h as f32 * CELL - 2.0 };
+        dry.p.pos = Vec3::new(x, 0.0, far);
+        assert!(!dry.in_tide(far));
+    }
+
+    #[test]
+    fn the_gale_blows_in_gusts_and_both_ways() {
+        let mut sim = on(Theme::GaleTerraces, 2);
+        let mut seen = [false, false];
+        for i in 0..(30.0 * 60.0) as i32 {
+            sim.t = i as f32 / 60.0;
+            let p = sim.gale_push();
+            assert!(p.abs() <= 3.4 + 1e-3);
+            if p > 0.5 {
+                seen[0] = true;
+            }
+            if p < -0.5 {
+                seen[1] = true;
+            }
+        }
+        assert!(seen[0] && seen[1]);
+        sim.t = 1.0;
+        assert_eq!(sim.gale_push(), 0.0, "calm between gusts");
+    }
+
+    #[test]
+    fn a_warp_pad_carries_you_to_its_twin() {
+        for seed in 0..40 {
+            let mut sim = on(Theme::HallOfDoors, seed);
+            let Some(&(a, b)) = sim.dream.pads.first() else { continue };
+            let ca = Dream::center(a);
+            sim.p.pos = Vec3::new(ca.0, 0.0, ca.1);
+            sim.p.grounded = true;
+            sim.step(&Input::default(), 1.0 / 60.0);
+            let cb = Dream::center(b);
+            assert!((sim.p.pos.x - cb.0).abs() < 1.0 && (sim.p.pos.z - cb.1).abs() < 1.0, "seed {seed}");
+            return;
+        }
+        panic!("no hall of doors had a pad in 40 seeds");
     }
 }

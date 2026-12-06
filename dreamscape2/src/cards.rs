@@ -28,6 +28,11 @@ pub enum Attribute {
     Lumen,
     Gaze,
     Blank,
+    Coil,
+    Swell,
+    Gale,
+    Hinge,
+    Root,
 }
 
 impl Attribute {
@@ -54,6 +59,11 @@ impl Attribute {
             Theme::JellyfishSky => Lumen,
             Theme::WatchingWallpaper => Gaze,
             Theme::WhiteDissolve => Blank,
+            Theme::TheLongDescent => Coil,
+            Theme::TidalAtrium => Swell,
+            Theme::GaleTerraces => Gale,
+            Theme::HallOfDoors => Hinge,
+            Theme::InverseGarden => Root,
         }
     }
 
@@ -79,6 +89,11 @@ impl Attribute {
             Attribute::Lumen => "LUMEN",
             Attribute::Gaze => "GAZE",
             Attribute::Blank => "BLANK",
+            Attribute::Coil => "COIL",
+            Attribute::Swell => "SWELL",
+            Attribute::Gale => "GALE",
+            Attribute::Hinge => "HINGE",
+            Attribute::Root => "ROOT",
         }
     }
 }
@@ -116,6 +131,11 @@ pub fn power(theme: Theme) -> Power {
         Attribute::Lumen => (Veil, Spring, "soft light, and nobody sees you in it"),
         Attribute::Gaze => (Bind, ShardSense, "they stop when you look"),
         Attribute::Blank => (Pulse, DustHoarder, "you hear where the walls are not"),
+        Attribute::Coil => (Surge, SwiftFeet, "the stair keeps you moving"),
+        Attribute::Swell => (Gust, HeavyAir, "the tide takes the weight"),
+        Attribute::Gale => (Leap, DoubleJump, "lean in and let it lift"),
+        Attribute::Hinge => (Step, ShardSense, "every door is a second chance"),
+        Attribute::Root => (Anchor, LuckyMemory, "up is a matter of opinion"),
     };
     Power { active, passive, flavour }
 }

@@ -139,9 +139,14 @@ pub enum Theme {
     SynesthesiaHall,
     WatchingWallpaper,
     Awakening,
+    TheLongDescent,
+    TidalAtrium,
+    GaleTerraces,
+    HallOfDoors,
+    InverseGarden,
 }
 
-pub const ALL_THEMES: [Theme; 20] = [
+pub const ALL_THEMES: [Theme; 25] = [
     Theme::Lobby,
     Theme::LiminalOffice,
     Theme::VoidPlatforms,
@@ -162,6 +167,11 @@ pub const ALL_THEMES: [Theme; 20] = [
     Theme::SynesthesiaHall,
     Theme::WatchingWallpaper,
     Theme::Awakening,
+    Theme::TheLongDescent,
+    Theme::TidalAtrium,
+    Theme::GaleTerraces,
+    Theme::HallOfDoors,
+    Theme::InverseGarden,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,6 +184,12 @@ pub enum LayoutKind {
     Rings,
     Network,
     Mirrored,
+    /// A square spiral winding in to the middle.
+    Spiral,
+    /// Switchback ledges over a void, joined by narrow bridges.
+    Terraces,
+    /// Rooms inside rooms, joined by doorways.
+    Rooms,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -297,6 +313,14 @@ pub enum Feature {
     Dissolve,
     /// Low gravity, always.
     Drift,
+    /// A tide sweeps across the dream and slows everything in it.
+    Tide,
+    /// Gusts shove you sideways, toward the edge.
+    Gale,
+    /// Glowing pads carry you to their twin.
+    Warp,
+    /// The whole picture hangs upside down.
+    Upside,
     /// The floor pulses on the beat; hazard on the downbeat.
     Beat,
 }
@@ -605,6 +629,66 @@ impl Theme {
                 next: &[(Lobby, 1)],
                 root: 261.6, scale: MAJ, sky: false,
             },
+            TheLongDescent => Spec {
+                name: "The Long Descent",
+                blurb: "A stair that is also a corridor that is also a spiral. Down is the only direction.",
+                layout: L::Spiral,
+                floor: [0.45, 0.30, 0.22], wall: [0.62, 0.42, 0.30], accent: [1.0, 0.65, 0.25],
+                fog: [0.28, 0.16, 0.12], sky_top: [0.15, 0.08, 0.06], pattern: 17,
+                props: [Prop::Spire, Prop::Orb], mood: mood(0.3, 0.35, 0.0, 0.1),
+                foes: &[Pacer, Sentry, Stalker], feature: Feature::None,
+                nouns: &["STAIR", "LANDING", "SPIRAL", "BANISTER", "DESCENT", "COIL", "TURN", "SHAFT"],
+                next: &[(TheTunnel, 2), (Lobby, 1), (DrownedLibrary, 2), (TidalAtrium, 1)],
+                root: 130.8, scale: MIN, sky: false,
+            },
+            TidalAtrium => Spec {
+                name: "The Tidal Atrium",
+                blurb: "A glass hall where the sea comes in every few minutes, and goes out again, and takes your pace with it.",
+                layout: L::Hall,
+                floor: [0.30, 0.55, 0.62], wall: [0.55, 0.80, 0.85], accent: [0.5, 0.95, 1.0],
+                fog: [0.35, 0.65, 0.75], sky_top: [0.25, 0.55, 0.70], pattern: 9,
+                props: [Prop::Crystal, Prop::Pillar], mood: mood(0.1, 0.4, 0.0, 0.15),
+                foes: &[Drifter, Jester, Pacer], feature: Feature::Tide,
+                nouns: &["ATRIUM", "TIDE", "SHORE", "FOUNTAIN", "AQUARIUM", "WAVE", "BASIN", "SALT"],
+                next: &[(Garden, 2), (JellyfishSky, 2), (Lobby, 1), (InverseGarden, 1)],
+                root: 174.6, scale: WHOLE, sky: false,
+            },
+            GaleTerraces => Spec {
+                name: "Gale Terraces",
+                blurb: "Ledges in a wind that keeps changing its mind. Lean into it. Do not trust the edge.",
+                layout: L::Terraces,
+                floor: [0.55, 0.62, 0.50], wall: [0.70, 0.78, 0.65], accent: [0.9, 1.0, 0.7],
+                fog: [0.60, 0.72, 0.78], sky_top: [0.45, 0.62, 0.85], pattern: 7,
+                props: [Prop::Orb, Prop::Spire], mood: mood(0.0, 0.3, 0.0, 0.2),
+                foes: &[Drifter, Sentry], feature: Feature::Gale,
+                nouns: &["TERRACE", "LEDGE", "GALE", "STEPPE", "BALCONY", "UPDRAFT", "CLIFF", "KITE"],
+                next: &[(SkyStairs, 2), (VoidPlatforms, 2), (JellyfishSky, 1), (HallOfDoors, 1)],
+                root: 220.0, scale: MAJ, sky: true,
+            },
+            HallOfDoors => Spec {
+                name: "The Hall of Doors",
+                blurb: "Rooms inside rooms. Some doors are only a way to somewhere else in the same room.",
+                layout: L::Rooms,
+                floor: [0.48, 0.38, 0.30], wall: [0.66, 0.52, 0.40], accent: [0.8, 0.55, 1.0],
+                fog: [0.22, 0.16, 0.26], sky_top: [0.12, 0.08, 0.18], pattern: 16,
+                props: [Prop::Doorway, Prop::Pillar], mood: mood(0.15, 0.3, 0.0, 0.0),
+                foes: &[Stalker, Mimic, Pacer, Sentry], feature: Feature::Warp,
+                nouns: &["DOOR", "HINGE", "THRESHOLD", "KEYHOLE", "LATCH", "ROOM", "FOYER", "VESTIBULE"],
+                next: &[(LiminalOffice, 2), (MirrorHall, 2), (FractalCathedral, 1), (Lobby, 1)],
+                root: 146.8, scale: ODD, sky: false,
+            },
+            InverseGarden => Spec {
+                name: "The Inverse Garden",
+                blurb: "The sky is underfoot and the roots are overhead. Your hands still know the way.",
+                layout: L::Scatter,
+                floor: [0.35, 0.62, 0.40], wall: [0.55, 0.80, 0.50], accent: [1.0, 0.55, 0.75],
+                fog: [0.50, 0.75, 0.60], sky_top: [0.40, 0.70, 0.55], pattern: 14,
+                props: [Prop::Mushroom, Prop::Crystal], mood: mood(0.25, 0.45, 0.0, 0.0),
+                foes: &[Jester, Moths, Pacer], feature: Feature::Upside,
+                nouns: &["ROOT", "CANOPY", "BLOOM", "HEDGE", "SPROUT", "TRELLIS", "SOIL", "PETAL"],
+                next: &[(Garden, 2), (MyceliumGrove, 2), (TidalAtrium, 1), (Lobby, 1)],
+                root: 246.9, scale: MAJ, sky: false,
+            },
         }
     }
 
@@ -738,6 +822,8 @@ pub struct Dream {
     pub veins: Vec<bool>,
     pub fog: Vec<bool>,
     pub gates: Vec<Gate>,
+    /// Warp pads, in twin pairs.
+    pub pads: Vec<(Pos, Pos)>,
     pub route: Vec<Pos>,
     pub nightmare: bool,
     pub name: String,
@@ -933,6 +1019,140 @@ fn gen_rings(rings: usize, rng: &mut Rng, void: bool) -> Grid {
     g
 }
 
+/// A square spiral corridor, three cells wide, one wall between the arms.
+fn gen_spiral(n: usize) -> (Grid, Pos) {
+    let mut g = Grid::new(n, n, Cell::Wall);
+    let carve = |g: &mut Grid, cx: i32, cz: i32| {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let (x, z) = (cx + dx, cz + dz);
+                if x > 0 && z > 0 && (x as usize) < g.w - 1 && (z as usize) < g.h - 1 {
+                    g.set(x as usize, z as usize, Cell::Floor);
+                }
+            }
+        }
+    };
+    let (mut x, mut z) = (2i32, n as i32 - 3);
+    let start = (x as usize, z as usize);
+    let dirs = [(1i32, 0i32), (0, -1), (-1, 0), (0, 1)];
+    let l0 = n as i32 - 5;
+    carve(&mut g, x, z);
+    let mut i = 0usize;
+    loop {
+        let len = l0 - 4 * ((i.max(1) as i32 - 1) / 2);
+        if len < 2 {
+            break;
+        }
+        let dd = dirs[i % 4];
+        for _ in 0..len {
+            x += dd.0;
+            z += dd.1;
+            carve(&mut g, x, z);
+        }
+        i += 1;
+    }
+    (g, start)
+}
+
+/// Ledges of floor over a void, each joined to the next by a narrow bridge at alternating ends.
+fn gen_terraces(w: usize, bands: usize, rng: &mut Rng) -> (Grid, Pos) {
+    let h = bands * 5 + 1;
+    let mut g = Grid::new(w, h, Cell::Void);
+    for k in 0..bands {
+        let z0 = 1 + 5 * k;
+        for z in z0..z0 + 3 {
+            for x in 1..w - 1 {
+                g.set(x, z, Cell::Floor);
+            }
+        }
+        // A few columns of void in a ledge, so it is not a plain road.
+        for _ in 0..(w / 9) {
+            let x = 4 + rng.below(w - 8);
+            g.set(x, z0 + 1 - rng.below(2) * 0, Cell::Void);
+            if rng.chance(0.4) {
+                g.set(x + 1, z0 + 1, Cell::Void);
+            }
+        }
+        if k + 1 < bands {
+            let left = k % 2 == 0;
+            let bx = if left { 2 } else { w - 4 };
+            for z in z0 + 3..z0 + 5 {
+                for x in bx..bx + 2 {
+                    g.set(x, z, Cell::Floor);
+                }
+            }
+        }
+    }
+    // The ledge edges stay solid enough to start on.
+    let start = (2, h - 3);
+    (g, start)
+}
+
+/// Rooms in rooms: split the hall again and again, carve a room in each piece, join neighbours.
+fn gen_rooms(w: usize, h: usize, rng: &mut Rng) -> Grid {
+    let mut g = Grid::new(w, h, Cell::Wall);
+    let mut rooms: Vec<(usize, usize)> = Vec::new();
+    fn split(g: &mut Grid, x0: usize, z0: usize, x1: usize, z1: usize, rng: &mut Rng, rooms: &mut Vec<(usize, usize)>) {
+        let (sw, sh) = (x1 - x0, z1 - z0);
+        if sw < 11 && sh < 11 || sw < 7 || sh < 7 {
+            for z in z0 + 1..z1 - 1 {
+                for x in x0 + 1..x1 - 1 {
+                    g.set(x, z, Cell::Floor);
+                }
+            }
+            rooms.push(((x0 + x1) / 2, (z0 + z1) / 2));
+            return;
+        }
+        if sw >= sh {
+            let cut = x0 + 5 + rng.below(sw - 9);
+            split(g, x0, z0, cut + 1, z1, rng, rooms);
+            split(g, cut, z0, x1, z1, rng, rooms);
+        } else {
+            let cut = z0 + 5 + rng.below(sh - 9);
+            split(g, x0, z0, x1, cut + 1, rng, rooms);
+            split(g, x0, cut, x1, z1, rng, rooms);
+        }
+    }
+    split(&mut g, 0, 0, w, h, rng, &mut rooms);
+    // Doorways: an L-shaped passage between rooms that follow each other.
+    for pair in rooms.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (mut x, mut z) = (a.0 as i32, a.1 as i32);
+        while x != b.0 as i32 {
+            x += (b.0 as i32 - x).signum();
+            if g.at(x, z) == Cell::Wall {
+                g.set(x as usize, z as usize, Cell::Floor);
+            }
+        }
+        while z != b.1 as i32 {
+            z += (b.1 as i32 - z).signum();
+            if g.at(x, z) == Cell::Wall {
+                g.set(x as usize, z as usize, Cell::Floor);
+            }
+        }
+    }
+    // A few extra doors so it loops.
+    for _ in 0..rooms.len() / 3 {
+        let a = rooms[rng.below(rooms.len())];
+        let b = rooms[rng.below(rooms.len())];
+        let (mut x, mut z) = (a.0 as i32, a.1 as i32);
+        while z != b.1 as i32 {
+            z += (b.1 as i32 - z).signum();
+            if g.at(x, z) == Cell::Wall {
+                g.set(x as usize, z as usize, Cell::Floor);
+            }
+        }
+        while x != b.0 as i32 {
+            x += (b.0 as i32 - x).signum();
+            if g.at(x, z) == Cell::Wall {
+                g.set(x as usize, z as usize, Cell::Floor);
+            }
+        }
+    }
+    border_walls(&mut g);
+    g
+}
+
 fn gen_islands(cols: usize, rows: usize, bridge: bool, rng: &mut Rng) -> (Grid, Pos) {
     let s = if bridge { 6 } else { 4 };
     let (w, h) = (cols * s + 2, rows * s + 2);
@@ -1011,6 +1231,15 @@ fn make_grid(theme: Theme, depth: u32, rng: &mut Rng) -> (Grid, Option<Pos>) {
         LayoutKind::Scatter => (gen_scatter(n, n, rng), None),
         LayoutKind::Corridor => (gen_corridor(n + 6, 3 + grow / 2, rng), None),
         LayoutKind::Rings => (gen_rings(2 + grow / 3, rng, false), None),
+        LayoutKind::Spiral => {
+            let (g, s) = gen_spiral(odd(25 + grow * 2));
+            (g, Some(s))
+        }
+        LayoutKind::Terraces => {
+            let (g, s) = gen_terraces(31 + grow * 2, 4 + grow / 3, rng);
+            (g, Some(s))
+        }
+        LayoutKind::Rooms => (gen_rooms(odd(27 + grow * 2), odd(27 + grow * 2), rng), None),
         LayoutKind::Platforms => {
             let (g, s) = gen_islands(3 + grow / 3, 3 + grow / 3, false, rng);
             (g, Some(s))
@@ -1085,6 +1314,14 @@ fn pick_start(g: &Grid, hint: Option<Pos>) -> Option<Pos> {
             }
         }
     }
+    // Anywhere low in the dream will do.
+    for z in (0..g.h as i32).rev() {
+        for x in 0..g.w as i32 {
+            if g.floor(x, z) {
+                return Some((x as usize, z as usize));
+            }
+        }
+    }
     None
 }
 
@@ -1155,6 +1392,27 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
         }
     }
 
+    // Warp pads: two pairs, one a shortcut and one a way back.
+    let mut pads: Vec<(Pos, Pos)> = Vec::new();
+    if spec.feature == Feature::Warp {
+        let at = |frac: f32, rng: &mut Rng, used: &[Pos]| -> Option<Pos> {
+            let want = (max as f32 * frac) as i32;
+            let opts: Vec<Pos> = (0..grid.cells.len())
+                .filter(|&i| dist[i] >= 0 && (dist[i] - want).abs() <= 2)
+                .map(|i| (i % grid.w, i / grid.w))
+                .filter(|p| *p != start && *p != portal && *p != shard && route.iter().all(|r| (r.0 as i32 - p.0 as i32).abs() + (r.1 as i32 - p.1 as i32).abs() > 2) && open_cell(&grid, *p) && used.iter().all(|u| (u.0 as i32 - p.0 as i32).abs() + (u.1 as i32 - p.1 as i32).abs() > 4))
+                .collect();
+            if opts.is_empty() { None } else { Some(opts[rng.below(opts.len())]) }
+        };
+        let mut used = vec![];
+        for (a, b) in [(0.25f32, 0.7f32), (0.55, 0.12)] {
+            if let (Some(pa), Some(pb)) = (at(a, rng, &used), at(b, rng, &used)) {
+                used.push(pa);
+                used.push(pb);
+                pads.push((pa, pb));
+            }
+        }
+    }
     // Foes.
     let want = if spec.foes.is_empty() { 0 } else { (1 + depth as usize / 2).min(9) * if swarm { 2 } else { 1 } };
     let mut spawns = Vec::new();
@@ -1238,7 +1496,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     for p in [start, portal, shard] {
         grid.set(p.0, p.1, Cell::Floor);
     }
-    Some(Dream { theme, depth, seed, grid, start, portal, shard, sigils: vec![], spawns, props, veins, fog, gates, route, nightmare: false, name, line })
+    Some(Dream { theme, depth, seed, grid, start, portal, shard, sigils: vec![], spawns, props, veins, fog, gates, pads, route, nightmare: false, name, line })
 }
 
 fn build_nightmare(theme: Theme, depth: u32, seed: u64, rng: &mut Rng) -> Option<Dream> {
@@ -1258,7 +1516,7 @@ fn build_nightmare(theme: Theme, depth: u32, seed: u64, rng: &mut Rng) -> Option
     Some(Dream {
         theme, depth, seed, grid, start, portal, shard: (9, 4), sigils, spawns: vec![],
         props: vec![((1, 9), spec.props[0]), ((17, 9), spec.props[0])],
-        veins, fog: vec![false; n * n], gates: vec![], route: vec![start, portal], nightmare: true,
+        veins, fog: vec![false; n * n], gates: vec![], pads: vec![], route: vec![start, portal], nightmare: true,
         name: "THE HUNTER'S ROOM".into(), line: "something that knows your name is waiting.".into(),
     })
 }

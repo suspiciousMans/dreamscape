@@ -146,6 +146,10 @@ impl Bot {
             // Use abilities when in trouble.
             inp.ability = [true; SLOTS];
         }
+        if s.dream.theme.spec().feature == crate::dream::Feature::Gale {
+            // Lean into the wind.
+            mv.y += s.gale_push() / (crate::sim::BASE_SPEED * s.mods.speed);
+        }
         inp.mv = match fight {
             Some(to) if s.p.leech.is_none() && s.p.strike_cd > 0.1 => {
                 let d = to.normalize_or_zero();

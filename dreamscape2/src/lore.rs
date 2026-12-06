@@ -146,6 +146,11 @@ pub fn object(theme: DreamTheme, _k: u32) -> &'static str {
         JellyfishSky => "message in a bottle",
         WatchingWallpaper => "sketch on the wallpaper",
         WhiteDissolve => "blank page, with one line on it",
+        TheLongDescent => "stair rail ribbon",
+        TidalAtrium => "bottle of sea glass",
+        GaleTerraces => "kite string",
+        HallOfDoors => "brass key",
+        InverseGarden => "seed pressed in the ceiling",
     }
 }
 
