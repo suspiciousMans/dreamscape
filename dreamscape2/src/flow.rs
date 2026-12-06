@@ -78,6 +78,8 @@ pub struct Flow {
     pub notices: Vec<String>,
     pub seen_help: Vec<FoeKind>,
     pub prev: Screen,
+    pub debug_theme: Option<Theme>,
+    pub debug_depth: Option<u32>,
 }
 
 impl Flow {
@@ -88,7 +90,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None,
         }
     }
 
@@ -132,7 +134,10 @@ impl Flow {
         }
         run.nerve = run.nerve_max();
         self.save.run = None;
-        self.next_theme = Theme::Lobby;
+        self.next_theme = self.debug_theme.unwrap_or(Theme::Lobby);
+        if let Some(d) = self.debug_depth {
+            run.depth = d;
+        }
         self.run = Some(run);
         self.enter_dream();
         self.persist();
@@ -261,7 +266,7 @@ impl Flow {
         }
     }
 
-    fn on_reached(&mut self) {
+    pub fn on_reached(&mut self) {
         let sim = self.sim.as_ref().unwrap();
         let (nightmare, hasty_bonus, gilded) = (sim.dream.nightmare, sim.stats.time_bonus, sim.mods.has_twist(Twist::Gilded));
         let boss_killed = sim.boss.as_ref().map_or(false, |b| b.dead);

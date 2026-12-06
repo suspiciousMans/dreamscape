@@ -1,0 +1,737 @@
+//! Every screen, drawn with egui's painter in the VT323 pixel font.
+//! Nothing here changes game state: it reads the `Flow` and draws.
+
+use crate::dream::*;
+use crate::flow::*;
+use crate::meta::*;
+use crate::run::*;
+use crate::sim::*;
+use dust_engine::ui::egui::{self, epaint, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert("vt".into(), FontData::from_static(include_bytes!("../assets/fonts/VT323-Regular.ttf")));
+    fonts.families.insert(FontFamily::Proportional, vec!["vt".into()]);
+    fonts.families.insert(FontFamily::Monospace, vec!["vt".into()]);
+    ctx.set_fonts(fonts);
+}
+
+pub struct Metrics {
+    pub w: f32,
+    pub h: f32,
+    pub u: f32,
+}
+impl Metrics {
+    pub fn new(r: Rect) -> Self {
+        Metrics { w: r.width(), h: r.height(), u: (r.height() / 720.0).max(0.6) }
+    }
+}
+
+pub fn rgb(c: [f32; 3]) -> Color32 {
+    Color32::from_rgb((c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8)
+}
+fn a(c: Color32, alpha: f32) -> Color32 {
+    let [r, g, b, _] = c.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+const PAPER: Color32 = Color32::from_rgb(240, 234, 220);
+const DIM: Color32 = Color32::from_rgb(150, 146, 160);
+const GOLD: Color32 = Color32::from_rgb(255, 215, 110);
+const CYAN: Color32 = Color32::from_rgb(130, 235, 255);
+const RED: Color32 = Color32::from_rgb(255, 100, 110);
+const PANEL: Color32 = Color32::from_rgba_premultiplied(8, 6, 18, 215);
+
+pub fn ink(f: &Flow) -> Color32 {
+    let i = f.save.booklet.ink.min(INKS.len() - 1);
+    rgb(INKS[i])
+}
+
+pub fn text(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, color: Color32) -> Rect {
+    p.text(pos, anchor, s, FontId::proportional(size), color)
+}
+
+/// Wrapped text inside a width; returns the height used.
+pub fn wrap(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
+    let galley = p.layout(s.to_string(), FontId::proportional(size), color, width);
+    let h = galley.size().y;
+    p.galley(pos, galley, color);
+    h
+}
+
+fn panel(p: &Painter, r: Rect, edge: Color32, u: f32) {
+    p.rect_filled(r, 2.0 * u, PANEL);
+    p.rect_stroke(r, 2.0 * u, Stroke::new(2.0 * u, edge));
+}
+
+fn diamond(p: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Option<Color32>) {
+    let pts = vec![c + Vec2::new(0.0, -r), c + Vec2::new(r * 0.75, 0.0), c + Vec2::new(0.0, r), c + Vec2::new(-r * 0.75, 0.0)];
+    p.add(Shape::convex_polygon(pts, fill, stroke.map_or(Stroke::NONE, |s| Stroke::new(1.5, s))));
+}
+
+fn heart(p: &Painter, c: Pos2, r: f32, fill: Color32) {
+    p.circle_filled(c + Vec2::new(-r * 0.5, -r * 0.25), r * 0.55, fill);
+    p.circle_filled(c + Vec2::new(r * 0.5, -r * 0.25), r * 0.55, fill);
+    p.add(Shape::convex_polygon(vec![c + Vec2::new(-r * 1.02, 0.0), c + Vec2::new(r * 1.02, 0.0), c + Vec2::new(0.0, r * 1.15)], fill, Stroke::NONE));
+}
+
+pub fn vignette(p: &Painter, rect: Rect, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    // Four soft gradient bars read as a vignette without a custom shader.
+    let t = rect.height() * 0.28;
+    let s = strength * 0.9;
+    for (a0, a1, r) in [
+        (s, 0.0, Rect::from_min_size(rect.min, Vec2::new(rect.width(), t))),
+        (0.0, s, Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - t), rect.max)),
+    ] {
+        grad(p, r, Color32::from_black_alpha((a0 * 255.0) as u8), Color32::from_black_alpha((a1 * 255.0) as u8), true);
+    }
+    let tw = rect.width() * 0.2;
+    for (a0, a1, r) in [
+        (s, 0.0, Rect::from_min_size(rect.min, Vec2::new(tw, rect.height()))),
+        (0.0, s, Rect::from_min_max(Pos2::new(rect.max.x - tw, rect.min.y), rect.max)),
+    ] {
+        grad(p, r, Color32::from_black_alpha((a0 * 200.0) as u8), Color32::from_black_alpha((a1 * 200.0) as u8), false);
+    }
+}
+
+fn grad(p: &Painter, r: Rect, c0: Color32, c1: Color32, vertical: bool) {
+    let mut m = epaint::Mesh::default();
+    let (a0, b0, a1, b1) = if vertical { (c0, c0, c1, c1) } else { (c0, c1, c1, c0) };
+    m.colored_vertex(r.left_top(), a0);
+    m.colored_vertex(r.right_top(), b0);
+    m.colored_vertex(r.right_bottom(), a1);
+    m.colored_vertex(r.left_bottom(), b1);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(Shape::mesh(m));
+}
+
+fn rarity_color(r: Rarity) -> Color32 {
+    match r {
+        Rarity::Common => Color32::from_rgb(190, 190, 205),
+        Rarity::Rare => Color32::from_rgb(110, 190, 255),
+        Rarity::Mythic => Color32::from_rgb(255, 170, 70),
+    }
+}
+fn card_color(r: CardRarity) -> Color32 {
+    match r {
+        CardRarity::Common => Color32::from_rgb(190, 190, 205),
+        CardRarity::Rare => Color32::from_rgb(110, 190, 255),
+        CardRarity::Mythic => Color32::from_rgb(255, 170, 70),
+        CardRarity::Lucid => Color32::from_rgb(255, 120, 230),
+    }
+}
+
+fn bar(p: &Painter, r: Rect, k: f32, fill: Color32, back: Color32) {
+    p.rect_filled(r, 1.0, back);
+    let mut f = r;
+    f.set_width(r.width() * k.clamp(0.0, 1.0));
+    p.rect_filled(f, 1.0, fill);
+    p.rect_stroke(r, 1.0, Stroke::new(1.0, a(PAPER, 0.5)));
+}
+
+// ------------------------------------------------------------------ HUD
+
+pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let (Some(sim), Some(run)) = (f.sim.as_ref(), f.run.as_ref()) else { return };
+    let u = m.u;
+    let ink = ink(f);
+    let spec = sim.dream.theme.spec();
+    // Nerve.
+    for i in 0..sim.mods.nerve_max {
+        let c = Pos2::new(36.0 * u + i as f32 * 34.0 * u, 36.0 * u);
+        let full = i < sim.p.nerve;
+        let beat = if full && sim.p.nerve == 1 { 1.0 + 0.12 * (t * 8.0).sin() } else { 1.0 };
+        heart(p, c, 11.0 * u * beat, if full { RED } else { a(RED, 0.2) });
+    }
+    if sim.p.ward {
+        text(p, Pos2::new(36.0 * u, 62.0 * u), Align2::LEFT_TOP, "WARDED", 20.0 * u, GOLD);
+    }
+    // Depth, shards.
+    text(p, Pos2::new(36.0 * u, 80.0 * u), Align2::LEFT_TOP, &format!("DEPTH {}", run.depth), 30.0 * u, ink);
+    let shards_y = 112.0 * u;
+    for i in 0..run.need {
+        let c = Pos2::new(40.0 * u + i as f32 * 20.0 * u, shards_y + 10.0 * u);
+        let have = i < run.shards;
+        diamond(p, c, 8.0 * u, if have { CYAN } else { a(CYAN, 0.15) }, Some(a(CYAN, 0.6)));
+    }
+    if !sim.shard_taken && !sim.dream.nightmare {
+        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, "shard in this dream", 18.0 * u, a(CYAN, 0.7));
+    } else if sim.dream.nightmare {
+        let n = sim.sigils_taken.iter().filter(|s| **s).count();
+        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, &format!("sigils {n}/{}", sim.sigils_taken.len()), 20.0 * u, a(RED, 0.9));
+    } else {
+        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, "find the portal", 18.0 * u, a(ink, 0.7));
+    }
+    // Dream name and twists, top centre.
+    text(p, Pos2::new(m.w * 0.5, 22.0 * u), Align2::CENTER_TOP, &sim.dream.name, 26.0 * u, a(rgb(spec.accent), 0.9));
+    let mut y = 50.0 * u;
+    for tw in &sim.mods.twists {
+        text(p, Pos2::new(m.w * 0.5, y), Align2::CENTER_TOP, tw.name(), 20.0 * u, GOLD);
+        y += 20.0 * u;
+    }
+    if let Some(l) = sim.time_limit {
+        let left = (l - sim.t).max(0.0);
+        let col = if left < 8.0 { RED } else { PAPER };
+        text(p, Pos2::new(m.w * 0.5, y + 4.0 * u), Align2::CENTER_TOP, &format!("{left:0.0}s"), 30.0 * u, col);
+    }
+    if spec.feature == Feature::Loop {
+        let k = sim.loop_t / sim.loop_period();
+        bar(p, Rect::from_center_size(Pos2::new(m.w * 0.5, y + 16.0 * u), Vec2::new(160.0 * u, 8.0 * u)), 1.0 - k, rgb(spec.accent), a(PAPER, 0.1));
+        text(p, Pos2::new(m.w * 0.5, y + 24.0 * u), Align2::CENTER_TOP, "the dream forgets", 16.0 * u, a(PAPER, 0.6));
+    }
+    // Abilities, bottom left.
+    for (i, ab) in sim.mods.abilities.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(36.0 * u + i as f32 * 150.0 * u, m.h - 82.0 * u), Vec2::new(138.0 * u, 54.0 * u));
+        panel(p, r, a(ink, 0.5), u);
+        match ab {
+            Some(ab) => {
+                text(p, r.left_top() + Vec2::new(8.0 * u, 4.0 * u), Align2::LEFT_TOP, ab.name(), 22.0 * u, ink);
+                let key = if i == 0 { "SHIFT" } else { "E" };
+                text(p, r.left_bottom() + Vec2::new(8.0 * u, -4.0 * u), Align2::LEFT_BOTTOM, key, 18.0 * u, DIM);
+                let cd = sim.p.cd[i];
+                if cd > 0.0 {
+                    let k = (cd / (ab.cooldown() * sim.mods.cd_mul)).clamp(0.0, 1.0);
+                    p.rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * k, r.height())), 2.0, a(Color32::BLACK, 0.55));
+                    text(p, r.right_bottom() + Vec2::new(-8.0 * u, -4.0 * u), Align2::RIGHT_BOTTOM, &format!("{cd:.0}"), 20.0 * u, PAPER);
+                } else {
+                    p.rect_stroke(r, 2.0, Stroke::new(2.0 * u, a(CYAN, 0.8)));
+                }
+            }
+            None => {
+                text(p, r.center(), Align2::CENTER_CENTER, "empty", 20.0 * u, a(DIM, 0.6));
+            }
+        }
+    }
+    // Strike.
+    let sk = (1.0 - sim.p.strike_cd / 0.45).clamp(0.0, 1.0);
+    let r = Rect::from_min_size(Pos2::new(36.0 * u + 2.0 * 150.0 * u, m.h - 82.0 * u), Vec2::new(110.0 * u, 54.0 * u));
+    panel(p, r, a(ink, 0.5), u);
+    text(p, r.left_top() + Vec2::new(8.0 * u, 4.0 * u), Align2::LEFT_TOP, "STRIKE", 22.0 * u, ink);
+    text(p, r.left_bottom() + Vec2::new(8.0 * u, -4.0 * u), Align2::LEFT_BOTTOM, "F", 18.0 * u, DIM);
+    bar(p, Rect::from_min_size(r.left_bottom() + Vec2::new(36.0 * u, -14.0 * u), Vec2::new(64.0 * u, 6.0 * u)), sk, CYAN, a(PAPER, 0.1));
+    // Combos.
+    let mut cy = m.h - 100.0 * u;
+    for c in run.combos() {
+        text(p, Pos2::new(36.0 * u, cy), Align2::LEFT_BOTTOM, &format!("◇ {}", c.name()), 20.0 * u, GOLD);
+        cy -= 20.0 * u;
+    }
+    // Boss bar.
+    if let Some(b) = &sim.boss {
+        if !b.dead {
+            let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 48.0 * u), Vec2::new(m.w * 0.4, 14.0 * u));
+            bar(p, r, b.hp as f32 / b.hp_max as f32, RED, a(PAPER, 0.1));
+            let state = match b.state {
+                BossState::Stalk => "it is looking for you",
+                BossState::Windup => "RUN",
+                BossState::Lunge => "",
+                BossState::Rest => "it is resting. STRIKE it.",
+            };
+            text(p, Pos2::new(m.w * 0.5, r.top() - 4.0 * u), Align2::CENTER_BOTTOM, &format!("THE HUNTER  {state}"), 22.0 * u, if b.state == BossState::Rest { GOLD } else { PAPER });
+        }
+    }
+    // Dust so far, top right.
+    text(p, Pos2::new(m.w - 36.0 * u, 30.0 * u), Align2::RIGHT_TOP, &format!("{} DUST", f.save.booklet.dust + run.dust_bonus), 24.0 * u, a(ink, 0.9));
+    if sim.p.float_t > 0.0 {
+        text(p, Pos2::new(m.w - 36.0 * u, 58.0 * u), Align2::RIGHT_TOP, "FLOATING", 20.0 * u, CYAN);
+    }
+    // Direction hint: an arrow toward the portal once it is open and there is nothing else to do.
+    if sim.portal_open() && (sim.shard_taken || sim.dream.nightmare) {
+        let to = Vec2::new(sim.portal_pos().x - sim.p.pos.x, sim.portal_pos().z - sim.p.pos.z);
+        if to.length() > 8.0 {
+            let d = to.normalized();
+            let c = Pos2::new(m.w * 0.5, m.h * 0.5) + Vec2::new(d.x, d.y * 0.6) * m.h * 0.38;
+            let rot = |v: Vec2, ang: f32| Vec2::new(v.x * ang.cos() - v.y * ang.sin(), v.x * ang.sin() + v.y * ang.cos());
+            let ang = d.y.atan2(d.x);
+            let pts = vec![c + rot(Vec2::new(16.0, 0.0), ang) * u, c + rot(Vec2::new(-10.0, 10.0), ang) * u, c + rot(Vec2::new(-10.0, -10.0), ang) * u];
+            p.add(Shape::convex_polygon(pts, a(CYAN, 0.6), Stroke::NONE));
+        }
+    }
+    toasts(p, m, f);
+}
+
+pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let mut y = m.h * 0.16;
+    for t in f.toasts.iter().rev().take(3) {
+        let k = ((t.total - t.left) / 0.25).min(1.0).min(t.left / 0.4).clamp(0.0, 1.0);
+        let big = 30.0 * u;
+        text(p, Pos2::new(m.w * 0.5, y), Align2::CENTER_TOP, &t.text, big, a(PAPER, k));
+        if !t.sub.is_empty() {
+            let h = wrap_center(p, Pos2::new(m.w * 0.5, y + big), m.w * 0.55, &t.sub, 22.0 * u, a(GOLD, k * 0.9));
+            y += big + h + 10.0 * u;
+        } else {
+            y += big + 10.0 * u;
+        }
+    }
+}
+
+fn wrap_center(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
+    let galley = p.layout(s.to_string(), FontId::proportional(size), color, width);
+    let sz = galley.size();
+    p.galley(Pos2::new(pos.x - sz.x * 0.5, pos.y), galley, color);
+    sz.y
+}
+
+// ------------------------------------------------------------------ menus
+
+pub struct Row {
+    pub label: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
+fn rows(p: &Painter, origin: Pos2, width: f32, rows: &[Row], cursor: usize, size: f32, color: Color32, t: f32) {
+    let line = size * 1.35;
+    for (i, r) in rows.iter().enumerate() {
+        let y = origin.y + i as f32 * line;
+        let sel = i == cursor;
+        if sel {
+            p.rect_filled(Rect::from_min_size(Pos2::new(origin.x - 14.0, y - 2.0), Vec2::new(width + 28.0, line)), 2.0, a(color, 0.12 + 0.04 * (t * 6.0).sin()));
+            text(p, Pos2::new(origin.x - 6.0, y), Align2::RIGHT_TOP, ">", size, color);
+        }
+        let c = if !r.enabled { a(DIM, 0.5) } else if sel { color } else { a(PAPER, 0.85) };
+        text(p, Pos2::new(origin.x + 4.0, y), Align2::LEFT_TOP, &r.label, size, c);
+        if !r.value.is_empty() {
+            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else { a(DIM, 0.95) });
+        }
+    }
+}
+
+pub fn title_rows(f: &Flow) -> Vec<Row> {
+    let b = &f.save.booklet;
+    let mut v = vec![];
+    v.push(Row { label: "CONTINUE".into(), value: f.save.run.as_ref().map(|s| format!("depth {}", s.run.depth)).unwrap_or_default(), enabled: f.can_continue() });
+    v.push(Row { label: "NEW RUN".into(), value: format!("< {} >", if f.title_long { "LONG: 6 shards" } else { "SHORT: 3 shards" }), enabled: true });
+    v.push(Row { label: "ASCENSION".into(), value: format!("< {} {} >", f.title_asc, ASCENSION_NAMES[f.title_asc.min(10) as usize]), enabled: b.ascension_unlocked > 0 });
+    let done = b.daily_best.get(&f.date).copied();
+    v.push(Row { label: "TODAY'S DREAM".into(), value: done.map(|d| format!("best {d}")).unwrap_or_else(|| f.date.clone()), enabled: true });
+    v.push(Row { label: "LUCID STORE".into(), value: format!("{} dust", b.dust), enabled: true });
+    v.push(Row { label: "BOOKLET".into(), value: format!("{} cards", b.cards.len()), enabled: true });
+    v.push(Row { label: "CODEX".into(), value: String::new(), enabled: true });
+    v.push(Row { label: "ACHIEVEMENTS".into(), value: format!("{}/{}", b.achievements.len(), ACHIEVEMENTS.len()), enabled: true });
+    v.push(Row { label: "SETTINGS".into(), value: String::new(), enabled: true });
+    v.push(Row { label: "QUIT".into(), value: String::new(), enabled: true });
+    v
+}
+
+pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    let ink = ink(f);
+    grad(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w * 0.62, m.h)), a(Color32::BLACK, 0.8), a(Color32::BLACK, 0.0), false);
+    let k = (f.screen_t / 1.2).clamp(0.0, 1.0);
+    // The title wobbles like it is underwater.
+    let word = "DREAMSCAPE";
+    let mut x = 72.0 * u;
+    for (i, ch) in word.chars().enumerate() {
+        let wob = (t * 1.6 + i as f32 * 0.5).sin() * 4.0 * u;
+        let r = text(p, Pos2::new(x, 70.0 * u + wob), Align2::LEFT_TOP, &ch.to_string(), 96.0 * u, a(ink, k));
+        text(p, Pos2::new(x + 3.0 * u, 73.0 * u + wob), Align2::LEFT_TOP, &ch.to_string(), 96.0 * u, a(Color32::from_rgb(120, 60, 200), 0.35 * k));
+        x += r.width() + 2.0 * u;
+    }
+    text(p, Pos2::new(76.0 * u, 168.0 * u), Align2::LEFT_TOP, "fall asleep. sink. wake up if you can.", 28.0 * u, a(GOLD, k * 0.9));
+    let r = title_rows(f);
+    rows(p, Pos2::new(80.0 * u, 250.0 * u), 520.0 * u, &r, f.cursor, 32.0 * u, ink, t);
+    let b = &f.save.booklet;
+    text(p, Pos2::new(80.0 * u, m.h - 40.0 * u), Align2::LEFT_BOTTOM, &format!("best depth {}   ·   {} wakes   ·   {} nightmares beaten", b.best_depth, b.wakes, b.nightmares), 22.0 * u, a(PAPER, 0.6));
+    text(p, Pos2::new(80.0 * u, m.h - 16.0 * u), Align2::LEFT_BOTTOM, "up/down choose   left/right change   ENTER select   F1 controls", 20.0 * u, a(DIM, 0.8));
+    toasts(p, m, f);
+}
+
+// ------------------------------------------------------------------ pick
+
+pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(run) = f.run.as_ref() else { return };
+    let u = m.u;
+    let ink = ink(f);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.55));
+    let k = (f.screen_t / 0.3).clamp(0.0, 1.0);
+    text(p, Pos2::new(m.w * 0.5, 50.0 * u), Align2::CENTER_TOP, if f.picks_after_nightmare { "YOU BEAT THE NIGHTMARE. TAKE SOMETHING STRANGE." } else { "THE DREAM LETS YOU KEEP ONE THING" }, 36.0 * u, a(ink, k));
+    let n = f.picks.len().max(1);
+    let cw = (m.w * 0.78 / n as f32).min(330.0 * u);
+    let gap = 24.0 * u;
+    let total = cw * n as f32 + gap * (n as f32 - 1.0);
+    for (i, pk) in f.picks.iter().enumerate() {
+        let sel = i == f.cursor;
+        let x = m.w * 0.5 - total * 0.5 + i as f32 * (cw + gap);
+        let lift = if sel { -14.0 * u } else { 0.0 } + (1.0 - k) * 40.0 * u;
+        let r = Rect::from_min_size(Pos2::new(x, 150.0 * u + lift), Vec2::new(cw, 330.0 * u));
+        let col = match pk {
+            Pick::Cursed(..) => RED,
+            _ => rarity_color(pk.rarity()),
+        };
+        panel(p, r, a(col, if sel { 1.0 } else { 0.55 }), u);
+        if sel {
+            p.rect_stroke(r.expand(4.0 * u), 3.0, Stroke::new(2.0 * u, a(col, 0.5 + 0.3 * (t * 6.0).sin())));
+        }
+        let (kind, name_col) = match pk {
+            Pick::Ability(_) => ("ABILITY", CYAN),
+            Pick::Cursed(..) => ("CURSED", RED),
+            Pick::Boon(_) => ("UPGRADE", PAPER),
+        };
+        text(p, r.left_top() + Vec2::new(14.0 * u, 12.0 * u), Align2::LEFT_TOP, &format!("{}  ·  {}", i + 1, kind), 20.0 * u, a(col, 0.9));
+        text(p, r.right_top() + Vec2::new(-14.0 * u, 12.0 * u), Align2::RIGHT_TOP, pk.rarity().name(), 18.0 * u, a(col, 0.8));
+        diamond(p, r.center_top() + Vec2::new(0.0, 80.0 * u), 26.0 * u, a(col, 0.9), Some(PAPER));
+        wrap_center(p, r.left_top() + Vec2::new(cw * 0.5 - 0.0, 124.0 * u), cw - 28.0 * u, &name_of(pk), 30.0 * u, name_col);
+        wrap(p, r.left_top() + Vec2::new(16.0 * u, 190.0 * u), cw - 32.0 * u, &pk.text(), 24.0 * u, a(PAPER, 0.92));
+    }
+    // Footer.
+    let mut hint = format!("left/right choose   ENTER take");
+    if run.rerolls > 0 {
+        hint += &format!("   R reroll ({} left)", run.rerolls);
+    }
+    hint += "   X skip for 5 dust";
+    text(p, Pos2::new(m.w * 0.5, 510.0 * u), Align2::CENTER_TOP, &hint, 24.0 * u, a(PAPER, 0.8));
+    // The build so far.
+    let mut line = String::new();
+    for (b, c) in tally(&run.boons) {
+        line += &format!("{}{}   ", b.name(), if c > 1 { format!(" x{c}") } else { String::new() });
+    }
+    for ab in run.abilities.iter().flatten() {
+        line += &format!("[{}]   ", ab.name());
+    }
+    if !line.is_empty() {
+        wrap_center(p, Pos2::new(m.w * 0.5, 560.0 * u), m.w * 0.8, &format!("you carry: {line}"), 22.0 * u, a(DIM, 0.95));
+    }
+    if !run.banes.is_empty() {
+        let s = run.banes.iter().map(|b| b.name()).collect::<Vec<_>>().join(", ");
+        text(p, Pos2::new(m.w * 0.5, 640.0 * u), Align2::CENTER_TOP, &format!("curses: {s}"), 20.0 * u, a(RED, 0.8));
+    }
+    toasts(p, m, f);
+}
+
+fn name_of(pk: &Pick) -> String {
+    pk.name()
+}
+
+fn tally(v: &[Boon]) -> Vec<(Boon, usize)> {
+    let mut out: Vec<(Boon, usize)> = vec![];
+    for b in v {
+        if let Some(e) = out.iter_mut().find(|e| e.0 == *b) {
+            e.1 += 1;
+        } else {
+            out.push((*b, 1));
+        }
+    }
+    out
+}
+
+pub fn draw_event(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(i) = f.event else { return };
+    let ev = &EVENTS[i];
+    let u = m.u;
+    let ink = ink(f);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.7));
+    text(p, Pos2::new(m.w * 0.5, 120.0 * u), Align2::CENTER_TOP, ev.title, 44.0 * u, ink);
+    wrap_center(p, Pos2::new(m.w * 0.5, 200.0 * u), m.w * 0.5, ev.text, 28.0 * u, a(PAPER, 0.9));
+    let r = vec![
+        Row { label: ev.a.0.into(), value: String::new(), enabled: true },
+        Row { label: ev.b.0.into(), value: String::new(), enabled: true },
+    ];
+    rows(p, Pos2::new(m.w * 0.5 - 220.0 * u, 380.0 * u), 440.0 * u, &r, f.cursor, 32.0 * u, ink, t);
+    text(p, Pos2::new(m.w * 0.5, m.h - 50.0 * u), Align2::CENTER_BOTTOM, "up/down choose   ENTER", 22.0 * u, a(DIM, 0.8));
+}
+
+pub fn draw_wake_door(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(run) = f.run.as_ref() else { return };
+    let u = m.u;
+    let k = (f.screen_t / 0.8).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(235, 238, 255), 0.12 + 0.55 * k));
+    let door = Rect::from_center_size(Pos2::new(m.w * 0.5, 220.0 * u), Vec2::new(110.0 * u, 190.0 * u));
+    p.rect_filled(door.expand(10.0 * u + 4.0 * (t * 2.0).sin()), 4.0, a(Color32::WHITE, 0.25));
+    p.rect_filled(door, 3.0, Color32::WHITE);
+    text(p, Pos2::new(m.w * 0.5, 345.0 * u), Align2::CENTER_TOP, "THE WAKE DOOR", 42.0 * u, Color32::from_rgb(40, 40, 70));
+    let dark = Color32::from_rgb(30, 30, 60);
+    text(p, Pos2::new(m.w * 0.5, 392.0 * u), Align2::CENTER_TOP, &format!("{} lucidity shards. You could wake now.", run.shards), 26.0 * u, dark);
+    let mut r = run.clone();
+    let wake = r.payout();
+    r.go_deeper();
+    let deeper = r.payout();
+    let rows_v = vec![
+        Row { label: "WAKE UP".into(), value: format!("≈ {wake} dust") , enabled: true },
+        Row { label: "GO DEEPER".into(), value: format!("{} more shards, ≈ {deeper}+ dust", 3) , enabled: true },
+    ];
+    rows(p, Pos2::new(m.w * 0.5 - 300.0 * u, 450.0 * u), 600.0 * u, &rows_v, f.cursor, 34.0 * u, dark, t);
+    text(p, Pos2::new(m.w * 0.5, 560.0 * u), Align2::CENTER_TOP, "Going deeper steepens the climb, and the dust grows with it. Waking keeps your dreams as cards.", 22.0 * u, dark);
+}
+
+// ------------------------------------------------------------------ waking
+
+pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(rep) = f.report.as_ref() else { return };
+    let u = m.u;
+    let ink = ink(f);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.8));
+    text(p, Pos2::new(m.w * 0.5, 50.0 * u), Align2::CENTER_TOP, "YOU WAKE UP", 56.0 * u, ink);
+    text(p, Pos2::new(m.w * 0.5, 110.0 * u), Align2::CENTER_TOP, &format!("depth {}{}", rep.depth, if rep.new_best { "   NEW BEST" } else { "" }), 30.0 * u, GOLD);
+    let x = m.w * 0.5 - 250.0 * u;
+    let mut y = 190.0 * u;
+    let mut line = |l: &str, v: String, col: Color32| {
+        text(p, Pos2::new(x, y), Align2::LEFT_TOP, l, 28.0 * u, a(PAPER, 0.85));
+        text(p, Pos2::new(x + 500.0 * u, y), Align2::RIGHT_TOP, &v, 28.0 * u, col);
+        y += 34.0 * u;
+    };
+    line("the run", format!("+{}", rep.run_dust), ink);
+    line("dreams you forgot, as dust", format!("+{}", rep.card_dust), ink);
+    line("TOTAL DUST", format!("+{}", rep.dust), GOLD);
+    let cards = rep.flips.iter().filter(|x| x.1.is_some()).count();
+    line("dreams remembered", format!("{cards} / {}", rep.flips.len()), CYAN);
+    y += 12.0 * u;
+    for id in &rep.new_achievements {
+        if let Some(ac) = ACHIEVEMENTS.iter().find(|a| a.id == *id) {
+            text(p, Pos2::new(x, y), Align2::LEFT_TOP, &format!("* {} — {}", ac.name, ac.text), 22.0 * u, GOLD);
+            y += 26.0 * u;
+        }
+    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 60.0 * u), Align2::CENTER_BOTTOM, if (t * 2.0) as i32 % 2 == 0 { "ENTER: turn over your dreams" } else { "" }, 26.0 * u, a(PAPER, 0.9));
+}
+
+pub fn draw_cards(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(rep) = f.report.as_ref() else { return };
+    let u = m.u;
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.85));
+    text(p, Pos2::new(m.w * 0.5, 36.0 * u), Align2::CENTER_TOP, "YOUR DREAMS, FACE DOWN", 34.0 * u, ink(f));
+    let n = rep.flips.len();
+    let per_row = 6usize;
+    let cw = 150.0 * u;
+    let ch = 200.0 * u;
+    for (i, (name, card)) in rep.flips.iter().enumerate() {
+        let row = i / per_row;
+        let col = i % per_row;
+        let in_row = (n - row * per_row).min(per_row);
+        let x = m.w * 0.5 - (in_row as f32 * (cw + 14.0 * u) - 14.0 * u) * 0.5 + col as f32 * (cw + 14.0 * u);
+        let y = 100.0 * u + row as f32 * (ch + 16.0 * u);
+        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cw, ch));
+        if i < f.reveal {
+            match card {
+                Some(c) => {
+                    let col = card_color(c.rarity);
+                    panel(p, r, col, u);
+                    wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 12.0 * u, name, 18.0 * u, PAPER);
+                    text(p, r.center() + Vec2::new(0.0, -6.0 * u), Align2::CENTER_CENTER, c.theme.spec().name, 18.0 * u, a(rgb(c.theme.spec().accent), 1.0));
+                    text(p, r.center() + Vec2::new(0.0, 20.0 * u), Align2::CENTER_CENTER, c.rarity.name(), 20.0 * u, col);
+                    text(p, r.left_bottom() + Vec2::new(10.0 * u, -8.0 * u), Align2::LEFT_BOTTOM, &format!("DREAD {}", c.dread), 18.0 * u, RED);
+                    text(p, r.right_bottom() + Vec2::new(-10.0 * u, -8.0 * u), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", c.drift), 18.0 * u, CYAN);
+                }
+                None => {
+                    p.rect_stroke(r, 2.0, Stroke::new(1.0, a(DIM, 0.4)));
+                    wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 12.0 * u, name, 18.0 * u, a(DIM, 0.7));
+                    text(p, r.center() + Vec2::new(0.0, 8.0 * u), Align2::CENTER_CENTER, "faded into dust", 20.0 * u, a(DIM, 0.9));
+                }
+            }
+        } else {
+            panel(p, r, a(ink(f), 0.4), u);
+            text(p, r.center(), Align2::CENTER_CENTER, "?", 56.0 * u, a(ink(f), 0.5));
+        }
+    }
+    let msg = if f.reveal < n { "ENTER: flip" } else { "ENTER: back to the menu" };
+    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, msg, 26.0 * u, a(PAPER, if (t * 2.0) as i32 % 2 == 0 { 0.9 } else { 0.6 }));
+}
+
+// ------------------------------------------------------------------ meta screens
+
+fn frame_title(p: &Painter, m: &Metrics, title: &str, sub: &str, f: &Flow) {
+    let u = m.u;
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.78));
+    text(p, Pos2::new(60.0 * u, 36.0 * u), Align2::LEFT_TOP, title, 48.0 * u, ink(f));
+    if !sub.is_empty() {
+        text(p, Pos2::new(m.w - 60.0 * u, 48.0 * u), Align2::RIGHT_TOP, sub, 28.0 * u, GOLD);
+    }
+    text(p, Pos2::new(60.0 * u, m.h - 28.0 * u), Align2::LEFT_BOTTOM, "ESC back", 22.0 * u, a(DIM, 0.8));
+}
+
+pub fn draw_store(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    let b = &f.save.booklet;
+    frame_title(p, m, "THE LUCID STORE", &format!("{} dust", b.dust), f);
+    text(p, Pos2::new(60.0 * u, 96.0 * u), Align2::LEFT_TOP, "A sleepy moth keeps the shop. It will take dust, and it will not rush you.", 24.0 * u, a(PAPER, 0.8));
+    let rows_v: Vec<Row> = STORE
+        .iter()
+        .map(|it| {
+            let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
+            let charges = b.perks.get(it.id).copied().unwrap_or(0);
+            Row {
+                label: it.name.into(),
+                value: if owned {
+                    if equipped(b, it.id) { "EQUIPPED".into() } else { "OWNED (ENTER: equip)".into() }
+                } else if it.perk && charges > 0 {
+                    format!("{} dust   ·   {} runs left", it.price, charges)
+                } else {
+                    format!("{} dust", it.price)
+                },
+                enabled: owned || b.dust >= it.price,
+            }
+        })
+        .collect();
+    rows(p, Pos2::new(80.0 * u, 150.0 * u), m.w - 160.0 * u, &rows_v, f.cursor, 28.0 * u, ink(f), t);
+    if let Some(it) = STORE.get(f.cursor) {
+        text(p, Pos2::new(80.0 * u, m.h - 80.0 * u), Align2::LEFT_BOTTOM, it.text, 26.0 * u, GOLD);
+    }
+}
+
+pub fn equipped(b: &Booklet, id: &str) -> bool {
+    match id {
+        "eye_moss" => b.eye == 1,
+        "eye_violet" => b.eye == 2,
+        "ink_cyan" => b.ink == 1,
+        "ink_rose" => b.ink == 2,
+        "ink_gold" => b.ink == 3,
+        _ => false,
+    }
+}
+
+pub fn draw_codex(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    let b = &f.save.booklet;
+    let seen = ALL_THEMES.iter().filter(|t| b.seen_dream(**t).is_some()).count();
+    frame_title(p, m, "CODEX", &format!("{seen}/{} dreams", ALL_THEMES.len()), f);
+    let cols = 2;
+    let cw = (m.w - 160.0 * u) / cols as f32;
+    for (i, th) in ALL_THEMES.iter().enumerate() {
+        let (c, r) = (i % cols, i / cols);
+        let pos = Pos2::new(80.0 * u + c as f32 * cw, 110.0 * u + r as f32 * 54.0 * u);
+        let s = th.spec();
+        match b.seen_dream(*th) {
+            Some(d) => {
+                p.rect_filled(Rect::from_min_size(pos, Vec2::new(10.0 * u, 36.0 * u)), 0.0, rgb(s.accent));
+                text(p, pos + Vec2::new(20.0 * u, 0.0), Align2::LEFT_TOP, s.name, 26.0 * u, PAPER);
+                text(p, pos + Vec2::new(cw - 40.0 * u, 0.0), Align2::RIGHT_TOP, &format!("best {d}"), 22.0 * u, GOLD);
+                text(p, pos + Vec2::new(20.0 * u, 24.0 * u), Align2::LEFT_TOP, s.blurb, 17.0 * u, a(DIM, 0.95));
+            }
+            None => {
+                p.rect_filled(Rect::from_min_size(pos, Vec2::new(10.0 * u, 36.0 * u)), 0.0, a(DIM, 0.3));
+                text(p, pos + Vec2::new(20.0 * u, 0.0), Align2::LEFT_TOP, if th.is_secret() { "? ? ?   (only by going deeper)" } else { "? ? ?" }, 26.0 * u, a(DIM, 0.6));
+            }
+        }
+    }
+    let y0 = 110.0 * u + ((ALL_THEMES.len() + 1) / cols) as f32 * 54.0 * u + 16.0 * u;
+    text(p, Pos2::new(80.0 * u, y0), Align2::LEFT_TOP, "THINGS YOU HAVE MET", 30.0 * u, ink(f));
+    for (i, k) in ALL_FOES.iter().enumerate() {
+        let (c, r) = (i % cols, i / cols);
+        let pos = Pos2::new(80.0 * u + c as f32 * cw, y0 + 38.0 * u + r as f32 * 40.0 * u);
+        if b.foes_met.contains(k) {
+            text(p, pos, Align2::LEFT_TOP, &format!("{}  —  {}", k.name(), k.blurb()), 20.0 * u, PAPER);
+        } else {
+            text(p, pos, Align2::LEFT_TOP, "? ? ?", 20.0 * u, a(DIM, 0.6));
+        }
+    }
+}
+
+pub fn draw_booklet(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    let b = &f.save.booklet;
+    frame_title(p, m, "THE BOOKLET", &format!("{} / 100 cards", b.cards.len()), f);
+    let per = 8usize;
+    let pages = ((b.cards.len() + per - 1) / per).max(1);
+    let page = f.page.min(pages - 1);
+    if b.cards.is_empty() {
+        text(p, Pos2::new(m.w * 0.5, m.h * 0.45), Align2::CENTER_CENTER, "Nothing pressed yet. Wake up, and some dreams will stay.", 28.0 * u, a(DIM, 0.9));
+    }
+    let cw = (m.w - 160.0 * u) / 4.0 - 14.0 * u;
+    let ch = 190.0 * u;
+    for (k, c) in b.cards.iter().skip(page * per).take(per).enumerate() {
+        let (col, row) = (k % 4, k / 4);
+        let r = Rect::from_min_size(Pos2::new(80.0 * u + col as f32 * (cw + 14.0 * u), 110.0 * u + row as f32 * (ch + 16.0 * u)), Vec2::new(cw, ch));
+        let rc = card_color(c.rarity);
+        panel(p, r, rc, u);
+        wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 16.0 * u, &c.name, 20.0 * u, PAPER);
+        text(p, r.center() + Vec2::new(0.0, 10.0 * u), Align2::CENTER_CENTER, c.theme.spec().name, 20.0 * u, rgb(c.theme.spec().accent));
+        text(p, r.center() + Vec2::new(0.0, 36.0 * u), Align2::CENTER_CENTER, &format!("{} · depth {}", c.rarity.name(), c.depth), 18.0 * u, rc);
+        text(p, r.left_bottom() + Vec2::new(10.0 * u, -8.0 * u), Align2::LEFT_BOTTOM, &format!("DREAD {}", c.dread), 18.0 * u, RED);
+        text(p, r.right_bottom() + Vec2::new(-10.0 * u, -8.0 * u), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", c.drift), 18.0 * u, CYAN);
+    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 28.0 * u), Align2::CENTER_BOTTOM, &format!("< page {} / {} >", page + 1, pages), 24.0 * u, PAPER);
+}
+
+pub fn draw_achievements(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    let b = &f.save.booklet;
+    frame_title(p, m, "ACHIEVEMENTS", &format!("{}/{}", b.achievements.len(), ACHIEVEMENTS.len()), f);
+    let cols = 2;
+    let cw = (m.w - 160.0 * u) / cols as f32;
+    for (i, ac) in ACHIEVEMENTS.iter().enumerate() {
+        let (c, r) = (i % cols, i / cols);
+        let pos = Pos2::new(80.0 * u + c as f32 * cw, 104.0 * u + r as f32 * 46.0 * u);
+        let got = b.achievements.iter().any(|x| x == ac.id);
+        if got {
+            diamond(p, pos + Vec2::new(8.0 * u, 12.0 * u), 8.0 * u, GOLD, None);
+            text(p, pos + Vec2::new(24.0 * u, 0.0), Align2::LEFT_TOP, ac.name, 24.0 * u, PAPER);
+            text(p, pos + Vec2::new(24.0 * u, 22.0 * u), Align2::LEFT_TOP, ac.text, 17.0 * u, a(DIM, 0.95));
+        } else if ac.hidden {
+            diamond(p, pos + Vec2::new(8.0 * u, 12.0 * u), 8.0 * u, a(DIM, 0.2), None);
+            text(p, pos + Vec2::new(24.0 * u, 0.0), Align2::LEFT_TOP, "hidden", 24.0 * u, a(DIM, 0.5));
+        } else {
+            diamond(p, pos + Vec2::new(8.0 * u, 12.0 * u), 8.0 * u, a(DIM, 0.25), None);
+            text(p, pos + Vec2::new(24.0 * u, 0.0), Align2::LEFT_TOP, ac.name, 24.0 * u, a(DIM, 0.75));
+            text(p, pos + Vec2::new(24.0 * u, 22.0 * u), Align2::LEFT_TOP, ac.text, 17.0 * u, a(DIM, 0.6));
+        }
+    }
+}
+
+pub fn settings_rows(s: &Settings) -> Vec<Row> {
+    let pct = |v: f32| format!("< {:>3.0}% >", v * 100.0);
+    let onoff = |v: bool| format!("< {} >", if v { "ON" } else { "OFF" });
+    vec![
+        Row { label: "MUSIC".into(), value: pct(s.music), enabled: true },
+        Row { label: "SOUND".into(), value: pct(s.sfx), enabled: true },
+        Row { label: "FILM GRAIN".into(), value: pct(s.grain), enabled: true },
+        Row { label: "VIGNETTE".into(), value: pct(s.vignette), enabled: true },
+        Row { label: "CHUNKINESS (render scale)".into(), value: format!("< {:.0}% >", s.res_scale * 100.0), enabled: true },
+        Row { label: "REDUCED MOTION".into(), value: onoff(s.reduced_motion), enabled: true },
+        Row { label: "HINTS".into(), value: onoff(s.hints), enabled: true },
+        Row { label: "BACK".into(), value: String::new(), enabled: true },
+    ]
+}
+
+pub fn draw_settings(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    frame_title(p, m, "SETTINGS", "", f);
+    rows(p, Pos2::new(120.0 * u, 140.0 * u), m.w - 240.0 * u, &settings_rows(&f.save.settings), f.cursor, 32.0 * u, ink(f), t);
+}
+
+pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.6));
+    text(p, Pos2::new(m.w * 0.5, 130.0 * u), Align2::CENTER_TOP, "ASLEEP, BRIEFLY", 56.0 * u, ink(f));
+    let r: Vec<Row> = ["RESUME", "CONTROLS", "SETTINGS", "SAVE & QUIT TO MENU"].iter().map(|l| Row { label: l.to_string(), value: String::new(), enabled: true }).collect();
+    rows(p, Pos2::new(m.w * 0.5 - 220.0 * u, 250.0 * u), 440.0 * u, &r, f.cursor, 34.0 * u, ink(f), t);
+    if let Some(run) = f.run.as_ref() {
+        text(p, Pos2::new(m.w * 0.5, 460.0 * u), Align2::CENTER_TOP, &format!("depth {}  ·  {} / {} shards  ·  {}", run.depth, run.shards, run.need, if run.long { "long run" } else { "short run" }), 24.0 * u, a(PAPER, 0.75));
+        text(p, Pos2::new(m.w * 0.5, 490.0 * u), Align2::CENTER_TOP, "Quitting resumes from the start of this dream.", 20.0 * u, a(DIM, 0.8));
+    }
+}
+
+pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
+    let u = m.u;
+    frame_title(p, m, "CONTROLS", "", f);
+    let lines = [
+        ("WASD / arrows / left stick", "move"),
+        ("SPACE / A", "jump (again in mid-air with DOUBLE JUMP or FLOAT)"),
+        ("F / B", "strike. Foes come undone. A touch costs one nerve."),
+        ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
+        ("F2", "toggle the overhead camera"),
+        ("ESC / P / Start", "pause"),
+        ("1 2 3 · left/right · ENTER", "pick an upgrade"),
+        ("R / X (on a pick)", "reroll once a run / skip for dust"),
+    ];
+    let mut y = 120.0 * u;
+    for (k, v) in lines {
+        text(p, Pos2::new(120.0 * u, y), Align2::LEFT_TOP, k, 28.0 * u, ink(f));
+        text(p, Pos2::new(560.0 * u, y), Align2::LEFT_TOP, v, 26.0 * u, a(PAPER, 0.9));
+        y += 40.0 * u;
+    }
+    y += 20.0 * u;
+    let tips = [
+        "Each dream hides one lucidity shard off the path. The portal is at the far end.",
+        "Collect enough shards and the wake door appears. Refuse it to go deeper.",
+        "Every fifth dream is a nightmare: take three sigils, or strike the hunter while it rests.",
+        "Waking turns the dreams you passed through into cards and dust.",
+    ];
+    for t in tips {
+        wrap(p, Pos2::new(120.0 * u, y), m.w - 240.0 * u, &format!("· {t}"), 24.0 * u, a(DIM, 0.95));
+        y += 34.0 * u;
+    }
+}

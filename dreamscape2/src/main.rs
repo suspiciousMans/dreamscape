@@ -1,8 +1,848 @@
+//! DREAMSCAPE: a PS2-style dream-escape roguelike, rebuilt on the Dust engine.
+
+mod audio;
 mod bot;
 mod dream;
 mod flow;
+mod gfx;
 mod meta;
-mod sim;
-mod run;
 mod rng;
-fn main() {}
+mod run;
+mod scene;
+mod sim;
+mod ui;
+
+use anyhow::Result;
+use audio::AudioOut;
+use bot::Bot;
+use dream::*;
+use dust_engine::app::{App, Context, Game};
+use dust_engine::glam::{Vec2, Vec3};
+use dust_engine::glow::{self, HasContext};
+use dust_engine::renderer::{BloomSettings, PostParams, Renderer};
+use dust_engine::sdl2::controller::Button as Pad;
+use dust_engine::sdl2::event::Event as SdlEvent;
+use dust_engine::sdl2::keyboard::Keycode as K;
+use dust_engine::ui::EguiState;
+use flow::*;
+use meta::*;
+use scene::{Camera, Scene};
+use sim::*;
+
+const BLOOM: BloomSettings = BloomSettings { threshold: 0.85, knee: 0.15, intensity: 0.22, iterations: 2 };
+
+struct Opts {
+    shot: Option<String>,
+    shot_at: u32,
+    screen: Option<String>,
+    autopilot: bool,
+    seed: Option<u64>,
+    mute: bool,
+    long: bool,
+    asc: u8,
+    nightmare: bool,
+}
+
+fn opts() -> Opts {
+    let get = |k: &str| std::env::var(k).ok();
+    Opts {
+        shot: get("DREAMSCAPE_SHOT"),
+        shot_at: get("DREAMSCAPE_SHOT_AT").and_then(|v| v.parse().ok()).unwrap_or(90),
+        screen: get("DREAMSCAPE_SCREEN"),
+        autopilot: get("DREAMSCAPE_AUTOPILOT").is_some(),
+        seed: get("DREAMSCAPE_SEED").and_then(|v| v.parse().ok()),
+        mute: get("DREAMSCAPE_MUTE").is_some() || get("DREAMSCAPE_SHOT").is_some(),
+        long: get("DREAMSCAPE_RUN").map_or(false, |v| v == "long"),
+        asc: get("DREAMSCAPE_ASC").and_then(|v| v.parse().ok()).unwrap_or(0),
+        nightmare: get("DREAMSCAPE_NIGHTMARE").is_some(),
+    }
+}
+
+fn parse_theme(s: &str) -> Option<Theme> {
+    let norm = |x: &str| x.to_lowercase().replace([' ', '_', '-'], "");
+    ALL_THEMES.iter().copied().find(|t| norm(&format!("{t:?}")) == norm(s))
+}
+
+#[derive(Default, Clone, Copy)]
+struct Nav {
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+    ok: bool,
+    back: bool,
+}
+
+struct Dreamscape {
+    flow: Flow,
+    opts: Opts,
+    scene: Option<Scene>,
+    renderer: Option<Renderer>,
+    egui: Option<EguiState>,
+    fonts_ready: bool,
+    audio: AudioOut,
+    cam: Camera,
+    menu_sim: Option<(Sim, usize)>,
+    wall: f32,
+    frame: u32,
+    flash: f32,
+    last_screen: Screen,
+    bot: Bot,
+    auto_wait: f32,
+    snap_cam: bool,
+    settings_seen: Settings,
+    res_applied: f32,
+}
+
+impl Dreamscape {
+    fn new() -> Self {
+        let o = opts();
+        let path = if o.shot.is_some() && std::env::var("DREAMSCAPE_SAVE").is_err() { None } else { Some(save_path()) };
+        let mut flow = Flow::new(path);
+        if o.autopilot || o.shot.is_some() {
+            flow.save.settings.hints = false;
+        }
+        let settings = flow.save.settings.clone();
+        Dreamscape {
+            audio: AudioOut::new(o.mute),
+            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
+            frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, settings_seen: settings,
+            res_applied: -1.0,
+        }
+    }
+
+    fn nav(&self, ctx: &Context) -> Nav {
+        let i = &ctx.input;
+        let pad = |b: Pad| i.controller_just_pressed(b);
+        Nav {
+            up: i.just_pressed(K::Up) || i.just_pressed(K::W) || pad(Pad::DPadUp),
+            down: i.just_pressed(K::Down) || i.just_pressed(K::S) || pad(Pad::DPadDown),
+            left: i.just_pressed(K::Left) || i.just_pressed(K::A) || pad(Pad::DPadLeft),
+            right: i.just_pressed(K::Right) || i.just_pressed(K::D) || pad(Pad::DPadRight),
+            ok: i.just_pressed(K::Return) || i.just_pressed(K::KpEnter) || i.just_pressed(K::Space) || pad(Pad::A),
+            back: i.just_pressed(K::Escape) || pad(Pad::B) || pad(Pad::Back),
+        }
+    }
+
+    fn game_input(&self, ctx: &Context) -> Input {
+        let i = &ctx.input;
+        let down = |k: K| i.is_key_down(k);
+        let mut mv = Vec2::ZERO;
+        if down(K::W) || down(K::Up) {
+            mv.y += 1.0;
+        }
+        if down(K::S) || down(K::Down) {
+            mv.y -= 1.0;
+        }
+        if down(K::D) || down(K::Right) {
+            mv.x += 1.0;
+        }
+        if down(K::A) || down(K::Left) {
+            mv.x -= 1.0;
+        }
+        let (sx, sy) = i.left_stick();
+        if sx.abs() > 0.2 || sy.abs() > 0.2 {
+            mv = Vec2::new(sx, -sy);
+        }
+        if mv.length() > 1.0 {
+            mv = mv.normalize();
+        }
+        let pad = |b: Pad| i.controller_just_pressed(b);
+        Input {
+            mv,
+            view: Vec2::new(0.0, -1.0),
+            jump: i.just_pressed(K::Space) || pad(Pad::A),
+            strike: i.just_pressed(K::F) || pad(Pad::B),
+            ability: [i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || pad(Pad::X) || pad(Pad::LeftShoulder), i.just_pressed(K::E) || pad(Pad::Y) || pad(Pad::RightShoulder)],
+        }
+    }
+
+    // ------------------------------------------------------------ menus
+
+    fn title_step(&mut self, n: Nav, ctx: &mut Context) {
+        let rows = ui::title_rows(&self.flow);
+        let len = rows.len();
+        let f = &mut self.flow;
+        let mut moved = false;
+        if n.down {
+            for _ in 0..len {
+                f.cursor = (f.cursor + 1) % len;
+                if rows[f.cursor].enabled {
+                    break;
+                }
+            }
+            moved = true;
+        }
+        if n.up {
+            for _ in 0..len {
+                f.cursor = (f.cursor + len - 1) % len;
+                if rows[f.cursor].enabled {
+                    break;
+                }
+            }
+            moved = true;
+        }
+        if moved {
+            f.sfx.push(Sfx::Select);
+        }
+        let dx = n.right as i32 - n.left as i32;
+        if dx != 0 {
+            match f.cursor {
+                1 => {
+                    f.title_long = !f.title_long;
+                    f.sfx.push(Sfx::Select);
+                }
+                2 => {
+                    let max = f.save.booklet.ascension_unlocked as i32;
+                    f.title_asc = (f.title_asc as i32 + dx).clamp(0, max) as u8;
+                    f.sfx.push(Sfx::Select);
+                }
+                _ => {}
+            }
+        }
+        if n.ok {
+            f.sfx.push(Sfx::Confirm);
+            match f.cursor {
+                0 if f.can_continue() => f.continue_run(),
+                1 => f.start_run(f.title_long, 0, false, None),
+                2 if f.save.booklet.ascension_unlocked > 0 => f.start_run(true, f.title_asc, false, None),
+                3 => f.start_run(f.title_long, 0, true, None),
+                4 => f.set_screen(Screen::Store),
+                5 => f.set_screen(Screen::Booklet),
+                6 => f.set_screen(Screen::Codex),
+                7 => f.set_screen(Screen::Achievements),
+                8 => f.set_screen(Screen::Settings),
+                9 => ctx.should_quit = true,
+                _ => {}
+            }
+        }
+        if ctx.input.just_pressed(K::F1) {
+            f.set_screen(Screen::Help);
+        }
+    }
+
+    fn menu_step(&mut self, n: Nav, ctx: &mut Context) {
+        let f = &mut self.flow;
+        let back_to = |f: &Flow| if f.prev == Screen::Pause { Screen::Pause } else { Screen::Title };
+        match f.screen {
+            Screen::Title => self.title_step(n, ctx),
+            Screen::Pick => {
+                let len = f.picks.len().max(1);
+                if n.right {
+                    f.cursor = (f.cursor + 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left {
+                    f.cursor = (f.cursor + len - 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                for (i, k) in [K::Num1, K::Num2, K::Num3, K::Num4].iter().enumerate() {
+                    if ctx.input.just_pressed(*k) && i < f.picks.len() {
+                        f.choose_pick(i);
+                        return;
+                    }
+                }
+                if n.ok && f.screen_t > 0.25 {
+                    let c = f.cursor;
+                    f.choose_pick(c);
+                } else if ctx.input.just_pressed(K::R) || ctx.input.controller_just_pressed(Pad::LeftShoulder) {
+                    f.reroll();
+                } else if ctx.input.just_pressed(K::X) || ctx.input.controller_just_pressed(Pad::Y) {
+                    f.skip_pick();
+                }
+            }
+            Screen::Event => {
+                if n.up || n.down {
+                    f.cursor = 1 - f.cursor.min(1);
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok && f.screen_t > 0.3 {
+                    let b = f.cursor == 1;
+                    f.sfx.push(Sfx::Confirm);
+                    f.choose_event(b);
+                }
+            }
+            Screen::WakeDoor => {
+                if n.up || n.down {
+                    f.cursor = 1 - f.cursor.min(1);
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok && f.screen_t > 0.5 {
+                    let deeper = f.cursor == 1;
+                    f.wake_door(deeper);
+                }
+            }
+            Screen::Summary => {
+                if n.ok && f.screen_t > 0.4 {
+                    f.sfx.push(Sfx::Confirm);
+                    f.set_screen(Screen::Cards);
+                }
+            }
+            Screen::Cards => {
+                if n.ok {
+                    let total = f.report.as_ref().map_or(0, |r| r.flips.len());
+                    if f.reveal < total {
+                        f.reveal += 1;
+                        f.sfx.push(Sfx::CardFlip);
+                    } else {
+                        f.sfx.push(Sfx::Confirm);
+                        f.to_title();
+                    }
+                }
+                if n.back {
+                    f.to_title();
+                }
+            }
+            Screen::Store => {
+                let len = STORE.len();
+                if n.down {
+                    f.cursor = (f.cursor + 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.up {
+                    f.cursor = (f.cursor + len - 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok {
+                    let it = &STORE[f.cursor];
+                    let b = &mut f.save.booklet;
+                    let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
+                    if owned {
+                        match it.id {
+                            "eye_moss" => b.eye = if b.eye == 1 { 0 } else { 1 },
+                            "eye_violet" => b.eye = if b.eye == 2 { 0 } else { 2 },
+                            "ink_cyan" => b.ink = if b.ink == 1 { 0 } else { 1 },
+                            "ink_rose" => b.ink = if b.ink == 2 { 0 } else { 2 },
+                            "ink_gold" => b.ink = if b.ink == 3 { 0 } else { 3 },
+                            _ => {}
+                        }
+                        f.sfx.push(Sfx::Confirm);
+                        f.persist();
+                    } else {
+                        match b.buy(it.id) {
+                            Ok(()) => {
+                                f.sfx.push(Sfx::Buy);
+                                let ach = f.save.booklet.check_achievements(None);
+                                f.persist();
+                                for id in ach {
+                                    if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
+                                        f.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
+                                    }
+                                }
+                            }
+                            Err(why) => {
+                                f.sfx.push(Sfx::Deny);
+                                f.toast("THE MOTH SHAKES ITS HEAD", why, 2.0);
+                            }
+                        }
+                    }
+                }
+                if n.back {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Booklet => {
+                let pages = ((f.save.booklet.cards.len() + 7) / 8).max(1);
+                if n.right {
+                    f.page = (f.page + 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left {
+                    f.page = (f.page + pages - 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.back {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Codex | Screen::Achievements => {
+                if n.back || n.ok {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Help => {
+                if n.back || n.ok {
+                    f.sfx.push(Sfx::Back);
+                    let to = back_to(f);
+                    f.set_screen(to);
+                }
+            }
+            Screen::Settings => {
+                let rows = ui::settings_rows(&f.save.settings).len();
+                if n.down {
+                    f.cursor = (f.cursor + 1) % rows;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.up {
+                    f.cursor = (f.cursor + rows - 1) % rows;
+                    f.sfx.push(Sfx::Select);
+                }
+                let dx = n.right as i32 as f32 - n.left as i32 as f32;
+                let s = &mut f.save.settings;
+                if dx != 0.0 || n.ok {
+                    let step = 0.1 * dx;
+                    match f.cursor {
+                        0 => s.music = (s.music + step).clamp(0.0, 1.0),
+                        1 => s.sfx = (s.sfx + step).clamp(0.0, 1.0),
+                        2 => s.grain = (s.grain + step).clamp(0.0, 1.0),
+                        3 => s.vignette = (s.vignette + step).clamp(0.0, 1.0),
+                        4 => s.res_scale = (s.res_scale + step * 0.5).clamp(0.3, 1.0),
+                        5 => s.reduced_motion = !s.reduced_motion,
+                        6 => s.hints = !s.hints,
+                        _ => {
+                            if n.ok {
+                                f.commit_settings();
+                                let to = back_to(f);
+                                f.set_screen(to);
+                            }
+                        }
+                    }
+                    if dx != 0.0 || f.cursor < 7 {
+                        f.sfx.push(Sfx::Select);
+                    }
+                }
+                if n.back {
+                    f.commit_settings();
+                    let to = back_to(f);
+                    f.set_screen(to);
+                }
+            }
+            Screen::Pause => {
+                if n.down {
+                    f.cursor = (f.cursor + 1) % 4;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.up {
+                    f.cursor = (f.cursor + 3) % 4;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.back || ctx.input.just_pressed(K::P) {
+                    f.set_screen(Screen::Playing);
+                } else if n.ok {
+                    match f.cursor {
+                        0 => f.set_screen(Screen::Playing),
+                        1 => f.set_screen(Screen::Help),
+                        2 => f.set_screen(Screen::Settings),
+                        _ => f.save_and_quit_run(),
+                    }
+                }
+            }
+            Screen::Playing => {}
+        }
+    }
+
+    // ------------------------------------------------------------ debug setup
+
+    fn apply_debug_screen(&mut self, which: &str) {
+        let f = &mut self.flow;
+        f.save.booklet.ascension_unlocked = f.save.booklet.ascension_unlocked.max(self.opts.asc);
+        if let Ok(t) = std::env::var("DREAMSCAPE_THEME") {
+            f.debug_theme = parse_theme(&t);
+        }
+        if let Ok(d) = std::env::var("DREAMSCAPE_DEPTH") {
+            f.debug_depth = d.parse().ok();
+        }
+        if self.opts.nightmare {
+            f.debug_depth = Some(5);
+        }
+        let seed = self.opts.seed;
+        match which {
+            "title" => {}
+            "play" | "pick" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
+                f.start_run(self.opts.long, self.opts.asc, false, Some(seed.unwrap_or(7)));
+                match which {
+                    "pick" => {
+                        f.run.as_mut().unwrap().banes.push(run::Bane::Dim);
+                        f.on_reached();
+                    }
+                    "event" => {
+                        f.event = Some(3);
+                        f.set_screen(Screen::Event);
+                    }
+                    "wake" => {
+                        let r = f.run.as_mut().unwrap();
+                        r.shards = r.need;
+                        f.set_screen(Screen::WakeDoor);
+                    }
+                    "summary" | "cards" => {
+                        let mut r = f.run.take().unwrap();
+                        let mut rng = rng::Rng::new(3);
+                        for d in 2..=7 {
+                            let t = ALL_THEMES[(d as usize * 3) % 13];
+                            let (name, _) = dream_name(t, &mut rng);
+                            r.history.push(run::DreamRecord { theme: Some(t), name, depth: d, twists: vec![], shard: d % 2 == 0, nightmare: d == 5 });
+                        }
+                        r.depth = 7;
+                        r.stats.shards_total = 3;
+                        f.run = Some(r);
+                        f.do_wake();
+                        if which == "cards" {
+                            f.set_screen(Screen::Cards);
+                            f.reveal = 3;
+                        }
+                    }
+                    "pause" => f.set_screen(Screen::Pause),
+                    _ => {}
+                }
+            }
+            "store" => {
+                f.save.booklet.dust = 130;
+                f.set_screen(Screen::Store)
+            }
+            "codex" => {
+                for (i, t) in ALL_THEMES.iter().enumerate().take(9) {
+                    f.save.booklet.note_dream(*t, 2 + i as u32 * 2);
+                }
+                for k in [FoeKind::Pacer, FoeKind::Stalker, FoeKind::Sentry] {
+                    f.save.booklet.note_foe(k);
+                }
+                f.set_screen(Screen::Codex)
+            }
+            "booklet" => {
+                let mut rng = rng::Rng::new(5);
+                for i in 0..11 {
+                    let t = ALL_THEMES[i % 13];
+                    let (name, _) = dream_name(t, &mut rng);
+                    let rar = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid][i % 4];
+                    f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, depth: 3 + i as u32 });
+                }
+                f.set_screen(Screen::Booklet)
+            }
+            "achievements" => {
+                f.save.booklet.achievements = vec!["wake_once".into(), "first_shard".into(), "depth_10".into()];
+                f.set_screen(Screen::Achievements)
+            }
+            "settings" => f.set_screen(Screen::Settings),
+            "help" => f.set_screen(Screen::Help),
+            _ => {}
+        }
+    }
+
+    fn menu_background(&mut self, t: f32) -> &Sim {
+        let idx = ((t / 26.0) as usize) % 12;
+        if self.menu_sim.as_ref().map_or(true, |m| m.1 != idx) {
+            let themes: Vec<Theme> = ALL_THEMES.iter().copied().filter(|t| !t.is_secret()).collect();
+            let th = themes[idx % themes.len()];
+            let d = generate(th, 6, 1000 + idx as u64, false, false);
+            let mut s = Sim::new(d, Mods::plain(), 3, idx as u64, false, 1);
+            // Put the dreamer in the middle of the dream's walkable area.
+            let mid = s.dream.route[s.dream.route.len() / 2];
+            let c = Dream::center(mid);
+            s.p.pos = Vec3::new(c.0, 0.0, c.1);
+            self.menu_sim = Some((s, idx));
+        }
+        &self.menu_sim.as_ref().unwrap().0
+    }
+
+    fn apply_settings(&mut self, gl: &glow::Context) {
+        let s = self.flow.save.settings.clone();
+        self.audio.set_volumes(s.music, s.sfx);
+        if let Some(r) = self.renderer.as_mut() {
+            if (s.res_scale - self.res_applied).abs() > 1e-3 {
+                r.set_resolution_scale(s.res_scale);
+                self.res_applied = s.res_scale;
+                // Force the target to be rebuilt at the new scale.
+                let _ = gl;
+            }
+        }
+        self.settings_seen = s;
+    }
+}
+
+impl Game for Dreamscape {
+    fn init(&mut self, ctx: &mut Context) -> Result<()> {
+        let gl = ctx.gl();
+        self.scene = Some(Scene::new(gl)?);
+        let s = self.flow.save.settings.clone();
+        let mut r = Renderer::new(gl, ctx.drawable_size(), s.res_scale, gfx::POST_FRAG)?;
+        r.set_bloom(gl, Some(BLOOM));
+        r.set_exposure(0.0);
+        self.renderer = Some(r);
+        self.res_applied = s.res_scale;
+        self.egui = Some(EguiState::new(ctx.gl_arc())?);
+        self.audio.set_volumes(s.music, s.sfx);
+        if let Some(sc) = self.opts.screen.clone() {
+            self.apply_debug_screen(&sc);
+        } else if self.opts.autopilot {
+            let long = self.opts.long;
+            self.flow.save.booklet.ascension_unlocked = 10;
+            self.flow.start_run(long, self.opts.asc, false, self.opts.seed);
+        }
+        Ok(())
+    }
+
+    fn handle_event(&mut self, _ctx: &mut Context, _event: &SdlEvent) {}
+
+    fn update(&mut self, ctx: &mut Context, real_dt: f32) -> Result<()> {
+        let shot = self.opts.shot.is_some();
+        let dt = if shot { 1.0 / 30.0 } else { real_dt.min(0.1) };
+        self.wall += dt;
+        self.frame += 1;
+        self.flash = (self.flash - dt * 2.5).max(0.0);
+        if let Some(c) = Some(&mut self.cam) {
+            c.shake = (c.shake - dt * 3.0).max(0.0);
+        }
+        let n = self.nav(ctx);
+        // Screen entry housekeeping.
+        if self.flow.screen != self.last_screen {
+            if self.flow.screen == Screen::Title {
+                self.flow.cursor = if self.flow.can_continue() { 0 } else { 1 };
+            }
+            if self.flow.screen == Screen::Playing {
+                self.bot = Bot::new(true);
+                if self.last_screen != Screen::Pause && self.last_screen != Screen::Help && self.last_screen != Screen::Settings {
+                    self.snap_cam = true;
+                }
+            }
+            self.last_screen = self.flow.screen;
+        }
+        let playing = self.flow.screen == Screen::Playing;
+        if playing {
+            if n.back || ctx.input.just_pressed(K::P) || ctx.input.controller_just_pressed(Pad::Start) {
+                if !shot && !self.opts.autopilot {
+                    self.flow.set_screen(Screen::Pause);
+                }
+            }
+            if ctx.input.just_pressed(K::F2) {
+                self.cam.overhead = !self.cam.overhead;
+            }
+            let inp = if self.opts.autopilot || (shot && self.opts.screen.as_deref() == Some("play") && std::env::var("DREAMSCAPE_BOT").is_ok()) {
+                self.bot.act(self.flow.sim.as_ref().unwrap(), dt)
+            } else if shot {
+                Input::default()
+            } else {
+                self.game_input(ctx)
+            };
+            self.flow.update_play(&inp, dt);
+            if let Some(sim) = self.flow.sim.as_ref() {
+                self.cam.follow(sim.p.pos, sim.mods.has_twist(Twist::Tiny), dt, self.snap_cam);
+                self.snap_cam = false;
+            }
+        } else {
+            for t in self.flow.toasts.iter_mut() {
+                t.left -= dt;
+            }
+            self.flow.toasts.retain(|t| t.left > 0.0);
+            self.flow.screen_t += dt;
+            if !self.opts.autopilot || self.flow.screen == Screen::Title {
+                if !shot {
+                    self.menu_step(n, ctx);
+                }
+            }
+        }
+        // The autopilot plays menus too.
+        if self.opts.autopilot && self.flow.screen != Screen::Playing {
+            self.auto_wait += dt;
+            if self.auto_wait > 0.15 {
+                self.auto_wait = 0.0;
+                if self.flow.screen == Screen::Title {
+                    let (d, w, dust) = (self.flow.save.booklet.best_depth, self.flow.save.booklet.wakes, self.flow.save.booklet.dust);
+                    log::info!("AUTOPILOT: run finished. best depth {d}, wakes {w}, dust {dust}, cards {}", self.flow.save.booklet.cards.len());
+                    ctx.should_quit = true;
+                } else if self.flow.screen == Screen::Summary || self.flow.screen == Screen::Cards {
+                    self.flow.to_title();
+                } else {
+                    self.flow.auto_decide();
+                }
+            }
+        }
+        // Sound and effects from this frame.
+        let sfx: Vec<Sfx> = std::mem::take(&mut self.flow.sfx);
+        for s in sfx {
+            self.audio.sfx(s);
+            if let Sfx::Sim(ev) = s {
+                if let (Some(sc), Some(sim)) = (self.scene.as_mut(), self.flow.sim.as_ref()) {
+                    sc.react(sim, ev);
+                }
+                match ev {
+                    Ev::Hit | Ev::Caught => {
+                        self.flash = 1.0;
+                        if !self.flow.save.settings.reduced_motion {
+                            self.cam.shake = 1.0;
+                        }
+                    }
+                    Ev::BossLunge | Ev::BossDown => {
+                        if !self.flow.save.settings.reduced_motion {
+                            self.cam.shake = 0.7;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Music follows the dream.
+        let theme = match (self.flow.screen, self.flow.sim.as_ref()) {
+            (Screen::Title | Screen::Store | Screen::Booklet | Screen::Codex | Screen::Achievements | Screen::Cards | Screen::Summary, _) => Some(self.menu_background(self.wall).dream.theme),
+            (_, Some(s)) => Some(s.dream.theme),
+            _ => None,
+        };
+        self.audio.set_theme(theme);
+        let threat = match self.flow.sim.as_ref() {
+            Some(s) if self.flow.screen == Screen::Playing => s
+                .foes
+                .iter()
+                .filter(|f| !f.dead && (f.harmful() || f.kind == FoeKind::Stalker))
+                .map(|f| 1.0 - (Vec2::new(f.pos.x - s.p.pos.x, f.pos.z - s.p.pos.z).length() / 9.0))
+                .fold(0.0f32, f32::max)
+                .max(s.boss.as_ref().map_or(0.0, |b| if b.dead { 0.0 } else { 0.6 })),
+            _ => 0.0,
+        };
+        self.audio.update(threat, !playing);
+        if self.flow.save.settings != self.settings_seen {
+            let gl = ctx.platform.gl.clone();
+            self.apply_settings(&gl);
+        }
+        scene::EYE_CHOICE.store(self.flow.save.booklet.eye, std::sync::atomic::Ordering::Relaxed);
+        if self.flow.quit {
+            ctx.should_quit = true;
+        }
+        Ok(())
+    }
+
+    fn render(&mut self, ctx: &mut Context) -> Result<()> {
+        let size = ctx.drawable_size();
+        let gl = ctx.platform.gl.clone();
+        let gl = &*gl;
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let settings = self.flow.save.settings.clone();
+        let res = settings.res_scale;
+        let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
+        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings);
+        let mut renderer = self.renderer.take().unwrap();
+        renderer.resize_if_needed(gl, size)?;
+        renderer.set_time(self.wall);
+        renderer.begin_scene(gl);
+        let mut scene = self.scene.take().unwrap();
+        let dt = 1.0 / 60.0;
+        let mut tint_strength = 0.0f32;
+        let mut tint = [0.0f32, 0.0, 0.0];
+        let mut kaleido = 0.0;
+        let mut trails = 0.0;
+        let motion_off = settings.reduced_motion;
+        if in_dream {
+            let sim = self.flow.sim.as_ref().unwrap();
+            scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
+            if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {
+                let fade = (1.0 - self.flow.screen_t / 0.9).clamp(0.0, 1.0);
+                if self.flow.screen == Screen::Playing && fade > 0.0 {
+                    tint_strength = fade;
+                }
+            }
+            if sim.mods.has_twist(Twist::Kaleidoscope) {
+                kaleido = 1.0;
+            }
+            trails = if motion_off { 0.0 } else { sim.dream.theme.spec().mood.trails };
+        } else {
+            let t = self.wall;
+            let (cx, cz, bg_theme) = {
+                let bg = self.menu_background(t);
+                let mid = bg.dream.route[bg.dream.route.len() / 2];
+                let c = Dream::center(mid);
+                (c.0, c.1, bg.dream.theme)
+            };
+            let a = t * 0.12;
+            self.cam.pos = Vec3::new(cx + a.cos() * 16.0, 8.0 + (t * 0.2).sin(), cz + a.sin() * 16.0);
+            self.cam.target = Vec3::new(cx, 1.5, cz);
+            let bg = &self.menu_sim.as_ref().unwrap().0;
+            scene.render(gl, bg, &self.cam, aspect, internal, t, dt, true, t);
+            trails = bg_theme.spec().mood.trails * 0.5;
+        }
+        if self.flash > 0.0 {
+            tint = [0.9, 0.05, 0.1];
+            tint_strength = tint_strength.max(self.flash * 0.4);
+        }
+        if self.flow.screen == Screen::Summary || self.flow.screen == Screen::WakeDoor {
+            tint = [1.0, 1.0, 1.0];
+            tint_strength = tint_strength.max(0.15 * (self.flow.screen_t / 0.8).min(1.0));
+        }
+        renderer.set_exposure(kaleido);
+        renderer.set_trails(trails);
+        let dither = 0.5 + settings.grain * 0.8;
+        let post = PostParams { color_levels: 26.0, dither_strength: dither, tint_color: tint, tint_strength };
+        renderer.present(gl, size, &post);
+        self.renderer = Some(renderer);
+        self.scene = Some(scene);
+
+        // Interface.
+        let es = self.egui.as_mut().unwrap();
+        let scale = (size.1 as f32 / 720.0).max(0.6);
+        es.ui_scale = 1.0;
+        let install = !self.fonts_ready;
+        self.fonts_ready = true;
+        let flow = &self.flow;
+        let wall = self.wall;
+        let vignette_k = settings.vignette;
+        let out = es.run(size, |c| {
+            if install {
+                ui::install_fonts(c);
+                return;
+            }
+            use dust_engine::ui::egui::{LayerId, Order};
+            let p = c.layer_painter(LayerId::new(Order::Foreground, dust_engine::ui::egui::Id::new("dreamscape")));
+            let rect = c.screen_rect();
+            let mut m = ui::Metrics::new(rect);
+            m.u = (rect.height() / 720.0).max(0.6);
+            let _ = scale;
+            if matches!(flow.screen, Screen::Playing | Screen::Pause) || (flow.screen == Screen::Title) {
+                ui::vignette(&p, rect, vignette_k);
+            }
+            match flow.screen {
+                Screen::Title => ui::draw_title(&p, &m, flow, wall),
+                Screen::Playing => ui::draw_hud(&p, &m, flow, wall),
+                Screen::Pick => {
+                    ui::draw_hud(&p, &m, flow, wall);
+                    ui::draw_pick(&p, &m, flow, wall);
+                }
+                Screen::Event => ui::draw_event(&p, &m, flow, wall),
+                Screen::WakeDoor => ui::draw_wake_door(&p, &m, flow, wall),
+                Screen::Summary => ui::draw_summary(&p, &m, flow, wall),
+                Screen::Cards => ui::draw_cards(&p, &m, flow, wall),
+                Screen::Store => ui::draw_store(&p, &m, flow, wall),
+                Screen::Codex => ui::draw_codex(&p, &m, flow, wall),
+                Screen::Booklet => ui::draw_booklet(&p, &m, flow, wall),
+                Screen::Achievements => ui::draw_achievements(&p, &m, flow, wall),
+                Screen::Settings => ui::draw_settings(&p, &m, flow, wall),
+                Screen::Help => ui::draw_help(&p, &m, flow, wall),
+                Screen::Pause => {
+                    ui::draw_hud(&p, &m, flow, wall);
+                    ui::draw_pause(&p, &m, flow, wall);
+                }
+            }
+        });
+        es.paint(size, out);
+
+        if let Some(path) = &self.opts.shot {
+            if self.frame >= self.opts.shot_at {
+                save_png(gl, size, path)?;
+                log::info!("saved {path}");
+                ctx.should_quit = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn save_png(gl: &glow::Context, size: (u32, u32), path: &str) -> Result<()> {
+    let (w, h) = size;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px));
+    }
+    let row = (w * 4) as usize;
+    let flipped: Vec<u8> = px.chunks(row).rev().flatten().copied().collect();
+    // A blank frame is a bug worth failing on.
+    let lit = flipped.chunks(4).filter(|p| p[0] > 12 || p[1] > 12 || p[2] > 12).count();
+    if lit < (w * h / 50) as usize {
+        anyhow::bail!("screenshot is almost entirely black ({lit} lit pixels)");
+    }
+    dust_engine::texture::save_rgba8_png(std::path::Path::new(path), &flipped, w, h)?;
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    App::run("Dreamscape", 1280, 720, Dreamscape::new())
+}
