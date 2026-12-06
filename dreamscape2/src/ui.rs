@@ -250,7 +250,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             p.add(Shape::convex_polygon(pts, a(CYAN, 0.6), Stroke::NONE));
         }
     }
-    toasts(p, m, f);
+    if f.screen == Screen::Playing { toasts(p, m, f); }
 }
 
 pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {

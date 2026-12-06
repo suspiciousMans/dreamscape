@@ -1,0 +1,34 @@
+# Dreamscape 2
+
+A rebuild of Dreamscape on the Dust engine. You fall into dreams (small procedural 3D mazes, halls and
+floating islands), collect lucidity shards, avoid or strike the dream's inhabitants, and either wake up
+(keeping cards and dust) or go deeper. Every fifth depth is a nightmare with a hunter.
+
+## Run
+```
+cargo run --release
+```
+Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libdbus-1-dev`.
+
+## Controls
+WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
+Shift/E and X/Y abilities, F2 overhead camera, Esc/P pause, 1-3 / arrows / Enter to pick, R reroll, X skip.
+
+## Features
+14 dream themes, 6 foe kinds, 9 dream mechanics, 12 twists, 8 abilities, 15 boons, 5 banes, combos,
+nightmares with a boss, 11 ascension levels, daily dream, lucid store, 100-card booklet, codex,
+24 achievements, settings, atomic saves with continue, procedural music and sound.
+
+## Layout
+`dream.rs` generation, `run.rs` run rules, `sim.rs` deterministic simulation, `bot.rs` autopilot used by tests,
+`meta.rs` saves/cards/achievements, `flow.rs` screen state machine, `gfx/scene/ui/audio/main.rs` presentation.
+
+## Testing
+`cargo test` runs headless tests, including a bot that finishes every theme at several depths and a
+nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-run` using
+`DREAMSCAPE_SCREEN`, `DREAMSCAPE_THEME`, `DREAMSCAPE_DEPTH`, `DREAMSCAPE_SEED`, `DREAMSCAPE_NIGHTMARE`,
+`DREAMSCAPE_SHOT=/path.png`, `DREAMSCAPE_SHOT_AT=frames`, `DREAMSCAPE_AUTOPILOT=1`, `DREAMSCAPE_MUTE=1`,
+`DREAMSCAPE_SAVE=/path` (save file).
+
+## Not carried over from the original
+Co-op, Steam, relics, the deck/hand scoring system, six extra foe types and a few themes.
