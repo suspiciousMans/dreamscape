@@ -14,6 +14,7 @@ mod rng;
 mod relics;
 mod retention;
 mod run;
+mod seedcode;
 mod shop;
 mod scene;
 mod sim;
@@ -237,6 +238,11 @@ impl Dreamscape {
                     f.save.deck_on = true;
                     f.loadout_cursor = 0;
                     f.set_screen(Screen::Loadout);
+                }
+                "DREAM CODE" => {
+                    f.code_buf.clear();
+                    f.code_msg.clear();
+                    f.set_screen(Screen::Code);
                 }
                 "LUCID STORE" => f.set_screen(Screen::Store),
                 "BOOKLET" => f.set_screen(Screen::Booklet),
@@ -565,6 +571,27 @@ impl Dreamscape {
                     f.set_screen(Screen::Title);
                 }
             }
+            Screen::Code => {
+                if n.back {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                } else {
+                    const KEYS: [(K, char); 36] = [(K::A,'A'),(K::B,'B'),(K::C,'C'),(K::D,'D'),(K::E,'E'),(K::F,'F'),(K::G,'G'),(K::H,'H'),(K::I,'I'),(K::J,'J'),(K::K,'K'),(K::L,'L'),(K::M,'M'),(K::N,'N'),(K::O,'O'),(K::P,'P'),(K::Q,'Q'),(K::R,'R'),(K::S,'S'),(K::T,'T'),(K::U,'U'),(K::V,'V'),(K::W,'W'),(K::X,'X'),(K::Y,'Y'),(K::Z,'Z'),(K::Num0,'0'),(K::Num1,'1'),(K::Num2,'2'),(K::Num3,'3'),(K::Num4,'4'),(K::Num5,'5'),(K::Num6,'6'),(K::Num7,'7'),(K::Num8,'8'),(K::Num9,'9')];
+                    for (k, c) in KEYS {
+                        if ctx.input.just_pressed(k) && crate::seedcode::push(&mut f.code_buf, c) {
+                            f.code_msg.clear();
+                            f.sfx.push(Sfx::Select);
+                        }
+                    }
+                    if ctx.input.just_pressed(K::Backspace) {
+                        f.code_buf.pop();
+                        f.code_msg.clear();
+                    }
+                    if ctx.input.just_pressed(K::Return) || ctx.input.just_pressed(K::KpEnter) {
+                        f.start_from_code();
+                    }
+                }
+            }
             Screen::Help => {
                 if n.back || n.ok {
                     f.sfx.push(Sfx::Back);
@@ -747,6 +774,10 @@ impl Dreamscape {
             }
             "settings" => f.set_screen(Screen::Settings),
             "help" => f.set_screen(Screen::Help),
+            "code" => {
+                f.code_buf = "AB12".into();
+                f.set_screen(Screen::Code)
+            }
             _ => {}
         }
     }
@@ -1037,6 +1068,7 @@ impl Game for Dreamscape {
                 Screen::Loadout => ui::draw_loadout(&p, &m, flow, wall),
                 Screen::Settings => ui::draw_settings(&p, &m, flow, wall),
                 Screen::Help => ui::draw_help(&p, &m, flow, wall),
+                Screen::Code => ui::draw_code(&p, &m, flow, wall),
                 Screen::Pause => {
                     ui::draw_hud(&p, &m, flow, wall);
                     ui::draw_pause(&p, &m, flow, wall);

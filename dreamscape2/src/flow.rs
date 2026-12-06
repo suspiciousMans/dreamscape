@@ -25,6 +25,7 @@ pub enum Screen {
     Pause,
     Help,
     Loadout,
+    Code,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +88,10 @@ pub struct Flow {
     pub loadout_cursor: usize,
     pub store_tab: usize,
     pub store_theme: usize,
+    pub code_buf: String,
+    pub code_msg: String,
+    /// The code of the run that just ended.
+    pub last_code: Option<String>,
 }
 
 impl Flow {
@@ -97,7 +102,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None,
         }
     }
 
@@ -193,6 +198,27 @@ impl Flow {
         self.run = Some(run);
         self.enter_dream();
         self.persist();
+    }
+
+    /// Dream the dreams of a shared code.
+    pub fn start_from_code(&mut self) -> bool {
+        match crate::seedcode::decode(&self.code_buf) {
+            Ok((seed, long)) => {
+                self.code_msg.clear();
+                self.start_run(long, 0, false, Some(seed));
+                true
+            }
+            Err(e) => {
+                self.code_msg = e.to_string();
+                self.sfx.push(Sfx::Deny);
+                false
+            }
+        }
+    }
+
+    /// The shareable code of the run in hand.
+    pub fn run_code(&self) -> Option<String> {
+        self.run.as_ref().map(|r| crate::seedcode::encode(r.seed, r.long))
     }
 
     pub fn continue_run(&mut self) {
@@ -623,6 +649,7 @@ impl Flow {
 
     pub fn do_wake(&mut self) {
         let run = self.run.take().unwrap();
+        self.last_code = Some(crate::seedcode::encode(run.seed, run.long));
         let mut r = Rng::new(self.rng.next_u64());
         let date = self.date.clone();
         let mut report = self.save.booklet.wake(&run, &mut r, &date);
@@ -906,5 +933,20 @@ mod tests {
         g.save.booklet.form = crate::forms::Form::Hare;
         g.start_run(false, 0, false, Some(7));
         assert_eq!(g.run.as_ref().unwrap().form, crate::forms::Form::Crystal);
+    }
+
+    #[test]
+    fn a_shared_code_starts_the_same_dream() {
+        let mut a = Flow::new(None);
+        a.start_run(true, 0, false, Some(424242));
+        let code = a.run_code().unwrap();
+        let mut b = Flow::new(None);
+        b.code_buf = crate::seedcode::clean(&code);
+        assert!(b.start_from_code());
+        assert_eq!(b.run.as_ref().unwrap().seed, 424242);
+        assert!(b.run.as_ref().unwrap().long);
+        let mut c = Flow::new(None);
+        c.code_buf = "00000".into();
+        assert!(!c.start_from_code() && !c.code_msg.is_empty() && c.run.is_none());
     }
 }

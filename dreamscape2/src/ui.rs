@@ -322,6 +322,7 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< ON: {deck_n} cards >") } else { "< OFF >".into() }, enabled: !b.cards.is_empty() });
     let fm = b.form;
     v.push(Row { label: "FORM".into(), value: format!("< {} >", fm.label()), enabled: b.codex_open() });
+    v.push(Row { label: "DREAM CODE".into(), value: "enter".into(), enabled: true });
     v.push(Row { label: "LUCID STORE".into(), value: format!("{} dust", b.dust), enabled: true });
     v.push(Row { label: "BOOKLET".into(), value: format!("{} cards", b.cards.len()), enabled: true });
     v.push(Row { label: "CODEX".into(), value: String::new(), enabled: true });
@@ -486,6 +487,9 @@ pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.8));
     text(p, Pos2::new(m.w * 0.5, 50.0 * u), Align2::CENTER_TOP, "YOU WAKE UP", 56.0 * u, ink);
     text(p, Pos2::new(m.w * 0.5, 110.0 * u), Align2::CENTER_TOP, &format!("depth {}{}", rep.depth, if rep.new_best { "   NEW BEST" } else { "" }), 30.0 * u, GOLD);
+    if let Some(c) = f.last_code.as_ref() {
+        text(p, Pos2::new(m.w - 40.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, &format!("dream code  {c}"), 22.0 * u, a(GOLD, 0.9));
+    }
     let x = m.w * 0.5 - 250.0 * u;
     let mut y = 190.0 * u;
     let mut line = |l: &str, v: String, col: Color32| {
@@ -971,4 +975,25 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         wrap(p, Pos2::new(120.0 * u, y), m.w - 240.0 * u, &format!("· {t}"), 24.0 * u, a(DIM, 0.95));
         y += 34.0 * u;
     }
+}
+
+pub fn draw_code(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    frame_title(p, m, "DREAM CODE", "dream a friend's dream", f);
+    let shown = crate::seedcode::group(&f.code_buf);
+    let pad = "DS-XXXXX-XXXXX-XXXXX".len().saturating_sub(shown.len());
+    let mut s = shown.clone();
+    for i in 0..pad {
+        // Fill with dots, keeping the dashes where they belong.
+        let at = shown.len() + i;
+        s.push(if matches!(at, 2 | 8 | 14) { '-' } else { '.' });
+    }
+    let r = Rect::from_center_size(Pos2::new(m.w * 0.5, 260.0 * u), Vec2::new(760.0 * u, 90.0 * u));
+    panel(p, r, a(ink(f), 0.8), u);
+    text(p, r.center() - Vec2::new(0.0, 22.0 * u), Align2::CENTER_TOP, &s, 48.0 * u, if (t * 2.0) as i32 % 2 == 0 { PAPER } else { a(PAPER, 0.85) });
+    text(p, Pos2::new(m.w * 0.5, 340.0 * u), Align2::CENTER_TOP, "type the letters and digits   BACKSPACE erase   ENTER dream it", 24.0 * u, a(PAPER, 0.8));
+    if !f.code_msg.is_empty() {
+        text(p, Pos2::new(m.w * 0.5, 390.0 * u), Align2::CENTER_TOP, &f.code_msg, 28.0 * u, RED);
+    }
+    text(p, Pos2::new(m.w * 0.5, 450.0 * u), Align2::CENTER_TOP, "Every run has a code. Wake, then share the one on the summary.", 24.0 * u, a(DIM, 0.9));
 }
