@@ -110,7 +110,7 @@ impl Dreamscape {
         let o = opts();
         let path = if o.shot.is_some() && std::env::var("DREAMSCAPE_SAVE").is_err() { None } else { Some(save_path()) };
         let mut flow = Flow::new(path);
-        if o.autopilot || o.shot.is_some() {
+        if (o.autopilot || o.shot.is_some()) && std::env::var("DREAMSCAPE_HINTS").is_err() {
             flow.save.settings.hints = false;
         }
         let settings = flow.save.settings.clone();
@@ -1053,6 +1053,7 @@ impl Game for Dreamscape {
         let motion_off = settings.reduced_motion;
         if in_dream {
             let sim = self.flow.sim.as_ref().unwrap();
+            scene.spot_k = (0.35 + 0.8 * settings.vignette).min(0.96);
             scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
             if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {
                 let fade = (1.0 - self.flow.screen_t / 0.9).clamp(0.0, 1.0);
@@ -1076,6 +1077,7 @@ impl Game for Dreamscape {
             self.cam.pos = Vec3::new(cx + a.cos() * 16.0, 8.0 + (t * 0.2).sin(), cz + a.sin() * 16.0);
             self.cam.target = Vec3::new(cx, 1.5, cz);
             let bg = &self.menu_sim.as_ref().unwrap().0;
+            scene.spot_k = 0.0;
             scene.render(gl, bg, &self.cam, aspect, internal, t, dt, true, t);
             trails = bg_theme.spec().mood.trails * 0.5;
         }

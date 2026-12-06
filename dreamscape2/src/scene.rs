@@ -62,6 +62,8 @@ pub struct Scene {
     pub fx: Vec<Fx>,
     rise: f32,
     pub dark: f32,
+    /// How dark the world is beyond your sight (0 = not at all).
+    pub spot_k: f32,
     last_dream: u64,
 }
 
@@ -74,7 +76,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 
 impl Scene {
     pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
-        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, last_dream: u64::MAX })
+        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, last_dream: u64::MAX })
     }
 
     pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
@@ -137,6 +139,8 @@ impl Scene {
         let fog_end = (sight * 1.6).max(11.0) * (1.0 - 0.6 * self.dark);
         let fog_start = fog_end * if blackout { 0.2 } else { 0.35 };
         let fog = mix(spec.fog, [0.0, 0.0, 0.0], self.dark * 0.9);
+        // Beyond your sight the dream is dark, as in the first one.
+        let fog = scale3(fog, 1.0 - 0.9 * self.spot_k);
 
         let mut lights = vec![];
         lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], 0.9)));
@@ -158,24 +162,26 @@ impl Scene {
         lights.truncate(12);
 
         // Every dream folds its own texture a little differently, and now and then wears a stranger one.
-        let (pattern, warp) = {
+        let (pattern, warp, loud) = {
             let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x57A7_E0F1);
-            let pat = if spec.pattern > 0 && r.chance(0.35) { 1 + r.below(19) as i32 } else { spec.pattern };
+            let pat = if spec.pattern > 0 && r.chance(0.4) { if r.chance(0.35) { 20 } else { 1 + r.below(20) as i32 } } else { spec.pattern };
             let amt = if r.chance(0.7) { r.range(0.05, 0.32) } else { 0.0 };
             static FORCE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
             let force = *FORCE.get_or_init(|| std::env::var("DREAMSCAPE_PAT").ok().and_then(|v| v.parse().ok()));
-            (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)])
+            (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)], pat != spec.pattern && r.chance(0.6))
         };
         let mut view = cam.view(t);
         if sim.mods.has_twist(Twist::Inverted) || spec.feature == Feature::Upside {
             view = Mat4::from_rotation_z(std::f32::consts::PI) * view;
         }
+        // A strange texture may take the opposite colour for its second tone.
+        let accent = if loud { [0.8 * (1.0 - spec.floor[0]), 0.8 * (1.0 - spec.floor[1] * 0.8), 0.8 * (1.0 - spec.floor[2])] } else { spec.accent };
         let frame = Frame {
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
             sun_color: scale3(mix([0.9, 0.9, 1.0], spec.accent, 0.2), 0.55 * dim),
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
-            fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent: spec.accent,
-            pattern, warp, glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
+            fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent,
+            pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), self.spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
             pulse, lights,
         };
         unsafe {
@@ -183,7 +189,8 @@ impl Scene {
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
         }
         let g = &self.gfx;
-        g.draw_sky(gl, &frame, mix(spec.fog, [1.0, 1.0, 1.0], 0.15), spec.sky_top, if spec.sky { 1.0 } else { 0.4 });
+        let dk = 1.0 - 0.9 * self.spot_k;
+        g.draw_sky(gl, &frame, scale3(mix(spec.fog, [1.0, 1.0, 1.0], 0.15), dk), scale3(spec.sky_top, dk), if spec.sky { 1.0 } else { 0.4 });
         g.begin_meshes(gl, &frame);
         self.draw_cells(gl, sim, &spec, t, sight);
         self.draw_props(gl, sim, &spec, t, sight);

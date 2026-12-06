@@ -169,9 +169,27 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     } else {
         text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, "find the portal", 18.0 * u, a(ink, 0.7));
     }
+    // The eye watches from the top, and says something in the first moments.
+    pixel_eye(p, Pos2::new(m.w * 0.5, 30.0 * u), 3.4 * u, t, Color32::from_rgb(130, 20, 255));
+    const EYE_LINES: [&str; 6] = [
+        "Don't be afraid. I'm only watching.",
+        "Touch the shard. The portal waits for it.",
+        "They only move when you aren't looking, or when you are.",
+        "Strike from the side. Faces shrug off blows.",
+        "You can always jump. You can't always land.",
+        "Every dream forgets you a little.",
+    ];
+    if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
+        let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
+        let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
+        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
+        text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
+    }
     // Dream name and twists, top centre.
-    text(p, Pos2::new(m.w * 0.5, 22.0 * u), Align2::CENTER_TOP, &sim.dream.name, 26.0 * u, a(rgb(spec.accent), 0.9));
-    let mut y = 50.0 * u;
+    text(p, Pos2::new(m.w * 0.5, 54.0 * u), Align2::CENTER_TOP, &sim.dream.name, 22.0 * u, a(rgb(spec.accent), 0.9));
+    let mut y = 80.0 * u;
+
     for tw in &sim.mods.twists {
         text(p, Pos2::new(m.w * 0.5, y), Align2::CENTER_TOP, tw.name(), 20.0 * u, GOLD);
         y += 20.0 * u;
@@ -185,6 +203,15 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let k = sim.loop_t / sim.loop_period();
         bar(p, Rect::from_center_size(Pos2::new(m.w * 0.5, y + 16.0 * u), Vec2::new(160.0 * u, 8.0 * u)), 1.0 - k, rgb(spec.accent), a(PAPER, 0.1));
         text(p, Pos2::new(m.w * 0.5, y + 24.0 * u), Align2::CENTER_TOP, "the dream forgets", 16.0 * u, a(PAPER, 0.6));
+    }
+    // The first dream shows the keys.
+    if run.depth == 1 && f.save.settings.hints && f.dream_clock < 40.0 {
+        let k = (1.0 - (f.dream_clock - 34.0).max(0.0) / 6.0).clamp(0.0, 1.0);
+        let keys = ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[F] strike", "[ESC / P] pause"];
+        for (i, l) in keys.iter().enumerate() {
+            text(p, Pos2::new(36.0 * u, m.h - 132.0 * u - (keys.len() - 1 - i) as f32 * 24.0 * u), Align2::LEFT_BOTTOM, l, 19.0 * u, a(PAPER, 0.8 * k));
+        }
+        text(p, Pos2::new(36.0 * u, m.h - 98.0 * u), Align2::LEFT_BOTTOM, "touch shards to wake · the portal goes deeper", 18.0 * u, a(PAPER, 0.8 * k));
     }
     // Abilities, bottom left. A deck run shows five slots, a plain run two.
     let slots = if sim.mods.deck_mode { crate::sim::SLOTS } else { 2 };
@@ -338,26 +365,107 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v
 }
 
+/// The eye of the first game, drawn in square pixels: a white almond, a violet iris, a slit.
+pub fn pixel_eye(p: &Painter, c: Pos2, px: f32, t: f32, iris: Color32) {
+    let (gw, gh) = (25i32, 11i32);
+    let blink = {
+        let ph = (t * 0.33).fract();
+        if ph > 0.94 { ((ph - 0.94) / 0.03 - 1.0).abs().min(1.0) } else { 1.0 }
+    };
+    let look = (t * 0.7).sin() * 0.18;
+    for iy in 0..gh {
+        for ix in 0..gw {
+            let x = (ix as f32 + 0.5) / gw as f32 * 2.0 - 1.0;
+            let y = ((iy as f32 + 0.5) / gh as f32 * 2.0 - 1.0) / blink.max(0.08);
+            let lid = 0.95 * (1.0 - x * x);
+            let inside = y.abs() < lid;
+            if !inside {
+                continue;
+            }
+            let rim = y.abs() > lid - 0.3 || x.abs() > 0.88;
+            let d = ((x - look) * 0.9).hypot(y * 1.1);
+            let col = if rim {
+                Color32::from_rgb(238, 232, 255)
+            } else if (x - look).abs() < 0.04 && d < 0.5 {
+                Color32::from_rgb(8, 4, 16)
+            } else if d < 0.42 {
+                if x - look < -0.18 && y < -0.1 { Color32::WHITE } else if d > 0.32 { a(iris, 0.7) } else { iris }
+            } else {
+                Color32::from_rgb(26, 14, 48)
+            };
+            let pos = Pos2::new(c.x + (ix as f32 - gw as f32 * 0.5) * px, c.y + (iy as f32 - gh as f32 * 0.5) * px);
+            p.rect_filled(Rect::from_min_size(pos, Vec2::splat(px + 0.5)), 0.0, col);
+        }
+    }
+}
+
+fn star_field(p: &Painter, m: &Metrics, t: f32) {
+    let pal = [Color32::from_rgb(255, 200, 80), Color32::from_rgb(60, 220, 160), Color32::from_rgb(90, 140, 255), Color32::from_rgb(255, 90, 110), Color32::from_rgb(180, 120, 255)];
+    for i in 0..110u32 {
+        let h = i.wrapping_mul(2654435761);
+        let x = (h & 0xffff) as f32 / 65535.0 * m.w;
+        let y0 = ((h >> 16) & 0xffff) as f32 / 65535.0 * m.h;
+        let y = (y0 + t * (4.0 + (i % 7) as f32 * 2.0) * m.u).rem_euclid(m.h);
+        let tw = 0.35 + 0.65 * ((t * 1.3 + i as f32).sin() * 0.5 + 0.5);
+        let s = (1.5 + (i % 3) as f32) * m.u;
+        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(s)), 0.0, a(pal[i as usize % pal.len()], 0.7 * tw));
+    }
+}
+
 pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     let ink = ink(f);
-    grad(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w * 0.62, m.h)), a(Color32::BLACK, 0.8), a(Color32::BLACK, 0.0), false);
+    // The dark of the first game, with coloured stars sinking through it.
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(4, 2, 12), 0.9));
+    star_field(p, m, t);
     let k = (f.screen_t / 1.2).clamp(0.0, 1.0);
-    // The title wobbles like it is underwater.
+    // The title wobbles like it is underwater, with a cyan and a magenta ghost.
     let word = "DREAMSCAPE";
-    let mut x = 72.0 * u;
+    let size = 92.0 * u;
+    let mut widths = vec![];
+    for ch in word.chars() {
+        widths.push(p.layout_no_wrap(ch.to_string(), FontId::monospace(size), Color32::WHITE).size().x + 2.0 * u);
+    }
+    let total: f32 = widths.iter().sum();
+    let mut x = m.w * 0.5 - total * 0.5;
     for (i, ch) in word.chars().enumerate() {
         let wob = (t * 1.6 + i as f32 * 0.5).sin() * 4.0 * u;
-        let r = text(p, Pos2::new(x, 70.0 * u + wob), Align2::LEFT_TOP, &ch.to_string(), 96.0 * u, a(ink, k));
-        text(p, Pos2::new(x + 3.0 * u, 73.0 * u + wob), Align2::LEFT_TOP, &ch.to_string(), 96.0 * u, a(Color32::from_rgb(120, 60, 200), 0.35 * k));
-        x += r.width() + 2.0 * u;
+        let s = ch.to_string();
+        text(p, Pos2::new(x - 3.0 * u, 52.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(60, 220, 255), 0.55 * k));
+        text(p, Pos2::new(x + 3.0 * u, 54.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(255, 60, 200), 0.45 * k));
+        text(p, Pos2::new(x, 52.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(244, 240, 255), k));
+        x += widths[i];
     }
-    text(p, Pos2::new(76.0 * u, 168.0 * u), Align2::LEFT_TOP, "fall asleep. sink. wake up if you can.", 28.0 * u, a(GOLD, k * 0.9));
+    text(p, Pos2::new(m.w * 0.5, 158.0 * u), Align2::CENTER_TOP, "you are asleep. you know you are asleep. find a way out.", 24.0 * u, a(Color32::from_rgb(190, 180, 220), k));
+    pixel_eye(p, Pos2::new(m.w * 0.5, 212.0 * u), 6.0 * u, t, Color32::from_rgb(130, 20, 255));
+    // The boxed menu.
     let r = title_rows(f);
-    rows(p, Pos2::new(80.0 * u, 208.0 * u), 520.0 * u, &r, f.cursor, 24.0 * u, ink, t);
+    let line = 21.0 * u;
+    let box_w = 440.0 * u;
+    let box_h = r.len() as f32 * line + 16.0 * u;
+    let top = 262.0 * u;
+    let boxr = Rect::from_min_size(Pos2::new(m.w * 0.5 - box_w * 0.5, top), Vec2::new(box_w, box_h));
+    p.rect_filled(boxr, 2.0, a(Color32::from_rgb(8, 4, 24), 0.92));
+    p.rect_stroke(boxr, 2.0, Stroke::new(2.0 * u, Color32::from_rgb(98, 82, 170)));
+    for (i, row) in r.iter().enumerate() {
+        let y = top + 8.0 * u + i as f32 * line;
+        let sel = i == f.cursor;
+        if sel {
+            p.rect_filled(Rect::from_min_size(Pos2::new(boxr.left() + 3.0 * u, y - 1.0 * u), Vec2::new(box_w - 6.0 * u, line)), 0.0, a(Color32::from_rgb(20, 60, 190), 0.55 + 0.1 * (t * 6.0).sin()));
+            text(p, Pos2::new(boxr.left() + 8.0 * u, y), Align2::LEFT_TOP, ">", 17.0 * u, Color32::from_rgb(90, 170, 255));
+        }
+        let col = if !row.enabled { a(DIM, 0.55) } else if sel { Color32::from_rgb(120, 190, 255) } else { a(PAPER, 0.9) };
+        text(p, Pos2::new(boxr.left() + 28.0 * u, y), Align2::LEFT_TOP, &row.label.to_lowercase(), 17.0 * u, col);
+        if !row.value.is_empty() {
+            text(p, Pos2::new(boxr.right() - 14.0 * u, y), Align2::RIGHT_TOP, &row.value.to_lowercase(), 17.0 * u, a(col, 0.85));
+        }
+    }
     let b = &f.save.booklet;
-    text(p, Pos2::new(80.0 * u, m.h - 40.0 * u), Align2::LEFT_BOTTOM, &format!("best depth {}   ·   {} wakes   ·   {} nightmares beaten", b.best_depth, b.wakes, b.nightmares), 22.0 * u, a(PAPER, 0.6));
-    text(p, Pos2::new(80.0 * u, m.h - 16.0 * u), Align2::LEFT_BOTTOM, "up/down choose   left/right change   ENTER select   F1 controls", 20.0 * u, a(DIM, 0.8));
+    let foot = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 34.0 * u), Vec2::new(480.0 * u, 30.0 * u));
+    p.rect_filled(foot, 2.0, a(Color32::BLACK, 0.7));
+    p.rect_stroke(foot, 2.0, Stroke::new(2.0 * u, Color32::from_rgb(210, 160, 60)));
+    text(p, foot.center() - Vec2::new(0.0, 9.0 * u), Align2::CENTER_TOP, &format!("{} dust   ·   {} cards   ·   deepest {}", b.dust, b.cards.len(), b.best_depth), 18.0 * u, GOLD);
+    text(p, Pos2::new(m.w * 0.5, m.h - 66.0 * u), Align2::CENTER_BOTTOM, "up/down choose   left/right change   ENTER select   F1 controls", 17.0 * u, a(DIM, 0.9));
     toasts(p, m, f);
 }
 

@@ -14,6 +14,7 @@ uniform float uTime;
 uniform int uPattern;      // 0 = none; the texture of this dream's surfaces
 uniform float uPatternAmt; // 0 = flat colour (props, foes), 1 = full pattern
 uniform float uGlow;       // theme glow 0..1
+uniform vec4 uSpot;        // sight pool: x, z, radius, strength
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -79,6 +80,11 @@ vec2 pattern(vec2 q, int id) {
         float head = step(length(f), 0.36);
         return vec2(0.78 + 0.18 * head, max(eyes, mouth) * head);
     }
+    if (id == 20) { // marble: two big colours melting into each other
+        float v = sin(q.x * 1.3 + 2.2 * sin(q.y * 0.9 + t * 0.15)) + sin(q.y * 1.1 + 2.2 * sin(q.x * 0.8 - t * 0.12));
+        float ring = smoothstep(0.12, 0.0, abs(fract(v * 0.8) - 0.5) - 0.38);
+        return vec2(0.85 + 0.15 * ring, smoothstep(-0.15, 0.15, v));
+    }
     if (id == 19) { // cells
         vec2 g = q * 0.6; vec2 i = floor(g); vec2 fp = fract(g); float d1 = 9.0, d2 = 9.0;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -111,5 +117,9 @@ void main() {
     emis += uAccent * pa.y * (0.4 + uGlow);
     vec3 col = base * vLit + base * uEmissive + emis;
     col = mix(col, uFogColor, vFog);
+    if (uSpot.w > 0.0) {
+        float pool = 1.0 - smoothstep(uSpot.z * 0.45, uSpot.z, distance(vWorld.xz, uSpot.xy));
+        col *= mix(1.0 - uSpot.w, 1.0, pool);
+    }
     FragColor = vec4(col, uColor.a);
 }
