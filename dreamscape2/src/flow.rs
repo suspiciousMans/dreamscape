@@ -24,6 +24,7 @@ pub enum Screen {
     Settings,
     Pause,
     Help,
+    Loadout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +81,10 @@ pub struct Flow {
     pub prev: Screen,
     pub debug_theme: Option<Theme>,
     pub debug_depth: Option<u32>,
+    /// The deck and its hand, when this run is a deck run.
+    pub deck: Option<crate::deck::Deck>,
+    pub hand_rank: crate::cards::HandRank,
+    pub loadout_cursor: usize,
 }
 
 impl Flow {
@@ -90,7 +95,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0,
         }
     }
 
@@ -132,6 +137,22 @@ impl Flow {
             let mut r = Rng::new(seed);
             run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
         }
+        self.deck = None;
+        if self.save.deck_on {
+            let ids = self.deck_card_ids();
+            if crate::deck::valid(ids.len(), self.save.booklet.cards.len()) && !ids.is_empty() {
+                // Each card's passive comes along, once.
+                for &id in &ids {
+                    if let Some(c) = self.save.booklet.cards.get(id as usize) {
+                        let b = crate::cards::power(c.theme).passive;
+                        if !run.boons.contains(&b) {
+                            run.take(Pick::Boon(b));
+                        }
+                    }
+                }
+                self.deck = Some(crate::deck::Deck::new(&ids, seed));
+            }
+        }
         run.nerve = run.nerve_max();
         self.save.run = None;
         self.next_theme = self.debug_theme.unwrap_or(Theme::Lobby);
@@ -147,6 +168,7 @@ impl Flow {
         if let Some(s) = self.save.run.clone() {
             self.next_theme = s.next_theme;
             self.run = Some(s.run);
+            self.deck = s.deck;
             self.enter_dream();
         }
     }
@@ -162,19 +184,24 @@ impl Flow {
         let dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
-        let sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        if let Some(d) = self.deck.as_mut() {
+            d.draw_to_fill(crate::deck::HAND_SIZE);
+            sim.mods.deck_mode = true;
+        }
         // Bookkeeping.
         let theme = sim.dream.theme;
         let name = sim.dream.name.clone();
         let line = sim.dream.line.clone();
-        run.history.push(DreamRecord { theme: Some(theme), name: name.clone(), depth, twists: twists.clone(), shard: false, nightmare });
+        run.history.push(DreamRecord { theme: Some(theme), name: name.clone(), depth, twists: twists.clone(), shard: false, nightmare, pct: 0 });
         for s in &sim.dream.spawns {
             self.save.booklet.note_foe(s.kind);
         }
         self.save.booklet.note_dream(theme, depth);
-        self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme });
+        self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
         self.sim = Some(sim);
+        self.sync_hand();
         self.dream_clock = 0.0;
         self.set_screen(Screen::Playing);
         self.sfx.push(Sfx::Descend);
@@ -217,6 +244,9 @@ impl Flow {
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
         sim.step(input, dt);
+        if let Some(d) = self.deck.as_mut() {
+            d.tick(dt);
+        }
         let evs = sim.take_events();
         let mut reached = false;
         for ev in evs {
@@ -245,6 +275,21 @@ impl Flow {
                 Ev::Fell => run.stats.falls += 1,
                 Ev::Kill => run.stats.kills += 1,
                 Ev::Ability(_) => run.stats.abilities_used += 1,
+                Ev::Played(slot) => {
+                    if let (Some(d), Some(sim)) = (self.deck.as_mut(), self.sim.as_mut()) {
+                        // A mulligan has already thrown the hand back: only play what is still there.
+                        let still = d.hand().get(slot).copied().flatten();
+                        if let (Some(a), Some(_)) = (sim.mods.abilities[slot], still) {
+                            d.play(slot, a.cooldown() * sim.mods.cd_mul);
+                            sim.p.cd[slot] = 0.0;
+                        }
+                    }
+                }
+                Ev::MulliganNow => {
+                    if let Some(d) = self.deck.as_mut() {
+                        d.mulligan();
+                    }
+                }
                 Ev::LoopReset => {
                     self.toast("THE DREAM FORGETS", "Back to the start. What you hold stays.", 3.0);
                 }
@@ -261,6 +306,7 @@ impl Flow {
         if let Some(run) = self.run.as_mut() {
             run.stats.seconds += dt;
         }
+        self.sync_hand();
         if reached {
             self.on_reached();
         }
@@ -272,7 +318,13 @@ impl Flow {
         let boss_killed = sim.boss.as_ref().map_or(false, |b| b.dead);
         let nerve = sim.p.nerve;
         let kills = sim.stats.kills;
+        let pct = self.hand_rank.pct();
         let run = self.run.as_mut().unwrap();
+        if self.deck.is_some() {
+            if let Some(r) = run.history.last_mut() {
+                r.pct = pct;
+            }
+        }
         run.nerve = (nerve + 1).min(run.nerve_max());
         if nightmare {
             run.stats.nightmares += 1;
@@ -302,6 +354,62 @@ impl Flow {
         self.picks = run.roll_picks(&mut r, nightmare);
         self.picks_after_nightmare = nightmare;
         self.set_screen(Screen::Pick);
+    }
+
+
+    // ------------------------------------------------------------ the deck
+
+    /// The booklet indices of the deck you chose (kept to cards you still own).
+    pub fn deck_card_ids(&self) -> Vec<u32> {
+        let n = self.save.booklet.cards.len();
+        let mut ids = crate::deck::clean(&self.save.deck_ids, |i| (i as usize) < n);
+        if ids.is_empty() {
+            // No chosen deck: your five best cards.
+            let mut idx: Vec<usize> = (0..n).collect();
+            idx.sort_by(|a, b| self.save.booklet.cards[*b].rarity.cmp(&self.save.booklet.cards[*a].rarity).then(self.save.booklet.cards[*b].depth.cmp(&self.save.booklet.cards[*a].depth)));
+            ids = idx.into_iter().take(crate::deck::HAND_SIZE).map(|i| i as u32).collect();
+        }
+        ids
+    }
+
+    /// What a card id does: the ability it holds.
+    pub fn card_ability(&self, id: u32) -> Option<crate::run::Ability> {
+        if let Some(a) = crate::deck::tool_ability(id) {
+            return Some(a);
+        }
+        let c = self.save.booklet.cards.get(id as usize)?;
+        Some(c.fused.and_then(|f| crate::cards::pair_ability(c.theme, f)).unwrap_or(crate::cards::power(c.theme).active))
+    }
+
+    pub fn hand_face(&self, id: u32) -> Option<crate::cards::HandFace> {
+        if let Some(a) = crate::deck::tool_ability(id) {
+            return Some(crate::cards::HandFace::wild(a));
+        }
+        let c = self.save.booklet.cards.get(id as usize)?;
+        Some(crate::cards::HandFace::of(c.theme, c.rarity, c.fused))
+    }
+
+    /// Put the hand's abilities in the slots and score the hand.
+    pub fn sync_hand(&mut self) {
+        let Some(deck) = self.deck.as_ref() else {
+            self.hand_rank = crate::cards::HandRank::None;
+            return;
+        };
+        let hand: Vec<Option<u32>> = deck.hand().to_vec();
+        let cds: Vec<f32> = hand.iter().map(|c| c.map_or(0.0, |c| deck.cooldown(c))).collect();
+        let abilities: Vec<Option<crate::run::Ability>> = hand.iter().map(|c| c.and_then(|c| self.card_ability(c))).collect();
+        let faces: Vec<crate::cards::HandFace> = hand.iter().flatten().filter_map(|c| self.hand_face(*c)).collect();
+        self.hand_rank = crate::cards::classify(&faces);
+        if let Some(sim) = self.sim.as_mut() {
+            for slot in 0..crate::sim::SLOTS {
+                sim.mods.abilities[slot] = abilities.get(slot).copied().flatten();
+                if hand.get(slot).copied().flatten().is_some() {
+                    sim.p.cd[slot] = cds[slot];
+                } else {
+                    sim.p.cd[slot] = 0.0;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ picks
@@ -618,5 +726,54 @@ mod tests {
         let r = f.run.as_ref().unwrap();
         assert_eq!(r.need, 6);
         assert_eq!(r.depth, 2);
+    }
+
+    #[test]
+    fn a_deck_run_deals_a_hand_scores_it_and_pays_more() {
+        let mut f = Flow::new(Some(tmp()));
+        for i in 0..8u32 {
+            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: Theme::Garden, rarity: CardRarity::Rare, dread: 1, drift: 1, depth: i, fused: None });
+        }
+        f.save.deck_on = true;
+        f.save.deck_ids = (0..8).collect();
+        f.start_run(false, 0, false, Some(3));
+        assert!(f.deck.is_some());
+        assert_eq!(f.deck.as_ref().unwrap().hand().iter().flatten().count(), 5);
+        assert_eq!(f.hand_rank, crate::cards::HandRank::FiveOfAKind);
+        assert!(f.sim.as_ref().unwrap().mods.deck_mode);
+        assert!(f.sim.as_ref().unwrap().mods.abilities.iter().all(|a| a.is_some()));
+        // Play it through with the bot.
+        let mut bot = Bot::new(true);
+        let mut frames = 0;
+        while f.screen != Screen::Title && frames < 400_000 {
+            frames += 1;
+            if f.screen == Screen::Playing {
+                let inp = bot.act(f.sim.as_ref().unwrap(), 1.0 / 30.0);
+                f.update_play(&inp, 1.0 / 30.0);
+                if f.screen != Screen::Playing {
+                    bot = Bot::new(true);
+                }
+            } else {
+                f.auto_decide();
+            }
+        }
+        assert_eq!(f.screen, Screen::Title);
+        assert_eq!(f.save.booklet.wakes, 1);
+    }
+
+    #[test]
+    fn a_saved_deck_run_resumes_with_its_deck() {
+        let path = tmp();
+        let mut f = Flow::new(Some(path.clone()));
+        for i in 0..5u32 {
+            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: ALL_THEMES[i as usize], rarity: CardRarity::Common, dread: 1, drift: 1, depth: i, fused: None });
+        }
+        f.save.deck_on = true;
+        f.start_run(false, 0, false, Some(5));
+        f.save_and_quit_run();
+        let mut g = Flow::new(Some(path.clone()));
+        g.continue_run();
+        assert_eq!(g.deck.as_ref().unwrap().total(), 5);
+        let _ = std::fs::remove_file(path);
     }
 }

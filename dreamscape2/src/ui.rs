@@ -183,15 +183,21 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         bar(p, Rect::from_center_size(Pos2::new(m.w * 0.5, y + 16.0 * u), Vec2::new(160.0 * u, 8.0 * u)), 1.0 - k, rgb(spec.accent), a(PAPER, 0.1));
         text(p, Pos2::new(m.w * 0.5, y + 24.0 * u), Align2::CENTER_TOP, "the dream forgets", 16.0 * u, a(PAPER, 0.6));
     }
-    // Abilities, bottom left.
-    for (i, ab) in sim.mods.abilities.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(36.0 * u + i as f32 * 150.0 * u, m.h - 82.0 * u), Vec2::new(138.0 * u, 54.0 * u));
+    // Abilities, bottom left. A deck run shows five slots, a plain run two.
+    let slots = if sim.mods.deck_mode { crate::sim::SLOTS } else { 2 };
+    let sw = if sim.mods.deck_mode { 124.0 } else { 138.0 };
+    if sim.mods.deck_mode && f.hand_rank != crate::cards::HandRank::None {
+        let pulse = 0.75 + 0.25 * (t * 3.0).sin();
+        text(p, Pos2::new(36.0 * u, m.h - 100.0 * u), Align2::LEFT_BOTTOM, &format!("{}  {}", f.hand_rank.name(), f.hand_rank.mult_label()), 22.0 * u, a(GOLD, pulse));
+    }
+    for (i, ab) in sim.mods.abilities.iter().enumerate().take(slots) {
+        let r = Rect::from_min_size(Pos2::new(36.0 * u + i as f32 * (sw + 12.0) * u, m.h - 82.0 * u), Vec2::new(sw * u, 54.0 * u));
         panel(p, r, a(ink, 0.5), u);
         match ab {
             Some(ab) => {
                 text(p, r.left_top() + Vec2::new(8.0 * u, 4.0 * u), Align2::LEFT_TOP, ab.name(), 22.0 * u, ink);
-                let key = if i == 0 { "SHIFT" } else { "E" };
-                text(p, r.left_bottom() + Vec2::new(8.0 * u, -4.0 * u), Align2::LEFT_BOTTOM, key, 18.0 * u, DIM);
+                let key = if sim.mods.deck_mode { format!("{}", i + 1) } else if i == 0 { "SHIFT".to_string() } else { "E".to_string() };
+                text(p, r.left_bottom() + Vec2::new(8.0 * u, -4.0 * u), Align2::LEFT_BOTTOM, &key, 18.0 * u, DIM);
                 let cd = sim.p.cd[i];
                 if cd > 0.0 {
                     let k = (cd / (ab.cooldown() * sim.mods.cd_mul)).clamp(0.0, 1.0);
@@ -208,7 +214,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     // Strike.
     let sk = (1.0 - sim.p.strike_cd / 0.45).clamp(0.0, 1.0);
-    let r = Rect::from_min_size(Pos2::new(36.0 * u + 2.0 * 150.0 * u, m.h - 82.0 * u), Vec2::new(110.0 * u, 54.0 * u));
+    let r = Rect::from_min_size(Pos2::new(36.0 * u + slots as f32 * (sw + 12.0) * u, m.h - 82.0 * u), Vec2::new(110.0 * u, 54.0 * u));
     panel(p, r, a(ink, 0.5), u);
     text(p, r.left_top() + Vec2::new(8.0 * u, 4.0 * u), Align2::LEFT_TOP, "STRIKE", 22.0 * u, ink);
     text(p, r.left_bottom() + Vec2::new(8.0 * u, -4.0 * u), Align2::LEFT_BOTTOM, "F", 18.0 * u, DIM);
@@ -309,6 +315,8 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v.push(Row { label: "ASCENSION".into(), value: format!("< {} {} >", f.title_asc, ASCENSION_NAMES[f.title_asc.min(10) as usize]), enabled: b.ascension_unlocked > 0 });
     let done = b.daily_best.get(&f.date).copied();
     v.push(Row { label: "TODAY'S DREAM".into(), value: done.map(|d| format!("best {d}")).unwrap_or_else(|| f.date.clone()), enabled: true });
+    let deck_n = f.deck_card_ids().len();
+    v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< ON: {deck_n} cards >") } else { "< OFF >".into() }, enabled: !b.cards.is_empty() });
     v.push(Row { label: "LUCID STORE".into(), value: format!("{} dust", b.dust), enabled: true });
     v.push(Row { label: "BOOKLET".into(), value: format!("{} cards", b.cards.len()), enabled: true });
     v.push(Row { label: "CODEX".into(), value: String::new(), enabled: true });
@@ -644,6 +652,54 @@ pub fn draw_booklet(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         text(p, r.right_bottom() + Vec2::new(-10.0 * u, -8.0 * u), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", c.drift), 18.0 * u, CYAN);
     }
     text(p, Pos2::new(m.w * 0.5, m.h - 28.0 * u), Align2::CENTER_BOTTOM, &format!("< page {} / {} >", page + 1, pages), 24.0 * u, PAPER);
+}
+
+
+// ------------------------------------------------------------------ loadout
+
+pub fn draw_loadout(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    let b = &f.save.booklet;
+    let chosen = &f.save.deck_ids;
+    frame_title(p, m, "THE DECK", &format!("{} / {} cards", chosen.len(), crate::deck::DECK_MAX), f);
+    let faces: Vec<crate::cards::HandFace> = chosen.iter().filter_map(|&i| f.hand_face(i)).collect();
+    let best = crate::cards::best_in_deck(&faces);
+    text(p, Pos2::new(m.w * 0.5, 82.0 * u), Align2::CENTER_TOP, &format!("best hand with this deck: {}  {}", best.name(), best.mult_label()), 24.0 * u, GOLD);
+    if b.cards.is_empty() {
+        text(p, Pos2::new(m.w * 0.5, m.h * 0.45), Align2::CENTER_CENTER, "No cards yet. Wake up, and some dreams will stay.", 28.0 * u, a(DIM, 0.9));
+        return;
+    }
+    let per = 8usize;
+    let page = f.loadout_cursor / per;
+    let cw = (m.w - 160.0 * u) / 4.0 - 14.0 * u;
+    let ch = 190.0 * u;
+    for (k, c) in b.cards.iter().enumerate().skip(page * per).take(per) {
+        let slot = k - page * per;
+        let (col, row) = (slot % 4, slot / 4);
+        let r = Rect::from_min_size(Pos2::new(80.0 * u + col as f32 * (cw + 14.0 * u), 130.0 * u + row as f32 * (ch + 16.0 * u)), Vec2::new(cw, ch));
+        let rc = card_color(c.rarity);
+        let on = chosen.contains(&(k as u32));
+        panel(p, r, a(rc, if on { 1.0 } else { 0.55 }), u);
+        if on {
+            p.rect_filled(r, 4.0, a(CYAN, 0.08));
+            diamond(p, r.right_top() + Vec2::new(-16.0 * u, 16.0 * u), 9.0 * u, CYAN, None);
+        }
+        if k == f.loadout_cursor {
+            p.rect_stroke(r.expand(4.0 * u), 3.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
+        }
+        wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 16.0 * u, &c.name, 18.0 * u, PAPER);
+        let pw = crate::cards::power(c.theme);
+        let ab = c.fused.and_then(|fz| crate::cards::pair_ability(c.theme, fz)).unwrap_or(pw.active);
+        text(p, r.center() + Vec2::new(0.0, 4.0 * u), Align2::CENTER_CENTER, crate::cards::Attribute::of(c.theme).name(), 20.0 * u, rgb(c.theme.spec().accent));
+        text(p, r.center() + Vec2::new(0.0, 28.0 * u), Align2::CENTER_CENTER, ab.name(), 22.0 * u, ink(f));
+        text(p, r.left_bottom() + Vec2::new(10.0 * u, -8.0 * u), Align2::LEFT_BOTTOM, &format!("{} · {}", c.rarity.name(), c.depth), 16.0 * u, rc);
+    }
+    if let Some(c) = b.cards.get(f.loadout_cursor) {
+        let pw = crate::cards::power(c.theme);
+        let ab = c.fused.and_then(|fz| crate::cards::pair_ability(c.theme, fz)).unwrap_or(pw.active);
+        text(p, Pos2::new(m.w * 0.5, m.h - 66.0 * u), Align2::CENTER_BOTTOM, &format!("{}: {}   passive: {:?}", ab.name(), ab.text(), pw.passive), 20.0 * u, a(PAPER, 0.85));
+    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 28.0 * u), Align2::CENTER_BOTTOM, "arrows move   ENTER take or leave   ESC done (3 to 12 cards)", 20.0 * u, a(DIM, 0.9));
 }
 
 pub fn draw_achievements(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {

@@ -144,7 +144,7 @@ impl Bot {
         }
         if s.p.nerve <= 1 {
             // Use abilities when in trouble.
-            inp.ability = [true, true];
+            inp.ability = [true; SLOTS];
         }
         inp.mv = match fight {
             Some(to) if s.p.leech.is_none() && s.p.strike_cd > 0.1 => {

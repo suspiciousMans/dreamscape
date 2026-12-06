@@ -2,6 +2,8 @@
 
 mod audio;
 mod bot;
+mod cards;
+mod deck;
 mod dream;
 mod flow;
 mod gfx;
@@ -153,7 +155,13 @@ impl Dreamscape {
             view: Vec2::new(0.0, -1.0),
             jump: i.just_pressed(K::Space) || pad(Pad::A),
             strike: i.just_pressed(K::F) || pad(Pad::B),
-            ability: [i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || pad(Pad::X) || pad(Pad::LeftShoulder), i.just_pressed(K::E) || pad(Pad::Y) || pad(Pad::RightShoulder)],
+            ability: [
+                i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || i.just_pressed(K::Num1) || pad(Pad::X) || pad(Pad::LeftShoulder),
+                i.just_pressed(K::E) || i.just_pressed(K::Num2) || pad(Pad::Y) || pad(Pad::RightShoulder),
+                i.just_pressed(K::Num3),
+                i.just_pressed(K::Num4),
+                i.just_pressed(K::Num5),
+            ],
         }
     }
 
@@ -186,33 +194,44 @@ impl Dreamscape {
             f.sfx.push(Sfx::Select);
         }
         let dx = n.right as i32 - n.left as i32;
+        let id = rows[f.cursor].label.clone();
         if dx != 0 {
-            match f.cursor {
-                1 => {
+            match id.as_str() {
+                "NEW RUN" => {
                     f.title_long = !f.title_long;
                     f.sfx.push(Sfx::Select);
                 }
-                2 => {
+                "ASCENSION" => {
                     let max = f.save.booklet.ascension_unlocked as i32;
                     f.title_asc = (f.title_asc as i32 + dx).clamp(0, max) as u8;
                     f.sfx.push(Sfx::Select);
+                }
+                "DECK" if !f.save.booklet.cards.is_empty() => {
+                    f.save.deck_on = !f.save.deck_on;
+                    f.sfx.push(Sfx::Select);
+                    f.persist();
                 }
                 _ => {}
             }
         }
         if n.ok {
             f.sfx.push(Sfx::Confirm);
-            match f.cursor {
-                0 if f.can_continue() => f.continue_run(),
-                1 => f.start_run(f.title_long, 0, false, None),
-                2 if f.save.booklet.ascension_unlocked > 0 => f.start_run(true, f.title_asc, false, None),
-                3 => f.start_run(f.title_long, 0, true, None),
-                4 => f.set_screen(Screen::Store),
-                5 => f.set_screen(Screen::Booklet),
-                6 => f.set_screen(Screen::Codex),
-                7 => f.set_screen(Screen::Achievements),
-                8 => f.set_screen(Screen::Settings),
-                9 => ctx.should_quit = true,
+            match id.as_str() {
+                "CONTINUE" if f.can_continue() => f.continue_run(),
+                "NEW RUN" => f.start_run(f.title_long, 0, false, None),
+                "ASCENSION" if f.save.booklet.ascension_unlocked > 0 => f.start_run(true, f.title_asc, false, None),
+                "TODAY'S DREAM" => f.start_run(f.title_long, 0, true, None),
+                "DECK" if !f.save.booklet.cards.is_empty() => {
+                    f.save.deck_on = true;
+                    f.loadout_cursor = 0;
+                    f.set_screen(Screen::Loadout);
+                }
+                "LUCID STORE" => f.set_screen(Screen::Store),
+                "BOOKLET" => f.set_screen(Screen::Booklet),
+                "CODEX" => f.set_screen(Screen::Codex),
+                "ACHIEVEMENTS" => f.set_screen(Screen::Achievements),
+                "SETTINGS" => f.set_screen(Screen::Settings),
+                "QUIT" => ctx.should_quit = true,
                 _ => {}
             }
         }
@@ -357,6 +376,44 @@ impl Dreamscape {
                     f.set_screen(Screen::Title);
                 }
             }
+            Screen::Loadout => {
+                let len = f.save.booklet.cards.len().max(1);
+                if n.right {
+                    f.loadout_cursor = (f.loadout_cursor + 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left {
+                    f.loadout_cursor = (f.loadout_cursor + len - 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.down {
+                    f.loadout_cursor = (f.loadout_cursor + 4).min(len - 1);
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.up {
+                    f.loadout_cursor = f.loadout_cursor.saturating_sub(4);
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok && !f.save.booklet.cards.is_empty() {
+                    let id = f.loadout_cursor as u32;
+                    if crate::deck::toggle(&mut f.save.deck_ids, id) {
+                        f.sfx.push(Sfx::Confirm);
+                    } else {
+                        f.sfx.push(Sfx::Deny);
+                        f.toast("THE DECK IS FULL", "Twelve cards at most.", 2.0);
+                    }
+                }
+                if n.back {
+                    f.sfx.push(Sfx::Back);
+                    let owned = f.save.booklet.cards.len();
+                    if !crate::deck::valid(f.save.deck_ids.len(), owned) {
+                        f.toast("THE DECK IS TOO SMALL", "It will use your best cards instead.", 3.0);
+                        f.save.deck_ids.clear();
+                    }
+                    f.persist();
+                    f.set_screen(Screen::Title);
+                }
+            }
             Screen::Codex | Screen::Achievements => {
                 if n.back || n.ok {
                     f.sfx.push(Sfx::Back);
@@ -473,7 +530,7 @@ impl Dreamscape {
                         for d in 2..=7 {
                             let t = ALL_THEMES[(d as usize * 3) % 13];
                             let (name, _) = dream_name(t, &mut rng);
-                            r.history.push(run::DreamRecord { theme: Some(t), name, depth: d, twists: vec![], shard: d % 2 == 0, nightmare: d == 5 });
+                            r.history.push(run::DreamRecord { theme: Some(t), name, depth: d, twists: vec![], shard: d % 2 == 0, nightmare: d == 5, pct: 0 });
                         }
                         r.depth = 7;
                         r.stats.shards_total = 3;
@@ -507,13 +564,30 @@ impl Dreamscape {
                     let t = ALL_THEMES[i % 13];
                     let (name, _) = dream_name(t, &mut rng);
                     let rar = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid][i % 4];
-                    f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, depth: 3 + i as u32 });
+                    f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, fused: None, depth: 3 + i as u32 });
                 }
                 f.set_screen(Screen::Booklet)
             }
             "achievements" => {
                 f.save.booklet.achievements = vec!["wake_once".into(), "first_shard".into(), "depth_10".into()];
                 f.set_screen(Screen::Achievements)
+            }
+            "loadout" | "deck" => {
+                let mut rng = rng::Rng::new(5);
+                for i in 0..11 {
+                    let t = ALL_THEMES[i % 13];
+                    let (name, _) = dream_name(t, &mut rng);
+                    let rar = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid][i % 4];
+                    f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, fused: None, depth: 3 + i as u32 });
+                }
+                f.save.deck_on = true;
+                f.save.deck_ids = vec![0, 1, 2, 3, 4];
+                if which == "deck" {
+                    f.start_run(false, 0, false, Some(seed.unwrap_or(7)));
+                } else {
+                    f.loadout_cursor = 2;
+                    f.set_screen(Screen::Loadout)
+                }
             }
             "settings" => f.set_screen(Screen::Settings),
             "help" => f.set_screen(Screen::Help),
@@ -804,6 +878,7 @@ impl Game for Dreamscape {
                 Screen::Codex => ui::draw_codex(&p, &m, flow, wall),
                 Screen::Booklet => ui::draw_booklet(&p, &m, flow, wall),
                 Screen::Achievements => ui::draw_achievements(&p, &m, flow, wall),
+                Screen::Loadout => ui::draw_loadout(&p, &m, flow, wall),
                 Screen::Settings => ui::draw_settings(&p, &m, flow, wall),
                 Screen::Help => ui::draw_help(&p, &m, flow, wall),
                 Screen::Pause => {

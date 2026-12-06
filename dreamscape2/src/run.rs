@@ -17,9 +17,31 @@ pub enum Ability {
     Float,
     Flare,
     Ward,
+    Leap,
+    Decoy,
+    Step,
+    Tether,
+    Hush,
+    Gust,
+    Anchor,
+    Slam,
+    Rewind,
+    Veil,
+    Bind,
+    Pulse,
+    Mirror,
+    Quake,
+    Surge,
+    Haste,
+    Echo,
+    Recall,
+    Swap,
+    Mulligan,
+    Wager,
+    Overload,
 }
 
-pub const ALL_ABILITIES: [Ability; 8] = [
+pub const ALL_ABILITIES: [Ability; 30] = [
     Ability::Dash,
     Ability::Blink,
     Ability::Stillness,
@@ -28,6 +50,28 @@ pub const ALL_ABILITIES: [Ability; 8] = [
     Ability::Float,
     Ability::Flare,
     Ability::Ward,
+    Ability::Leap,
+    Ability::Decoy,
+    Ability::Step,
+    Ability::Tether,
+    Ability::Hush,
+    Ability::Gust,
+    Ability::Anchor,
+    Ability::Slam,
+    Ability::Rewind,
+    Ability::Veil,
+    Ability::Bind,
+    Ability::Pulse,
+    Ability::Mirror,
+    Ability::Quake,
+    Ability::Surge,
+    Ability::Haste,
+    Ability::Echo,
+    Ability::Recall,
+    Ability::Swap,
+    Ability::Mulligan,
+    Ability::Wager,
+    Ability::Overload,
 ];
 
 impl Ability {
@@ -41,6 +85,28 @@ impl Ability {
             Ability::Float => "FLOAT",
             Ability::Flare => "FLARE",
             Ability::Ward => "WARD",
+            Ability::Leap => "LEAP",
+            Ability::Decoy => "DECOY",
+            Ability::Step => "STEP",
+            Ability::Tether => "TETHER",
+            Ability::Hush => "HUSH",
+            Ability::Gust => "GUST",
+            Ability::Anchor => "ANCHOR",
+            Ability::Slam => "SLAM",
+            Ability::Rewind => "REWIND",
+            Ability::Veil => "VEIL",
+            Ability::Bind => "BIND",
+            Ability::Pulse => "PULSE",
+            Ability::Mirror => "MIRROR",
+            Ability::Quake => "QUAKE",
+            Ability::Surge => "SURGE",
+            Ability::Haste => "HASTE",
+            Ability::Echo => "ECHO",
+            Ability::Recall => "RECALL",
+            Ability::Swap => "SWAP",
+            Ability::Mulligan => "MULLIGAN",
+            Ability::Wager => "WAGER",
+            Ability::Overload => "OVERLOAD",
         }
     }
     pub fn text(self) -> &'static str {
@@ -53,6 +119,28 @@ impl Ability {
             Ability::Float => "Gravity drops to a third. Jump again, and again.",
             Ability::Flare => "The dark pulls back: sight doubled.",
             Ability::Ward => "The next blow breaks the ward instead of you.",
+            Ability::Leap => "A great hop, high over anything.",
+            Ability::Decoy => "Hunters lose your trail for a few seconds.",
+            Ability::Step => "One cell forward, over a gap if need be.",
+            Ability::Tether => "The shard is hauled in from afar.",
+            Ability::Hush => "Every foe slows to half speed.",
+            Ability::Gust => "A small hand shoves nearby foes away.",
+            Ability::Anchor => "Mark this spot. You wake up here after a fall.",
+            Ability::Slam => "Land hard: nearby foes are struck and stunned.",
+            Ability::Rewind => "It is a few seconds ago again.",
+            Ability::Veil => "Sentries and stalkers lose you for a while.",
+            Ability::Bind => "Everything near you stops for a breath.",
+            Ability::Pulse => "You hear where the shard is.",
+            Ability::Mirror => "Your reflection takes two blows.",
+            Ability::Quake => "The floor shudders: every foe staggers.",
+            Ability::Surge => "A longer, faster dash.",
+            Ability::Haste => "You run half again as fast.",
+            Ability::Echo => "Your next strike lands twice.",
+            Ability::Recall => "What sank comes drifting back: nerve returns.",
+            Ability::Swap => "Trade places with the nearest foe.",
+            Ability::Mulligan => "The pattern deals itself again.",
+            Ability::Wager => "Even odds: mend yourself, or shake.",
+            Ability::Overload => "Every ability is ready again, and you are quick.",
         }
     }
     pub fn cooldown(self) -> f32 {
@@ -65,6 +153,28 @@ impl Ability {
             Ability::Float => 12.0,
             Ability::Flare => 14.0,
             Ability::Ward => 20.0,
+            Ability::Leap => 8.0,
+            Ability::Decoy => 15.0,
+            Ability::Step => 5.0,
+            Ability::Tether => 16.0,
+            Ability::Hush => 15.0,
+            Ability::Gust => 9.0,
+            Ability::Anchor => 12.0,
+            Ability::Slam => 12.0,
+            Ability::Rewind => 16.0,
+            Ability::Veil => 15.0,
+            Ability::Bind => 14.0,
+            Ability::Pulse => 10.0,
+            Ability::Mirror => 20.0,
+            Ability::Quake => 18.0,
+            Ability::Surge => 9.0,
+            Ability::Haste => 14.0,
+            Ability::Echo => 8.0,
+            Ability::Recall => 24.0,
+            Ability::Swap => 10.0,
+            Ability::Mulligan => 10.0,
+            Ability::Wager => 14.0,
+            Ability::Overload => 30.0,
         }
     }
 }
@@ -376,6 +486,9 @@ pub struct DreamRecord {
     pub twists: Vec<Twist>,
     pub shard: bool,
     pub nightmare: bool,
+    /// What the hand was worth, in hundredths, when this dream was finished (0 = not set).
+    #[serde(default)]
+    pub pct: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -607,7 +720,10 @@ impl Run {
     pub fn payout(&self) -> i32 {
         let base = self.depth as f32 * 8.0 + self.stats.shards_total as f32 * 5.0 + self.stats.nightmares as f32 * 20.0 + self.dust_bonus as f32;
         let long = if self.long { 1.5 } else { 1.0 };
-        (base * long * self.dust_mul()).round().max(1.0) as i32
+        // The hand's rank multiplies what you earn: the mean over the dreams you finished.
+        let pcts: Vec<u32> = self.history.iter().filter(|h| h.pct > 0).map(|h| h.pct).collect();
+        let hand = if pcts.is_empty() { 1.0 } else { pcts.iter().sum::<u32>() as f32 / pcts.len() as f32 / 100.0 };
+        (base * long * self.dust_mul() * hand).round().max(1.0) as i32
     }
     /// Refuse to wake: three more shards and a steeper climb.
     pub fn go_deeper(&mut self) {

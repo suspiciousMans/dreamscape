@@ -35,6 +35,9 @@ pub struct Card {
     pub dread: u8,
     pub drift: u8,
     pub depth: u32,
+    /// A fused card carries a second theme.
+    #[serde(default)]
+    pub fused: Option<Theme>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -163,7 +166,7 @@ fn card_for(rec: &DreamRecord, run: &Run, rng: &mut Rng) -> Card {
         7..=9 => CardRarity::Mythic,
         _ => CardRarity::Lucid,
     };
-    Card { name: rec.name.clone(), theme, rarity, dread: 1 + rng.below(9) as u8, drift: 1 + rng.below(9) as u8, depth: rec.depth }
+    Card { name: rec.name.clone(), theme, rarity, dread: 1 + rng.below(9) as u8, drift: 1 + rng.below(9) as u8, depth: rec.depth, fused: None }
 }
 
 pub fn today() -> String {
@@ -333,12 +336,17 @@ pub struct SaveFile {
     pub settings: Settings,
     pub run: Option<SavedRun>,
     pub version: u32,
+    /// Booklet indices of the cards you take into a deck run, and whether deck mode is on.
+    pub deck_ids: Vec<u32>,
+    pub deck_on: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedRun {
     pub run: Run,
     pub next_theme: Theme,
+    #[serde(default)]
+    pub deck: Option<crate::deck::Deck>,
 }
 
 pub fn save_path() -> PathBuf {
@@ -384,7 +392,7 @@ mod tests {
         r.depth = 6;
         r.stats.shards_total = 3;
         for d in 1..=6 {
-            r.history.push(DreamRecord { theme: Some(Ream(d)), name: format!("DREAM {d}"), depth: d, twists: vec![], shard: d % 2 == 0, nightmare: d == 5 });
+            r.history.push(DreamRecord { theme: Some(Ream(d)), name: format!("DREAM {d}"), depth: d, twists: vec![], shard: d % 2 == 0, nightmare: d == 5, pct: 0 });
         }
         r
     }
@@ -444,7 +452,7 @@ mod tests {
     fn card_overflow_fades_to_dust() {
         let mut b = Booklet::default();
         for i in 0..110 {
-            b.cards.push(Card { name: format!("c{i}"), theme: Theme::Lobby, rarity: CardRarity::Common, dread: 1, drift: 1, depth: i });
+            b.cards.push(Card { name: format!("c{i}"), theme: Theme::Lobby, rarity: CardRarity::Common, dread: 1, drift: 1, depth: i, fused: None });
         }
         let mut run = finished_run();
         run.history.clear();
@@ -467,7 +475,7 @@ mod tests {
         let mut f = SaveFile::default();
         f.booklet.dust = 77;
         f.settings.music = 0.25;
-        f.run = Some(SavedRun { run: finished_run(), next_theme: Theme::Garden });
+        f.run = Some(SavedRun { run: finished_run(), next_theme: Theme::Garden, deck: None });
         save(&path, &f).unwrap();
         let g = load(&path);
         assert_eq!(g.booklet.dust, 77);

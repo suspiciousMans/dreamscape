@@ -8,6 +8,7 @@ use crate::run::{Ability, Bane, Boon, Combo, Run};
 use dust_engine::glam::{Vec2, Vec3};
 use std::collections::VecDeque;
 
+pub const SLOTS: usize = 5;
 pub const RADIUS: f32 = 0.32;
 pub const BASE_SPEED: f32 = 6.0;
 pub const GRAVITY: f32 = 26.0;
@@ -29,7 +30,9 @@ pub struct Mods {
     pub reach: f32,
     pub cd_mul: f32,
     pub anchor: bool,
-    pub abilities: [Option<Ability>; 2],
+    pub abilities: [Option<Ability>; SLOTS],
+    /// Ability slots are filled from a hand of cards (deck runs).
+    pub deck_mode: bool,
     pub ghost_step: bool,
     pub skyhop: bool,
     pub lull: bool,
@@ -84,7 +87,8 @@ impl Mods {
             reach: 2.4 + 0.5 * run.count(Boon::LongReach) as f32,
             cd_mul: 0.85f32.powi(run.count(Boon::Quicken)),
             anchor: run.has(Boon::DreamAnchor),
-            abilities: run.abilities,
+            abilities: [run.abilities[0], run.abilities[1], None, None, None],
+            deck_mode: false,
             ghost_step: has(Combo::GhostStep),
             skyhop: has(Combo::Skyhop),
             lull: has(Combo::Lull),
@@ -111,7 +115,7 @@ pub struct Input {
     pub view: Vec2,
     pub jump: bool,
     pub strike: bool,
-    pub ability: [bool; 2],
+    pub ability: [bool; SLOTS],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -148,6 +152,11 @@ pub enum Ev {
     Slam,
     Lunge,
     Clash,
+    /// A hand card was used in this slot.
+    Played(usize),
+    MulliganNow,
+    WagerWon,
+    WagerLost,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -258,7 +267,7 @@ pub struct Player {
     pub ward: bool,
     pub swing: f32,
     pub strike_cd: f32,
-    pub cd: [f32; 2],
+    pub cd: [f32; SLOTS],
     pub last_safe: Vec3,
     safe_t: f32,
     pub anchor_used: bool,
@@ -319,6 +328,12 @@ pub struct Sim {
     stutter: f32,
     pub last_view: Vec2,
     pub tears: Vec<Tear>,
+    pub slow_t: f32,
+    pub veil_t: f32,
+    pub haste_t: f32,
+    pub echo_t: f32,
+    pub decoy_t: f32,
+    pub anchor: Option<Vec3>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -383,14 +398,14 @@ impl Sim {
         let p = Player {
             pos: start, vy: 0.0, dir: Vec2::new(0.0, -1.0), grounded: true, coyote: 0.0, jumps_left: mods.extra_jumps,
             iframes: 1.0, nerve: nerve.clamp(1, mods.nerve_max), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
-            ward: false, swing: 0.0, strike_cd: 0.0, cd: [0.0; 2], last_safe: start, safe_t: 0.0,
+            ward: false, swing: 0.0, strike_cd: 0.0, cd: [0.0; SLOTS], last_safe: start, safe_t: 0.0,
             anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false, leech: None, shakes: 0, shake_t: 0.0,
         };
         let mut s = Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
             reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
-            field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![],
+            field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
         };
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
@@ -538,13 +553,18 @@ impl Sim {
         self.refresh_field();
 
         // ---- abilities and strike
-        for slot in 0..2 {
+        for slot in 0..SLOTS {
             if inp.ability[slot] {
                 self.use_ability(slot);
             }
         }
         if inp.strike && self.p.strike_cd <= 0.0 {
+            let echo = self.echo_t > 0.0;
             self.do_strike();
+            if echo {
+                self.echo_t = 0.0;
+                self.do_strike();
+            }
         }
 
         // ---- movement
@@ -666,8 +686,11 @@ impl Sim {
         if dir.length() > 1.0 {
             dir = dir.normalize();
         }
+        for t in [&mut self.slow_t, &mut self.veil_t, &mut self.haste_t, &mut self.echo_t, &mut self.decoy_t] {
+            *t = (*t - dt).max(0.0);
+        }
         let mut speed = BASE_SPEED * self.mods.speed;
-        let mut mul = 1.0;
+        let mut mul = if self.haste_t > 0.0 { 1.5 } else { 1.0 };
         if self.mods.has_twist(Twist::Flooded) {
             mul *= 0.7;
         }
@@ -823,10 +846,140 @@ impl Sim {
             Ability::Float => self.p.float_t = 4.0,
             Ability::Flare => self.p.flare = 6.0,
             Ability::Ward => self.p.ward = true,
+            Ability::Leap => {
+                self.p.vy = JUMP_V * 1.55 * self.mods.jump;
+                self.p.grounded = false;
+                self.events.push(Ev::Jump);
+            }
+            Ability::Decoy => self.decoy_t = 4.0,
+            Ability::Step => {
+                let d = if self.p.dir.length() > 0.01 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+                let cur = cell_of(self.p.pos.x, self.p.pos.z);
+                let mut done = false;
+                for dist in [CELL, CELL * 0.75, CELL * 1.5] {
+                    let n = self.p.pos + Vec3::new(d.x, 0.0, d.y) * dist;
+                    if self.supported(n.x, n.z) && !self.solid_at(n.x, n.z, cur) {
+                        self.p.pos.x = n.x;
+                        self.p.pos.z = n.z;
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    self.events.push(Ev::AbilityFail);
+                    return;
+                }
+            }
+            Ability::Tether => self.call = 8.0,
+            Ability::Hush => self.slow_t = 6.0,
+            Ability::Gust => {
+                let o = self.p.pos;
+                for f in self.foes.iter_mut().filter(|f| !f.dead) {
+                    let to = Vec2::new(f.pos.x - o.x, f.pos.z - o.z);
+                    if to.length() < 5.0 {
+                        let p = if to.length() > 0.01 { to.normalize() } else { Vec2::X };
+                        f.stagger = f.stagger.max(0.9);
+                        f.dir += Vec2::ZERO;
+                        let np = Vec3::new(f.pos.x + p.x * 2.5, f.pos.y, f.pos.z + p.y * 2.5);
+                        let (cx, cz) = cell_of(np.x, np.z);
+                        if self.dream.grid.floor(cx, cz) {
+                            f.pos = np;
+                        }
+                    }
+                }
+            }
+            Ability::Anchor => {
+                self.anchor = Some(self.p.pos);
+                self.p.last_safe = self.p.pos;
+            }
+            Ability::Slam => {
+                let o = self.p.pos;
+                for f in self.foes.iter_mut().filter(|f| !f.dead) {
+                    if Vec2::new(f.pos.x - o.x, f.pos.z - o.z).length() < 3.6 {
+                        f.stagger = f.stagger.max(1.5);
+                        f.hp -= 1;
+                        if f.hp <= 0 {
+                            f.dead = true;
+                            f.unravel = 0.7;
+                            self.stats.kills += 1;
+                        }
+                    }
+                }
+            }
+            Ability::Rewind => {
+                let want = self.t - 3.0;
+                if let Some((_, p)) = self.trail.iter().find(|(ts, _)| *ts >= want) {
+                    let (cx, cz) = cell_of(p.x, p.z);
+                    if self.dream.grid.floor(cx, cz) {
+                        self.p.pos = Vec3::new(p.x, 0.0, p.z);
+                        self.p.vy = 0.0;
+                    }
+                }
+            }
+            Ability::Veil => self.veil_t = 6.0,
+            Ability::Bind => {
+                for f in self.foes.iter_mut().filter(|f| !f.dead) {
+                    if Vec2::new(f.pos.x - self.p.pos.x, f.pos.z - self.p.pos.z).length() < 9.0 {
+                        f.stagger = f.stagger.max(2.5);
+                    }
+                }
+            }
+            Ability::Pulse => {
+                self.call = 3.0;
+                self.p.flare = 4.0;
+            }
+            Ability::Mirror => {
+                self.p.ward = true;
+                self.p.phase = self.p.phase.max(2.0);
+            }
+            Ability::Quake => {
+                for f in self.foes.iter_mut().filter(|f| !f.dead) {
+                    f.stagger = f.stagger.max(1.5);
+                }
+            }
+            Ability::Surge => self.p.dash = 0.5,
+            Ability::Haste => self.haste_t = 5.0,
+            Ability::Echo => self.echo_t = 6.0,
+            Ability::Recall => {
+                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+            }
+            Ability::Swap => {
+                let me = self.p.pos;
+                let best = self.foes.iter().enumerate().filter(|(_, f)| !f.dead).map(|(i, f)| (i, Vec2::new(f.pos.x - me.x, f.pos.z - me.z).length())).filter(|(_, d)| *d < 9.0).min_by(|a, b| a.1.total_cmp(&b.1));
+                match best {
+                    Some((i, _)) => {
+                        let fp = self.foes[i].pos;
+                        self.foes[i].pos = Vec3::new(me.x, fp.y, me.z);
+                        self.foes[i].stagger = 1.0;
+                        self.p.pos = Vec3::new(fp.x, 0.0, fp.z);
+                        self.p.iframes = self.p.iframes.max(0.8);
+                    }
+                    None => {
+                        self.events.push(Ev::AbilityFail);
+                        return;
+                    }
+                }
+            }
+            Ability::Mulligan => self.events.push(Ev::MulliganNow),
+            Ability::Wager => {
+                if self.rng.chance(0.5) {
+                    self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                    self.p.ward = true;
+                    self.events.push(Ev::WagerWon);
+                } else {
+                    self.p.iframes = 0.0;
+                    self.events.push(Ev::WagerLost);
+                }
+            }
+            Ability::Overload => {
+                self.p.cd = [0.0; SLOTS];
+                self.haste_t = 4.0;
+            }
         }
-        self.p.cd[slot] = cd;
+        self.p.cd[slot] = if a == Ability::Overload { 0.0 } else { cd };
         self.stats.abilities += 1;
         self.events.push(Ev::Ability(a));
+        self.events.push(Ev::Played(slot));
     }
 
     fn do_strike(&mut self) {
@@ -964,7 +1117,7 @@ impl Sim {
 
     fn update_foes(&mut self, dt: f32) {
         let frozen_all = self.freeze > 0.0;
-        let diff = self.mods.foe_speed;
+        let diff = self.mods.foe_speed * if self.slow_t > 0.0 { 0.5 } else { 1.0 };
         let ppos = self.p.pos;
         let view = self.last_view;
         let grid_w = self.dream.grid.w;
@@ -982,10 +1135,11 @@ impl Sim {
             self.foes[i].alert = (self.foes[i].alert - dt).max(0.0);
             self.foes[i].cool = (self.foes[i].cool - dt).max(0.0);
             self.foes[i].moving = false;
-            if frozen_all || self.foes[i].stagger > 0.0 {
+            let kind = self.foes[i].kind;
+            let lost_you = (self.decoy_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Mimic | FoeKind::Tooth | FoeKind::Leech | FoeKind::Mask | FoeKind::Lullaby)) || (self.veil_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Sentry));
+            if frozen_all || lost_you || self.foes[i].stagger > 0.0 {
                 continue;
             }
-            let kind = self.foes[i].kind;
             let mut speed = diff * if self.foes[i].alert > 0.0 { 1.4 } else { 1.0 };
             if self.foes[i].elite == Elite::Fast {
                 speed *= 1.6;
@@ -1704,7 +1858,7 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, ability: [false; 2] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, ability: [false; SLOTS] }
     }
 
     #[test]
