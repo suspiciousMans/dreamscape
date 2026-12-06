@@ -118,10 +118,13 @@ fn rarity_color(r: Rarity) -> Color32 {
 }
 fn card_color(r: CardRarity) -> Color32 {
     match r {
-        CardRarity::Common => Color32::from_rgb(190, 190, 205),
-        CardRarity::Rare => Color32::from_rgb(110, 190, 255),
-        CardRarity::Mythic => Color32::from_rgb(255, 170, 70),
+        CardRarity::Faint => Color32::from_rgb(190, 190, 205),
+        CardRarity::Hazy => Color32::from_rgb(150, 210, 190),
+        CardRarity::Vivid => Color32::from_rgb(110, 190, 255),
         CardRarity::Lucid => Color32::from_rgb(255, 120, 230),
+        CardRarity::Prophetic => Color32::from_rgb(255, 170, 70),
+        CardRarity::Fused => Color32::from_rgb(190, 150, 255),
+        CardRarity::Resonant => Color32::from_rgb(255, 240, 150),
     }
 }
 
@@ -551,33 +554,203 @@ fn frame_title(p: &Painter, m: &Metrics, title: &str, sub: &str, f: &Flow) {
     text(p, Pos2::new(60.0 * u, m.h - 28.0 * u), Align2::LEFT_BOTTOM, "ESC back", 22.0 * u, a(DIM, 0.8));
 }
 
+pub const STORE_TABS: [&str; 4] = ["PERKS", "RELICS", "LOTTERY", "TICKETS"];
+
+fn tab_bar(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let mut x = 60.0 * u;
+    for (i, name) in STORE_TABS.iter().enumerate() {
+        let on = i == f.store_tab;
+        let r = text(p, Pos2::new(x, 98.0 * u), Align2::LEFT_TOP, name, 28.0 * u, if on { ink(f) } else { a(DIM, 0.8) });
+        if on {
+            p.rect_filled(Rect::from_min_size(Pos2::new(x, 98.0 * u + r.height() + 2.0 * u), Vec2::new(r.width(), 3.0 * u)), 0.0, ink(f));
+        }
+        x += r.width() + 40.0 * u;
+    }
+    text(p, Pos2::new(m.w - 60.0 * u, 104.0 * u), Align2::RIGHT_TOP, "Q / E switch tabs", 20.0 * u, a(DIM, 0.8));
+}
+
+pub fn relic_color(r: crate::relics::RelicRarity) -> Color32 {
+    use crate::relics::RelicRarity::*;
+    match r {
+        Cracked => Color32::from_rgb(170, 160, 150),
+        Worn => Color32::from_rgb(120, 190, 140),
+        Pristine => Color32::from_rgb(110, 190, 255),
+        Mythic => Color32::from_rgb(255, 170, 70),
+    }
+}
+
+/// A relic's little picture: its shape in its dream's colours, in a frame of its rarity.
+pub fn draw_relic_icon(p: &Painter, c: Pos2, size: f32, rel: &crate::relics::Relic, t: f32) {
+    let rc = relic_color(rel.rarity);
+    let col = rgb(rel.theme.spec().accent);
+    let r = Rect::from_center_size(c, Vec2::splat(size));
+    p.rect_filled(r, 4.0, a(Color32::BLACK, 0.55));
+    p.rect_stroke(r, 4.0, Stroke::new(2.0, rc));
+    let s = size * (0.22 + rel.scale_pct as f32 / 100.0 * 0.6);
+    let ink = Stroke::new(2.0, a(Color32::WHITE, 0.7));
+    match rel.shape % 11 {
+        0 => {
+            p.rect(Rect::from_center_size(c, Vec2::splat(s * 1.4)), 2.0, col, ink);
+        }
+        1 => diamond(p, c, s * 0.9, col, Some(Color32::WHITE)),
+        2 => {
+            p.circle(c, s * 0.7, col, ink);
+        }
+        3 => {
+            p.rect(Rect::from_center_size(c, Vec2::new(s * 0.8, s * 1.6)), s * 0.3, col, ink);
+        }
+        4 => {
+            p.add(Shape::convex_polygon(vec![c + Vec2::new(0.0, -s), c + Vec2::new(s * 0.8, s * 0.8), c + Vec2::new(-s * 0.8, s * 0.8)], col, ink));
+        }
+        5 => {
+            p.circle_stroke(c, s * 0.75, Stroke::new(s * 0.35, col));
+            p.circle_stroke(c, s * 0.95, ink);
+        }
+        6 => {
+            p.rect(Rect::from_center_size(c + Vec2::new(0.0, s * 0.3), Vec2::new(s * 1.4, s * 1.0)), 1.0, col, ink);
+            p.circle_filled(c + Vec2::new(0.0, s * 0.1), s * 0.45, a(Color32::BLACK, 0.9));
+        }
+        7 => {
+            for (dx, dy, k) in [(-0.5, 0.1, 0.55), (0.0, -0.2, 0.7), (0.5, 0.15, 0.5)] {
+                p.circle(c + Vec2::new(dx * s, dy * s), s * k, col, ink);
+            }
+        }
+        8 => {
+            p.circle_filled(c, s * 0.85, col);
+            p.circle_filled(c + Vec2::new(s * 0.4, -s * 0.15), s * 0.7, Color32::from_rgb(20, 18, 28));
+        }
+        9 => {
+            p.add(Shape::convex_polygon(vec![c + Vec2::new(-s, -s * 0.4), c + Vec2::new(s, -s * 0.4), c + Vec2::new(s * 0.2, s * 0.9)], col, ink));
+        }
+        _ => {
+            for k in 0..3 {
+                let kk = k as f32;
+                p.rect_filled(Rect::from_min_size(c + Vec2::new(-s * 0.9 + kk * s * 0.6, s * 0.7 - kk * s * 0.6 - s * 0.3), Vec2::new(s * 0.6, s * 0.3 + kk * s * 0.6)), 0.0, col);
+            }
+        }
+    }
+    if rel.foil {
+        let sweep = ((t * 0.6) % 1.0) * size * 1.6 - size * 0.3;
+        p.rect_filled(Rect::from_min_size(Pos2::new(r.min.x + sweep, r.min.y), Vec2::new(size * 0.12, size)).intersect(r), 0.0, a(Color32::WHITE, 0.35));
+    }
+}
+
+fn draw_relic_detail(p: &Painter, m: &Metrics, f: &Flow, rel: &crate::relics::Relic, t: f32) {
+    let u = m.u;
+    let x = m.w * 0.56;
+    let r = Rect::from_min_size(Pos2::new(x, 150.0 * u), Vec2::new(m.w - x - 60.0 * u, 360.0 * u));
+    panel(p, r, a(relic_color(rel.rarity), 0.9), u);
+    draw_relic_icon(p, r.center_top() + Vec2::new(0.0, 70.0 * u), 110.0 * u, rel, t);
+    wrap_center(p, r.center_top() + Vec2::new(0.0, 140.0 * u), r.width() - 30.0 * u, &rel.name, 28.0 * u, PAPER);
+    text(p, r.center_top() + Vec2::new(0.0, 196.0 * u), Align2::CENTER_TOP, &format!("{}{}  ·  {}", rel.rarity.name(), if rel.foil { "  FOIL" } else { "" }, rel.theme.spec().name), 20.0 * u, relic_color(rel.rarity));
+    wrap_center(p, r.center_top() + Vec2::new(0.0, 230.0 * u), r.width() - 40.0 * u, &rel.summary(), 22.0 * u, GOLD);
+    wrap_center(p, r.center_top() + Vec2::new(0.0, 300.0 * u), r.width() - 40.0 * u, &format!("\"{}\"", rel.flavour), 20.0 * u, a(DIM, 0.95));
+    let carried = f.save.equipped == Some(rel.id);
+    text(p, r.center_bottom() + Vec2::new(0.0, -14.0 * u), Align2::CENTER_BOTTOM, if carried { "CARRIED  ·  ENTER put down" } else { "ENTER carry   ·   X scrap" }, 20.0 * u, a(PAPER, 0.8));
+}
+
 pub fn draw_store(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     let b = &f.save.booklet;
     frame_title(p, m, "THE LUCID STORE", &format!("{} dust", b.dust), f);
-    text(p, Pos2::new(60.0 * u, 96.0 * u), Align2::LEFT_TOP, "A sleepy moth keeps the shop. It will take dust, and it will not rush you.", 24.0 * u, a(PAPER, 0.8));
-    let rows_v: Vec<Row> = STORE
-        .iter()
-        .map(|it| {
-            let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
-            let charges = b.perks.get(it.id).copied().unwrap_or(0);
-            Row {
-                label: it.name.into(),
-                value: if owned {
-                    if equipped(b, it.id) { "EQUIPPED".into() } else { "OWNED (ENTER: equip)".into() }
-                } else if it.perk && charges > 0 {
-                    format!("{} dust   ·   {} runs left", it.price, charges)
-                } else {
-                    format!("{} dust", it.price)
-                },
-                enabled: owned || b.dust >= it.price,
+    tab_bar(p, m, f);
+    let date = &f.date;
+    match f.store_tab {
+        1 => {
+            let sv = &f.save;
+            let st = &sv.relic_state;
+            text(p, Pos2::new(60.0 * u, 150.0 * u), Align2::LEFT_TOP, &format!("PULL A RELIC   {} dust", crate::shop::RELIC_PULL_COST), 30.0 * u, if f.cursor == 0 { ink(f) } else { a(PAPER, 0.85) });
+            if f.cursor == 0 {
+                p.rect_stroke(Rect::from_min_size(Pos2::new(50.0 * u, 144.0 * u), Vec2::new(m.w * 0.5 - 40.0 * u, 42.0 * u)), 3.0, Stroke::new(2.0 * u, a(ink(f), 0.5 + 0.3 * (t * 6.0).sin())));
             }
-        })
-        .collect();
-    rows(p, Pos2::new(80.0 * u, 150.0 * u), m.w - 160.0 * u, &rows_v, f.cursor, 28.0 * u, ink(f), t);
-    if let Some(it) = STORE.get(f.cursor) {
-        text(p, Pos2::new(80.0 * u, m.h - 80.0 * u), Align2::LEFT_BOTTOM, it.text, 26.0 * u, GOLD);
+            let (_, fin) = crate::relics::rarity_tables(st);
+            text(p, Pos2::new(60.0 * u, 196.0 * u), Align2::LEFT_TOP, &format!("odds  cracked {:.0}%  worn {:.0}%  pristine {:.0}%  mythic {:.1}%", fin[0] * 100.0, fin[1] * 100.0, fin[2] * 100.0, fin[3] * 100.0), 18.0 * u, a(DIM, 0.95));
+            text(p, Pos2::new(60.0 * u, 218.0 * u), Align2::LEFT_TOP, &format!("a mythic is guaranteed in {} pulls  ·  featured: {}  ·  foil 1 in 36", (crate::relics::HARD_PITY - st.since_mythic).max(1), sv.featured_relic(date).spec().name), 18.0 * u, a(DIM, 0.95));
+            let cols = 5usize;
+            let cell = 74.0 * u;
+            for (k, rel) in sv.relics.iter().enumerate() {
+                let (c, r) = (k % cols, k / cols);
+                if r > 5 {
+                    break;
+                }
+                let ctr = Pos2::new(60.0 * u + cell * 0.5 + c as f32 * (cell + 8.0 * u), 280.0 * u + cell * 0.5 + r as f32 * (cell + 8.0 * u));
+                draw_relic_icon(p, ctr, cell, rel, t);
+                if sv.equipped == Some(rel.id) {
+                    diamond(p, ctr + Vec2::new(cell * 0.38, -cell * 0.38), 8.0 * u, GOLD, None);
+                }
+                if f.cursor == k + 1 {
+                    p.rect_stroke(Rect::from_center_size(ctr, Vec2::splat(cell + 8.0 * u)), 4.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
+                }
+            }
+            if sv.relics.is_empty() {
+                text(p, Pos2::new(60.0 * u, 300.0 * u), Align2::LEFT_TOP, "Your case is empty. One relic comes along on a run.", 22.0 * u, a(DIM, 0.9));
+            }
+            if f.cursor >= 1 {
+                if let Some(rel) = sv.relics.get(f.cursor - 1) {
+                    draw_relic_detail(p, m, f, rel, t);
+                }
+            }
+        }
+        2 => {
+            let sv = &f.save;
+            let o = crate::retention::odds(&sv.lottery, 0.0);
+            let today = crate::shop::day_number(date);
+            let theme = crate::retention::pullable_themes()[f.store_theme % crate::retention::pullable_themes().len()];
+            let rows_v = vec![
+                Row { label: format!("PULL A CARD   {} dust", crate::retention::PULL_COST), value: format!("featured: {}", sv.featured_card(date).spec().name), enabled: b.dust >= crate::retention::PULL_COST },
+                Row { label: "DAILY FORTUNE".into(), value: if sv.fortune.available(today) { format!("free  ·  streak bonus +{:.1}%", sv.fortune.nudge(today) * 100.0) } else { "come back tomorrow".into() }, enabled: sv.fortune.available(today) },
+                Row { label: format!("SPARK PICK   {} / {} sparks", sv.lottery.sparks, crate::retention::SPARKS_FOR_PICK), value: format!("< {} >", theme.spec().name), enabled: crate::retention::spark_pick_ready(&sv.lottery) },
+            ];
+            rows(p, Pos2::new(80.0 * u, 160.0 * u), m.w - 160.0 * u, &rows_v, f.cursor, 28.0 * u, ink(f), t);
+            let y = 290.0 * u;
+            text(p, Pos2::new(80.0 * u, y), Align2::LEFT_TOP, "THE ODDS, EXACTLY", 26.0 * u, ink(f));
+            for (k, r) in crate::retention::PULL_RARITIES.iter().enumerate() {
+                text(p, Pos2::new(80.0 * u, y + 40.0 * u + k as f32 * 30.0 * u), Align2::LEFT_TOP, &format!("{:<10} {:>5.1}%", r.name(), o.rarity[k] * 100.0), 24.0 * u, card_color(*r));
+            }
+            text(p, Pos2::new(80.0 * u, y + 200.0 * u), Align2::LEFT_TOP, &format!("foil 1 in 48  ·  no lucid or better in {} pulls  ·  lucid is guaranteed by pull {}, prophetic by {}", sv.lottery.since_lucid, crate::retention::HARD_PITY_LUCID, crate::retention::HARD_PITY_PROPHETIC), 18.0 * u, a(DIM, 0.95));
+        }
+        3 => {
+            let sv = &f.save;
+            let tk = &sv.tickets;
+            let rows_v = vec![Row { label: "SCRATCH A TICKET".into(), value: format!("{} tickets", tk.tickets), enabled: tk.tickets > 0 }];
+            rows(p, Pos2::new(80.0 * u, 160.0 * u), m.w - 160.0 * u, &rows_v, f.cursor, 30.0 * u, ink(f), t);
+            text(p, Pos2::new(80.0 * u, 230.0 * u), Align2::LEFT_TOP, "Tickets come from clean dreams and new achievements. They cannot be bought.", 20.0 * u, a(DIM, 0.95));
+            let left = STORE.iter().any(|i| !i.perk && !b.cosmetics.iter().any(|c| c == i.id));
+            let w = crate::retention::weights(tk.dry, left);
+            text(p, Pos2::new(80.0 * u, 290.0 * u), Align2::LEFT_TOP, "THE PRIZE TABLE, EXACTLY", 26.0 * u, ink(f));
+            for (k, (kind, n)) in w.iter().enumerate() {
+                text(p, Pos2::new(80.0 * u, 330.0 * u + k as f32 * 30.0 * u), Align2::LEFT_TOP, &format!("{:>3}%   {}", n, kind.label()), 24.0 * u, if *n == 0 { a(DIM, 0.4) } else { PAPER });
+            }
+            text(p, Pos2::new(80.0 * u, 330.0 * u + 7.0 * 30.0 * u + 10.0 * u), Align2::LEFT_TOP, &format!("{} small prizes in a row; after {} the next one is never the smallest.", tk.dry, crate::retention::TICKET_PITY), 18.0 * u, a(DIM, 0.95));
+        }
+        _ => {
+            text(p, Pos2::new(60.0 * u, 140.0 * u), Align2::LEFT_TOP, "A sleepy moth keeps the shop. It will take dust, and it will not rush you.", 22.0 * u, a(PAPER, 0.8));
+            let rows_v: Vec<Row> = STORE
+                .iter()
+                .map(|it| {
+                    let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
+                    let charges = b.perks.get(it.id).copied().unwrap_or(0);
+                    Row {
+                        label: it.name.into(),
+                        value: if owned {
+                            if equipped(b, it.id) { "EQUIPPED".into() } else { "OWNED (ENTER: equip)".into() }
+                        } else if it.perk && charges > 0 {
+                            format!("{} dust   ·   {} runs left", it.price, charges)
+                        } else {
+                            format!("{} dust", it.price)
+                        },
+                        enabled: owned || b.dust >= it.price,
+                    }
+                })
+                .collect();
+            rows(p, Pos2::new(80.0 * u, 180.0 * u), m.w - 160.0 * u, &rows_v, f.cursor, 26.0 * u, ink(f), t);
+            if let Some(it) = STORE.get(f.cursor) {
+                text(p, Pos2::new(80.0 * u, m.h - 80.0 * u), Align2::LEFT_BOTTOM, it.text, 26.0 * u, GOLD);
+            }
+        }
     }
+    toasts(p, m, f);
 }
 
 pub fn equipped(b: &Booklet, id: &str) -> bool {

@@ -8,21 +8,44 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum CardRarity {
-    Common,
-    Rare,
-    Mythic,
+    #[serde(alias = "Common")]
+    Faint,
+    Hazy,
+    #[serde(alias = "Rare")]
+    Vivid,
     Lucid,
+    #[serde(alias = "Mythic")]
+    Prophetic,
+    /// Two cards merged at the moth.
+    Fused,
+    /// A fused card from one of the resonant pairs.
+    Resonant,
 }
 
 impl CardRarity {
     pub fn name(self) -> &'static str {
         match self {
-            CardRarity::Common => "COMMON",
-            CardRarity::Rare => "RARE",
-            CardRarity::Mythic => "MYTHIC",
+            CardRarity::Faint => "FAINT",
+            CardRarity::Hazy => "HAZY",
+            CardRarity::Vivid => "VIVID",
             CardRarity::Lucid => "LUCID",
+            CardRarity::Prophetic => "PROPHETIC",
+            CardRarity::Fused => "FUSED",
+            CardRarity::Resonant => "RESONANT",
+        }
+    }
+    /// What the card is worth as dust when it is scrapped.
+    pub fn dust(self) -> i32 {
+        match self {
+            CardRarity::Faint => 2,
+            CardRarity::Hazy => 4,
+            CardRarity::Vivid => 8,
+            CardRarity::Lucid => 16,
+            CardRarity::Prophetic => 40,
+            CardRarity::Fused => 24,
+            CardRarity::Resonant => 60,
         }
     }
 }
@@ -161,10 +184,11 @@ fn card_for(rec: &DreamRecord, run: &Run, rng: &mut Rng) -> Card {
     let theme = rec.theme.unwrap_or(Theme::Lobby);
     let score = rec.twists.len() as i32 * 2 + rec.depth as i32 / 4 + if rec.nightmare { 4 } else { 0 } + if rec.shard { 1 } else { 0 } + rng.below(4) as i32 + if run.has(crate::run::Boon::LuckyMemory) { 1 } else { 0 };
     let rarity = match score {
-        i32::MIN..=3 => CardRarity::Common,
-        4..=6 => CardRarity::Rare,
-        7..=9 => CardRarity::Mythic,
-        _ => CardRarity::Lucid,
+        i32::MIN..=2 => CardRarity::Faint,
+        3..=4 => CardRarity::Hazy,
+        5..=6 => CardRarity::Vivid,
+        7..=9 => CardRarity::Lucid,
+        _ => CardRarity::Prophetic,
     };
     Card { name: rec.name.clone(), theme, rarity, dread: 1 + rng.below(9) as u8, drift: 1 + rng.below(9) as u8, depth: rec.depth, fused: None }
 }
@@ -246,7 +270,7 @@ impl Booklet {
         let mut flips = vec![];
         let deep = run.perks.iter().any(|p| p == "deep_memory");
         for rec in &run.history {
-            let p: f32 = 0.3 + if rec.shard { 0.15 } else { 0.0 } + if rec.nightmare { 0.4 } else { 0.0 } + if deep { 0.15 } else { 0.0 } + if run.has(crate::run::Boon::LuckyMemory) { 0.12 } else { 0.0 };
+            let p: f32 = 0.3 + if rec.shard { 0.15 } else { 0.0 } + if rec.nightmare { 0.4 } else { 0.0 } + if deep { 0.15 } else { 0.0 } + if run.has(crate::run::Boon::LuckyMemory) { 0.12 } else { 0.0 } + run.relic_fx.memory_bonus;
             if rng.chance(p.min(0.95)) {
                 let c = card_for(rec, run, rng);
                 self.cards.push(c.clone());
@@ -311,7 +335,7 @@ impl Booklet {
         test("ten_dreams", seen >= 10, self);
         test("all_foes", ALL_FOES.iter().all(|f| self.foes_met.contains(f)), self);
         test("full_booklet", self.cards.len() >= 50, self);
-        test("mythic_card", self.cards.iter().any(|c| c.rarity >= CardRarity::Mythic), self);
+        test("mythic_card", self.cards.iter().any(|c| c.rarity >= CardRarity::Prophetic), self);
         test("dust_500", self.dust >= 500, self);
         if let (Some(r), Some(s)) = (run, stats) {
             test("first_shard", s.shards_total >= 1, self);
@@ -339,6 +363,17 @@ pub struct SaveFile {
     /// Booklet indices of the cards you take into a deck run, and whether deck mode is on.
     pub deck_ids: Vec<u32>,
     pub deck_on: bool,
+    pub relics: Vec<crate::relics::Relic>,
+    pub relic_state: crate::relics::RelicState,
+    /// The relic carried into runs (its id).
+    pub equipped: Option<u32>,
+    pub lottery: crate::retention::LotteryState,
+    pub tickets: crate::retention::TicketState,
+    pub fortune: crate::retention::FortuneState,
+    pub streak: crate::retention::DailyStreak,
+    pub clean: crate::retention::CleanStreak,
+    /// Small disposable cards that join the next deck run as tool cards.
+    pub scraps: Vec<crate::run::Ability>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -452,7 +487,7 @@ mod tests {
     fn card_overflow_fades_to_dust() {
         let mut b = Booklet::default();
         for i in 0..110 {
-            b.cards.push(Card { name: format!("c{i}"), theme: Theme::Lobby, rarity: CardRarity::Common, dread: 1, drift: 1, depth: i, fused: None });
+            b.cards.push(Card { name: format!("c{i}"), theme: Theme::Lobby, rarity: CardRarity::Faint, dread: 1, drift: 1, depth: i, fused: None });
         }
         let mut run = finished_run();
         run.history.clear();

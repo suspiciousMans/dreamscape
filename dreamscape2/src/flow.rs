@@ -85,6 +85,8 @@ pub struct Flow {
     pub deck: Option<crate::deck::Deck>,
     pub hand_rank: crate::cards::HandRank,
     pub loadout_cursor: usize,
+    pub store_tab: usize,
+    pub store_theme: usize,
 }
 
 impl Flow {
@@ -95,7 +97,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0,
         }
     }
 
@@ -137,6 +139,22 @@ impl Flow {
             let mut r = Rng::new(seed);
             run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
         }
+        // The relic you carry, and the day you came back.
+        if let Some(rel) = self.save.equipped_relic().cloned() {
+            run.relic_fx = rel.effect;
+            let (reach, dmg) = rel.strike_mods();
+            run.relic_reach = reach;
+            run.relic_dmg = dmg;
+            run.rerolls += rel.effect.free_rerolls;
+            run.shards = rel.effect.start_shards.min(run.need.saturating_sub(1));
+        }
+        let day = crate::shop::day_number(&self.date);
+        match self.save.streak.visit(day) {
+            crate::retention::StreakEvent::Continued { streak } | crate::retention::StreakEvent::Rested { streak } if streak > 1 => {
+                self.toast(format!("{streak} DAYS IN A ROW"), "Welcome back.", 3.0);
+            }
+            _ => {}
+        }
         self.deck = None;
         if self.save.deck_on {
             let ids = self.deck_card_ids();
@@ -150,7 +168,12 @@ impl Flow {
                         }
                     }
                 }
-                self.deck = Some(crate::deck::Deck::new(&ids, seed));
+                let mut deck = crate::deck::Deck::new(&ids, seed);
+                // Scraps come along as tool cards and are used up.
+                for a in std::mem::take(&mut self.save.scraps) {
+                    deck.insert_shuffled(crate::deck::tool_id(a));
+                }
+                self.deck = Some(deck);
             }
         }
         run.nerve = run.nerve_max();
@@ -224,6 +247,7 @@ impl Flow {
     }
 
     fn announce(&mut self, ids: Vec<&'static str>) {
+        self.save.tickets.earn(ids.len() as u32);
         for id in ids {
             if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
                 self.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
@@ -319,6 +343,8 @@ impl Flow {
         let nerve = sim.p.nerve;
         let kills = sim.stats.kills;
         let pct = self.hand_rank.pct();
+        let clean_dream = self.sim.as_ref().map_or(false, |s| s.stats.hits == 0);
+        self.save.clean.dream(if clean_dream { 0 } else { 1 });
         let run = self.run.as_mut().unwrap();
         if self.deck.is_some() {
             if let Some(r) = run.history.last_mut() {
@@ -349,6 +375,14 @@ impl Flow {
             }
         }
         let _ = kills;
+        if clean_dream {
+            let run = self.run.as_mut().unwrap();
+            if run.stats.tickets < crate::retention::TICKETS_PER_RUN_CAP {
+                run.stats.tickets += 1;
+                self.save.tickets.earn(1);
+                self.toast("A DREAM TICKET", "A clean dream.", 2.5);
+            }
+        }
         let run = self.run.as_ref().unwrap();
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
         self.picks = run.roll_picks(&mut r, nightmare);
@@ -556,7 +590,26 @@ impl Flow {
         let run = self.run.take().unwrap();
         let mut r = Rng::new(self.rng.next_u64());
         let date = self.date.clone();
-        let report = self.save.booklet.wake(&run, &mut r, &date);
+        let mut report = self.save.booklet.wake(&run, &mut r, &date);
+        // A pack that comes up dry for four wakes in a row upgrades one card.
+        let new_n = report.flips.iter().filter(|(_, c)| c.is_some()).count();
+        if new_n > 0 {
+            let len = self.save.booklet.cards.len();
+            let from = len.saturating_sub(new_n);
+            crate::retention::apply_pack_pity(&mut self.save.lottery, &mut self.save.booklet.cards[from..]);
+            let mut k = from;
+            for (_, c) in report.flips.iter_mut() {
+                if c.is_some() && k < len {
+                    *c = Some(self.save.booklet.cards[k].clone());
+                    k += 1;
+                }
+            }
+        }
+        // One scrap of an ability, for the next deck run.
+        let mut sr = Rng::new(run.seed ^ 0x5C4A);
+        if self.save.scraps.len() < 5 {
+            self.save.scraps.push(*sr.pick(&crate::run::ALL_ABILITIES));
+        }
         self.save.run = None;
         self.sim = None;
         let ach = report.new_achievements.clone();
@@ -732,7 +785,7 @@ mod tests {
     fn a_deck_run_deals_a_hand_scores_it_and_pays_more() {
         let mut f = Flow::new(Some(tmp()));
         for i in 0..8u32 {
-            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: Theme::Garden, rarity: CardRarity::Rare, dread: 1, drift: 1, depth: i, fused: None });
+            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: Theme::Garden, rarity: CardRarity::Vivid, dread: 1, drift: 1, depth: i, fused: None });
         }
         f.save.deck_on = true;
         f.save.deck_ids = (0..8).collect();
@@ -766,7 +819,7 @@ mod tests {
         let path = tmp();
         let mut f = Flow::new(Some(path.clone()));
         for i in 0..5u32 {
-            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: ALL_THEMES[i as usize], rarity: CardRarity::Common, dread: 1, drift: 1, depth: i, fused: None });
+            f.save.booklet.cards.push(Card { name: format!("c{i}"), theme: ALL_THEMES[i as usize], rarity: CardRarity::Faint, dread: 1, drift: 1, depth: i, fused: None });
         }
         f.save.deck_on = true;
         f.start_run(false, 0, false, Some(5));

@@ -493,6 +493,8 @@ pub struct DreamRecord {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RunStats {
+    #[serde(default)]
+    pub tickets: u32,
     pub caught: u32,
     pub hits: u32,
     pub falls: u32,
@@ -530,6 +532,13 @@ pub struct Run {
     /// Perk effects chosen in the Lucid Store for this run.
     pub perks: Vec<String>,
     pub dream_no_pick: u32,
+    /// The relic carried this run: its numbers, reach multiplier and strike bonus.
+    #[serde(default)]
+    pub relic_fx: crate::relics::RelicEffect,
+    #[serde(default)]
+    pub relic_reach: f32,
+    #[serde(default)]
+    pub relic_dmg: i32,
 }
 
 impl Run {
@@ -538,7 +547,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0,
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0,
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;
@@ -561,7 +570,7 @@ impl Run {
     }
     pub fn nerve_max(&self) -> i32 {
         let brittle = self.banes.iter().filter(|b| **b == Bane::Brittle).count() as i32;
-        (3 + self.nerve_bonus + self.count(Boon::SecondHeartbeat) - brittle).clamp(2, self.asc().nerve_cap)
+        (3 + self.nerve_bonus + self.count(Boon::SecondHeartbeat) + self.relic_fx.max_nerve as i32 - brittle).clamp(2, self.asc().nerve_cap)
     }
     pub fn combos(&self) -> Vec<Combo> {
         let a = |x: Ability| self.abilities.contains(&Some(x));
@@ -592,7 +601,7 @@ impl Run {
         if self.perks.iter().any(|p| p == "dust_magnet") {
             m *= 1.2;
         }
-        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32)
+        m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0)
     }
     /// How hard foes press at this depth.
     pub fn difficulty(&self) -> f32 {

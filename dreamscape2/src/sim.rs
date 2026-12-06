@@ -41,6 +41,8 @@ pub struct Mods {
     pub sense: f32,
     pub twists: Vec<Twist>,
     pub boss_hp: i32,
+    pub strike_bonus: i32,
+    pub grace: f32,
 }
 
 impl Mods {
@@ -55,6 +57,7 @@ impl Mods {
             jump += 0.05;
         }
         speed *= 0.9f32.powi(banes(Bane::Heavy));
+        speed *= 1.0 + run.relic_fx.speed_pct as f32 / 100.0;
         if run.perks.iter().any(|p| p == "long_stride") {
             speed *= 1.08;
         }
@@ -62,7 +65,7 @@ impl Mods {
         if twists.contains(&Twist::Blackout) {
             sight *= 0.55;
         }
-        let mut foe = run.difficulty();
+        let mut foe = run.difficulty() * (1.0 - run.relic_fx.calm_pct as f32 / 100.0);
         if twists.contains(&Twist::Swarm) {
             foe *= 0.8;
         }
@@ -84,7 +87,7 @@ impl Mods {
             nerve_max: run.nerve_max(),
             extra_jumps: run.count(Boon::DoubleJump) as u32,
             sharp: run.count(Boon::SharpEdge),
-            reach: 2.4 + 0.5 * run.count(Boon::LongReach) as f32,
+            reach: (2.4 + 0.5 * run.count(Boon::LongReach) as f32) * run.relic_reach.max(1.0),
             cd_mul: 0.85f32.powi(run.count(Boon::Quicken)),
             anchor: run.has(Boon::DreamAnchor),
             abilities: [run.abilities[0], run.abilities[1], None, None, None],
@@ -97,6 +100,8 @@ impl Mods {
             sense: 12.0 * (1.0 + 0.5 * run.count(Boon::ShardSense) as f32),
             twists: twists.to_vec(),
             boss_hp: run.asc().boss_hp,
+            strike_bonus: run.relic_dmg,
+            grace: 0.25 * run.relic_fx.grace_bonus as f32,
         }
     }
     pub fn plain() -> Mods {
@@ -1010,7 +1015,7 @@ impl Sim {
                 continue;
             }
             let armoured = f.kind == FoeKind::Lullaby && Sim::front_cone(f, toward_striker, 60f32.to_radians());
-            let mut dmg = 1;
+            let mut dmg = 1 + self.mods.strike_bonus;
             if f.stagger > 0.0 {
                 dmg += sharp.min(2);
             }
@@ -1071,7 +1076,7 @@ impl Sim {
             return;
         }
         p.nerve -= 1;
-        p.iframes = 1.2;
+        p.iframes = 1.2 + self.mods.grace;
         self.stats.hits += 1;
         // Knock back along the line from the foe.
         let away = Vec2::new(p.pos.x - from.x, p.pos.z - from.z);

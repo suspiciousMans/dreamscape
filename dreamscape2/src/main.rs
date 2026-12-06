@@ -9,7 +9,10 @@ mod flow;
 mod gfx;
 mod meta;
 mod rng;
+mod relics;
+mod retention;
 mod run;
+mod shop;
 mod scene;
 mod sim;
 mod ui;
@@ -27,6 +30,7 @@ use dust_engine::sdl2::event::Event as SdlEvent;
 use dust_engine::sdl2::keyboard::Keycode as K;
 use dust_engine::ui::EguiState;
 use flow::*;
+use retention::*;
 use meta::*;
 use scene::{Camera, Scene};
 use sim::*;
@@ -240,6 +244,187 @@ impl Dreamscape {
         }
     }
 
+    fn store_step(&mut self, n: Nav, ctx: &mut Context) {
+        let f = &mut self.flow;
+        let q = ctx.input.just_pressed(K::Q) || ctx.input.controller_just_pressed(Pad::LeftShoulder);
+        let e = ctx.input.just_pressed(K::E) || ctx.input.controller_just_pressed(Pad::RightShoulder);
+        if q || e {
+            let tabs = ui::STORE_TABS.len();
+            f.store_tab = if e { (f.store_tab + 1) % tabs } else { (f.store_tab + tabs - 1) % tabs };
+            f.cursor = 0;
+            f.sfx.push(Sfx::Select);
+            return;
+        }
+        let date = f.date.clone();
+        let salt = (self.wall * 1000.0) as u64;
+        match f.store_tab {
+            1 => {
+                let len = f.save.relics.len() + 1;
+                if n.right || n.down {
+                    f.cursor = if n.down && f.cursor == 0 { 1.min(len - 1) } else { (f.cursor + if n.down { 5 } else { 1 }).min(len - 1) };
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left || n.up {
+                    f.cursor = if n.up { f.cursor.saturating_sub(5) } else { f.cursor.saturating_sub(1) };
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok {
+                    if f.cursor == 0 {
+                        match f.save.pull_relic(&date, salt) {
+                            Ok(idx) => {
+                                let r = f.save.relics[idx].clone();
+                                f.cursor = idx + 1;
+                                f.sfx.push(Sfx::Buy);
+                                f.toast(format!("{}{}", r.name, if r.foil { "  (FOIL)" } else { "" }), format!("{}: {}", r.rarity.name(), r.summary()), 4.0);
+                                let ach = f.save.booklet.check_achievements(None);
+                                f.persist();
+                                for id in ach {
+                                    if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
+                                        f.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
+                                    }
+                                }
+                            }
+                            Err(why) => {
+                                f.sfx.push(Sfx::Deny);
+                                f.toast("THE MOTH SHAKES ITS HEAD", why, 2.0);
+                            }
+                        }
+                    } else if let Some(r) = f.save.relics.get(f.cursor - 1) {
+                        let id = r.id;
+                        f.save.equip(id);
+                        f.sfx.push(Sfx::Confirm);
+                        f.persist();
+                    }
+                }
+                if ctx.input.just_pressed(K::X) && f.cursor >= 1 {
+                    if let Some(r) = f.save.relics.get(f.cursor - 1) {
+                        let id = r.id;
+                        match f.save.scrap_relic(id) {
+                            Ok(d) => {
+                                f.toast("SCRAPPED", format!("+{d} dust"), 2.0);
+                                f.cursor = f.cursor.saturating_sub(1);
+                                f.persist();
+                            }
+                            Err(why) => f.toast("NOT THAT ONE", why, 2.0),
+                        }
+                    }
+                }
+            }
+            2 => {
+                let len = 3;
+                if n.down {
+                    f.cursor = (f.cursor + 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.up {
+                    f.cursor = (f.cursor + len - 1) % len;
+                    f.sfx.push(Sfx::Select);
+                }
+                let themes = retention::pullable_themes().len();
+                if f.cursor == 2 && (n.left || n.right) {
+                    f.store_theme = if n.right { (f.store_theme + 1) % themes } else { (f.store_theme + themes - 1) % themes };
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok {
+                    let res = match f.cursor {
+                        0 => f.save.pull_card(&date, salt),
+                        1 => f.save.claim_fortune(&date),
+                        _ => {
+                            let th = retention::pullable_themes()[f.store_theme % themes];
+                            f.save.redeem_spark(th)
+                        }
+                    };
+                    match res {
+                        Ok(idx) => {
+                            let c = f.save.booklet.cards[idx].clone();
+                            f.sfx.push(Sfx::CardFlip);
+                            f.toast(c.name.clone(), format!("{} · {}{}", c.rarity.name(), c.theme.spec().name, ""), 4.0);
+                            let ach = f.save.booklet.check_achievements(None);
+                            f.persist();
+                            for id in ach {
+                                if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
+                                    f.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
+                                }
+                            }
+                        }
+                        Err(why) => {
+                            f.sfx.push(Sfx::Deny);
+                            f.toast("NOT NOW", why, 2.0);
+                        }
+                    }
+                }
+            }
+            3 => {
+                if n.ok {
+                    match f.save.scratch_ticket(&date, salt) {
+                        Ok(o) => {
+                            f.sfx.push(Sfx::Buy);
+                            f.toast(o.text, o.sub, 3.5);
+                            f.persist();
+                        }
+                        Err(why) => {
+                            f.sfx.push(Sfx::Deny);
+                            f.toast("NO TICKETS", why, 2.0);
+                        }
+                    }
+                }
+            }
+            _ => self.perks_step(n),
+        }
+        let f = &mut self.flow;
+        if n.back {
+            f.sfx.push(Sfx::Back);
+            f.set_screen(Screen::Title);
+        }
+    }
+
+    fn perks_step(&mut self, n: Nav) {
+        let f = &mut self.flow;
+        let len = STORE.len();
+        if n.down {
+            f.cursor = (f.cursor + 1) % len;
+            f.sfx.push(Sfx::Select);
+        }
+        if n.up {
+            f.cursor = (f.cursor + len - 1) % len;
+            f.sfx.push(Sfx::Select);
+        }
+        if n.ok {
+            let it = &STORE[f.cursor];
+            let b = &mut f.save.booklet;
+            let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
+            if owned {
+                match it.id {
+                    "eye_moss" => b.eye = if b.eye == 1 { 0 } else { 1 },
+                    "eye_violet" => b.eye = if b.eye == 2 { 0 } else { 2 },
+                    "ink_cyan" => b.ink = if b.ink == 1 { 0 } else { 1 },
+                    "ink_rose" => b.ink = if b.ink == 2 { 0 } else { 2 },
+                    "ink_gold" => b.ink = if b.ink == 3 { 0 } else { 3 },
+                    _ => {}
+                }
+                f.sfx.push(Sfx::Confirm);
+                f.persist();
+            } else {
+                match b.buy(it.id) {
+                    Ok(()) => {
+                        f.sfx.push(Sfx::Buy);
+                        let ach = f.save.booklet.check_achievements(None);
+                        f.persist();
+                        for id in ach {
+                            if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
+                                f.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        f.sfx.push(Sfx::Deny);
+                        f.toast("THE MOTH SHAKES ITS HEAD", why, 2.0);
+                    }
+                }
+            }
+        }
+    }
+
     fn menu_step(&mut self, n: Nav, ctx: &mut Context) {
         let f = &mut self.flow;
         let back_to = |f: &Flow| if f.prev == Screen::Pause { Screen::Pause } else { Screen::Title };
@@ -312,55 +497,7 @@ impl Dreamscape {
                     f.to_title();
                 }
             }
-            Screen::Store => {
-                let len = STORE.len();
-                if n.down {
-                    f.cursor = (f.cursor + 1) % len;
-                    f.sfx.push(Sfx::Select);
-                }
-                if n.up {
-                    f.cursor = (f.cursor + len - 1) % len;
-                    f.sfx.push(Sfx::Select);
-                }
-                if n.ok {
-                    let it = &STORE[f.cursor];
-                    let b = &mut f.save.booklet;
-                    let owned = !it.perk && b.cosmetics.iter().any(|c| c == it.id);
-                    if owned {
-                        match it.id {
-                            "eye_moss" => b.eye = if b.eye == 1 { 0 } else { 1 },
-                            "eye_violet" => b.eye = if b.eye == 2 { 0 } else { 2 },
-                            "ink_cyan" => b.ink = if b.ink == 1 { 0 } else { 1 },
-                            "ink_rose" => b.ink = if b.ink == 2 { 0 } else { 2 },
-                            "ink_gold" => b.ink = if b.ink == 3 { 0 } else { 3 },
-                            _ => {}
-                        }
-                        f.sfx.push(Sfx::Confirm);
-                        f.persist();
-                    } else {
-                        match b.buy(it.id) {
-                            Ok(()) => {
-                                f.sfx.push(Sfx::Buy);
-                                let ach = f.save.booklet.check_achievements(None);
-                                f.persist();
-                                for id in ach {
-                                    if let Some(a) = ACHIEVEMENTS.iter().find(|a| a.id == id) {
-                                        f.toast(format!("ACHIEVEMENT: {}", a.name), a.text, 4.0);
-                                    }
-                                }
-                            }
-                            Err(why) => {
-                                f.sfx.push(Sfx::Deny);
-                                f.toast("THE MOTH SHAKES ITS HEAD", why, 2.0);
-                            }
-                        }
-                    }
-                }
-                if n.back {
-                    f.sfx.push(Sfx::Back);
-                    f.set_screen(Screen::Title);
-                }
-            }
+            Screen::Store => self.store_step(n, ctx),
             Screen::Booklet => {
                 let pages = ((f.save.booklet.cards.len() + 7) / 8).max(1);
                 if n.right {
@@ -546,8 +683,19 @@ impl Dreamscape {
                 }
             }
             "store" => {
-                f.save.booklet.dust = 130;
-                f.set_screen(Screen::Store)
+                let tab: usize = std::env::var("DREAMSCAPE_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+                f.save.booklet.dust = 1300;
+                f.save.tickets.earn(4);
+                if tab == 1 {
+                    for i in 0..8 {
+                        let _ = f.save.pull_relic("2026-12-06", i * 77);
+                    }
+                    let id = f.save.relics[2].id;
+                    f.save.equip(id);
+                }
+                f.store_tab = tab;
+                f.set_screen(Screen::Store);
+                f.cursor = if tab == 1 { 3 } else { 0 };
             }
             "codex" => {
                 for (i, t) in ALL_THEMES.iter().enumerate().take(9) {
@@ -563,7 +711,7 @@ impl Dreamscape {
                 for i in 0..11 {
                     let t = ALL_THEMES[i % 13];
                     let (name, _) = dream_name(t, &mut rng);
-                    let rar = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid][i % 4];
+                    let rar = [CardRarity::Faint, CardRarity::Vivid, CardRarity::Prophetic, CardRarity::Lucid][i % 4];
                     f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, fused: None, depth: 3 + i as u32 });
                 }
                 f.set_screen(Screen::Booklet)
@@ -577,7 +725,7 @@ impl Dreamscape {
                 for i in 0..11 {
                     let t = ALL_THEMES[i % 13];
                     let (name, _) = dream_name(t, &mut rng);
-                    let rar = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid][i % 4];
+                    let rar = [CardRarity::Faint, CardRarity::Vivid, CardRarity::Prophetic, CardRarity::Lucid][i % 4];
                     f.save.booklet.cards.push(Card { name, theme: t, rarity: rar, dread: 1 + (i % 9) as u8, drift: 9 - (i % 9) as u8, fused: None, depth: 3 + i as u32 });
                 }
                 f.save.deck_on = true;

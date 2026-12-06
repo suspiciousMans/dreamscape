@@ -221,7 +221,7 @@ impl HandFace {
     }
     /// A tool card is wild: it counts as whatever attribute helps, once per hand.
     pub fn wild(ability: Ability) -> HandFace {
-        HandFace { theme: Theme::Lobby, attribute: Attribute::Velvet, rarity: CardRarity::Common, ability, wild: true }
+        HandFace { theme: Theme::Lobby, attribute: Attribute::Velvet, rarity: CardRarity::Faint, ability, wild: true }
     }
 }
 
@@ -316,7 +316,7 @@ mod tests {
     fn f(a: A, r: CardRarity, ab: Ability) -> HandFace {
         HandFace { theme: Theme::Lobby, attribute: a, rarity: r, ability: ab, wild: false }
     }
-    const RAR: [CardRarity; 4] = [CardRarity::Common, CardRarity::Rare, CardRarity::Mythic, CardRarity::Lucid];
+    const RAR: [CardRarity; 4] = [CardRarity::Faint, CardRarity::Vivid, CardRarity::Prophetic, CardRarity::Lucid];
     fn hand(attrs: &[A]) -> Vec<HandFace> {
         attrs.iter().enumerate().map(|(i, &a)| f(a, RAR[i % 4], Ability::Dash)).collect()
     }
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn flush_rainbow_resonant_and_the_cap() {
         let atts = [A::Velvet, A::Static, A::Void, A::Bloom, A::Rust];
-        let flush: Vec<_> = atts.iter().map(|&a| f(a, CardRarity::Rare, Ability::Dash)).collect();
+        let flush: Vec<_> = atts.iter().map(|&a| f(a, CardRarity::Vivid, Ability::Dash)).collect();
         assert_eq!(classify(&flush), HandRank::Flush);
         let abs = [Ability::Dash, Ability::Blink, Ability::Stillness, Ability::Phase, Ability::Float];
         let rainbow: Vec<_> = atts.iter().enumerate().map(|(i, &a)| f(a, RAR[i % 4], abs[i])).collect();
@@ -344,7 +344,7 @@ mod tests {
         res[0].theme = Theme::Garden;
         res[1].theme = Theme::MyceliumGrove;
         assert_eq!(classify(&res), HandRank::ResonantPair);
-        let five: Vec<_> = (0..5).map(|_| f(A::Velvet, CardRarity::Rare, Ability::Dash)).collect();
+        let five: Vec<_> = (0..5).map(|_| f(A::Velvet, CardRarity::Vivid, Ability::Dash)).collect();
         assert_eq!(classify(&five).pct(), SCORE_MAX_PCT);
     }
 
