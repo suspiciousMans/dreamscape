@@ -576,41 +576,43 @@ impl Scene {
         let stretch = 1.0 + (p.vy.abs() * 0.025).min(0.25) * if p.grounded { 0.0 } else { 1.0 };
         let squash = 1.0 / stretch.sqrt();
         let yaw = p.dir.x.atan2(p.dir.y);
-        let bob = if p.moving && p.grounded { (t * 14.0).sin().abs() * 0.12 } else { (t * 2.0).sin() * 0.03 };
+        let bob = if p.moving && p.grounded { (t * 14.0).sin().abs() * 0.12 } else { (t * 2.0).sin() * 0.05 };
         let base = p.pos + Vec3::Y * bob;
         let dash = p.dash > 0.0;
-        let body = if p.phase > 0.0 { [0.6, 0.7, 1.0] } else { [0.95, 0.95, 1.0] };
+        let body = if p.phase > 0.0 { [0.6, 0.7, 1.0] } else { [1.0, 1.0, 1.0] };
         let eye = EYES[sim_eye(sim)];
+        // The dreamer is a slowly turning crystal over a halo on the floor.
+        let spin = t * 1.2;
+        let centre = base + Vec3::Y * 1.0 * stretch;
+        let size = Vec3::new(0.9 * squash, 1.25 * stretch, 0.9 * squash);
         let draw_body = |look: &Look, grow: f32| {
-            let s = Vec3::new(0.7 * squash, 1.05 * stretch, 0.7 * squash) * grow;
-            g.draw(gl, Mesh::Cylinder, &xform_rot(base + Vec3::Y * 0.55 * stretch, s, yaw, 0.0, 0.0), look);
-            g.draw(gl, Mesh::Sphere, &xform(base + Vec3::Y * (1.2 * stretch), Vec3::splat(0.78 * grow)), look);
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * grow, spin, 0.0, 0.0), look);
         };
         // Silhouette through anything in front of the dreamer.
         unsafe {
             gl.depth_func(glow::GREATER);
         }
         g.set_blend(gl, true);
-        g.draw(gl, Mesh::Sphere, &xform(base + Vec3::Y * (1.2 * stretch), Vec3::splat(0.8)), &Look::glow([0.9, 0.95, 1.0], 1.0).alpha(0.4));
-        g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.55 * stretch, Vec3::new(0.7, 1.05 * stretch, 0.7)), &Look::glow([0.9, 0.95, 1.0], 1.0).alpha(0.4));
+        draw_body(&Look::glow([0.9, 0.95, 1.0], 1.0).alpha(0.35), 1.0);
         g.set_blend(gl, false);
         unsafe {
             gl.depth_func(glow::LEQUAL);
             // Inverted-hull outline.
             gl.cull_face(glow::FRONT);
         }
-        draw_body(&Look::flat([0.02, 0.02, 0.06]), 1.14);
+        draw_body(&Look::flat([0.02, 0.02, 0.06]), 1.12);
         unsafe {
             gl.cull_face(glow::BACK);
         }
         let look = Look { color: [body[0], body[1], body[2], if dash { 0.7 } else { 1.0 }], emissive: 0.9, pattern: 0.0, breathe: false };
         draw_body(&look, 1.0);
-        // Eyes toward where it faces.
+        // The inner glow takes the eye colour you chose.
+        g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * 0.42, -spin * 1.6, 0.0, 0.0), &Look::glow(eye, 2.2));
         let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-        let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
-        for s in [-1.0, 1.0] {
-            g.draw(gl, Mesh::Sphere, &xform(base + Vec3::Y * (1.25 * stretch) + fwd * 0.62 + right * 0.2 * s, Vec3::new(0.2, 0.28, 0.12)), &Look::glow(eye, 2.0));
-        }
+        // The halo lies on the floor beneath.
+        g.set_blend(gl, true);
+        g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, 0.05, p.pos.z), Vec3::new(2.3, 2.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(body, 1.3).alpha(0.55));
+        g.set_blend(gl, false);
         // Held strike: a bright crescent.
         if p.swing > 0.0 {
             let k = p.swing / 0.22;

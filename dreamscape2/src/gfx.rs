@@ -49,6 +49,8 @@ pub struct Prims {
     pub sphere: GpuMesh,
     pub cylinder: GpuMesh,
     pub cone: GpuMesh,
+    pub octa: GpuMesh,
+    pub torus: GpuMesh,
 }
 
 /// A cone of base radius 0.5 at y = -0.5 and apex at y = 0.5.
@@ -79,12 +81,72 @@ pub fn cone_mesh(segments: u32) -> MeshData {
     MeshData { vertices, indices }
 }
 
+/// Eight flat faces, tips at +-0.5 on every axis.
+pub fn octahedron_mesh() -> MeshData {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for sx in [-1.0f32, 1.0] {
+        for sy in [-1.0f32, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                let a = Vec3::new(0.5 * sx, 0.0, 0.0);
+                let b = Vec3::new(0.0, 0.5 * sy, 0.0);
+                let c = Vec3::new(0.0, 0.0, 0.5 * sz);
+                let mut n = (b - a).cross(c - a).normalize();
+                let flip = n.dot(Vec3::new(sx, sy, sz)) < 0.0;
+                if flip {
+                    n = -n;
+                }
+                let base = vertices.len() as u32;
+                for (p, uv) in [(a, [0.0, 0.0]), (b, [1.0, 0.0]), (c, [0.5, 1.0])] {
+                    vertices.push(Vertex { position: p.to_array(), normal: n.to_array(), uv, color: [0.0; 3] });
+                }
+                if flip {
+                    indices.extend_from_slice(&[base, base + 2, base + 1]);
+                } else {
+                    indices.extend_from_slice(&[base, base + 1, base + 2]);
+                }
+            }
+        }
+    }
+    MeshData { vertices, indices }
+}
+
+/// A ring lying in the XY plane.
+pub fn torus_mesh(major_seg: u32, minor_seg: u32, major: f32, minor: f32) -> MeshData {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..=major_seg {
+        let u = i as f32 / major_seg as f32 * std::f32::consts::TAU;
+        let (su, cu) = u.sin_cos();
+        for j in 0..=minor_seg {
+            let v = j as f32 / minor_seg as f32 * std::f32::consts::TAU;
+            let (sv, cv) = v.sin_cos();
+            let r = major + minor * cv;
+            let n = Vec3::new(cv * cu, cv * su, sv);
+            vertices.push(Vertex { position: [r * cu, r * su, minor * sv], normal: n.to_array(), uv: [i as f32 / major_seg as f32, j as f32 / minor_seg as f32], color: [0.0; 3] });
+        }
+    }
+    let row = minor_seg + 1;
+    for i in 0..major_seg {
+        for j in 0..minor_seg {
+            let a = i * row + j;
+            let b = a + row;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    MeshData { vertices, indices }
+}
+
 #[derive(Clone, Copy)]
 pub enum Mesh {
     Cube,
     Sphere,
     Cylinder,
     Cone,
+    /// The dreamer's crystal.
+    Octahedron,
+    /// A flat ring (major radius 0.5).
+    Torus,
 }
 
 /// Per-draw options.
@@ -138,6 +200,8 @@ impl Gfx {
             sphere: GpuMesh::upload(gl, &primitives::uv_sphere(12, 8))?,
             cylinder: GpuMesh::upload(gl, &primitives::cylinder(12))?,
             cone: GpuMesh::upload(gl, &cone_mesh(12))?,
+            octa: GpuMesh::upload(gl, &octahedron_mesh())?,
+            torus: GpuMesh::upload(gl, &torus_mesh(28, 10, 0.5, 0.12))?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
         Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0) })
@@ -228,6 +292,8 @@ impl Gfx {
             Mesh::Sphere => &self.prims.sphere,
             Mesh::Cylinder => &self.prims.cylinder,
             Mesh::Cone => &self.prims.cone,
+            Mesh::Octahedron => &self.prims.octa,
+            Mesh::Torus => &self.prims.torus,
         }
     }
 
