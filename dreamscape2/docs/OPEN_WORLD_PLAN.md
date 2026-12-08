@@ -112,3 +112,18 @@ The existing 25 dreams get a home size and a wish too, and their exits now also 
 6. 30 new themes with palettes, props, foes, music, wishes and exits.
 7. Bot learns pieces and exits; tests: every theme x size solvable, bot finishes each theme.
 8. Screenshots under xvfb, README, PR.
+
+## 8. Look (decided with James)
+
+The cube-block look is replaced by floating surreal worlds, each dream in one of five styles:
+
+| Style | Inspiration | Walls | Sky | Texture |
+|---|---|---|---|---|
+| Uncanny | LSD Dream Emulator, Yume Nikki | slabs hovering off the floor, doors that do not open | doors, upside-down houses, stairs to nowhere, an eye | medium |
+| Vast | Journey | monoliths and broken columns | floating islands with ruins, giant rings, spires | calm |
+| Playful | Psychonauts | soft round lumps that breathe | balloons, spinning toy blocks, rings | bright |
+| Spirit | Spirited Away | little wooden houses with roofs and lit windows | drifting lanterns, floating bathhouses | warm, light |
+| Trippy | the first game | patterned blocks | spinning rings and crystals | full |
+
+Districts are separate islands over the void, joined by bridges; every island edge hangs rock, roots or foundations.
+Indoor, eerie dreams are first person. Scenery stays light enough for the web build.

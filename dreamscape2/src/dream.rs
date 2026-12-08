@@ -1137,9 +1137,23 @@ impl Theme {
         }
     }
 
-    /// Dreams seen through your own eyes.
+    /// Dreams seen through your own eyes: the close, eerie, indoor ones.
     pub fn first_person(self) -> bool {
-        matches!(self, Theme::TheTunnel | Theme::MeltingClockworks | Theme::WatchingWallpaper)
+        use Theme::*;
+        matches!(self, TheTunnel | MeltingClockworks | WatchingWallpaper | GrandmothersHouse | Dollhouse | HospitalOfEchoes | SchoolAtNight | HauntedBallroom | ExamHall)
+    }
+
+    /// How this dream looks and feels.
+    pub fn style(self) -> Style {
+        use Style::*;
+        use Theme::*;
+        match self {
+            Lobby | LiminalOffice | MirrorHall | WatchingWallpaper | TheTunnel | NightmareFactory | HospitalOfEchoes | SchoolAtNight | Dollhouse | ExamHall | EndlessMall | DrownedLibrary | ImpossibleStairs | DesertOfDoors | HallOfDoors | EndlessTrain => Uncanny,
+            VoidPlatforms | SkyStairs | JellyfishSky | CloudKingdom | MeteorDesert | FrozenLake | Observatory | GaleTerraces | TheLongDescent | WhiteDissolve | Awakening | RainyRooftops | DriftingStation => Vast,
+            BouncyCastle | CarnivalAfterHours | CandyWorks | GiantsBedroom | Elfworks | WeddingCake | SnowGlobe | ClosedThemePark | PaperTown | InverseGarden => Playful,
+            GrandmothersHouse | LighthouseCoast | SunkenCity | HauntedBallroom | AmberMuseum | Clocktower | Garden | CursedForest | TidalAtrium | VolcanoHeart | GlowingReef => Spirit,
+            FractalCathedral | MyceliumGrove | MeltingClockworks | SynesthesiaHall | AfterimageFields => Trippy,
+        }
     }
 
     pub fn is_secret(self) -> bool {
@@ -1162,6 +1176,36 @@ pub fn next_theme(cur: Theme, rng: &mut Rng) -> Theme {
     }
 }
 
+
+// ---------------------------------------------------------------- styles
+
+/// The look of a dream: five moods that every dream borrows from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    /// Lo-fi and wrong: rooms that hang in the dark, doors to nowhere (LSD Dream Emulator, Yume Nikki).
+    Uncanny,
+    /// Huge, calm and bright: monoliths and ruins on islands in an open sky (Journey).
+    Vast,
+    /// Soft, round and loud: toy-box worlds that bounce (Psychonauts).
+    Playful,
+    /// Warm and a little haunted: wooden houses, roofs and lanterns (Spirited Away).
+    Spirit,
+    /// The first game's shifting psychedelic surfaces.
+    Trippy,
+}
+
+impl Style {
+    /// How much of the shifting surface pattern shows.
+    pub fn pattern(self) -> f32 {
+        match self {
+            Style::Trippy => 1.0,
+            Style::Playful => 0.6,
+            Style::Uncanny => 0.5,
+            Style::Spirit => 0.35,
+            Style::Vast => 0.2,
+        }
+    }
+}
 
 // ---------------------------------------------------------------- sizes and wishes
 
@@ -1280,7 +1324,7 @@ impl Theme {
     /// The size of this dream at this depth: the first dreams stay modest, deeper ones may swell.
     pub fn size_at(self, depth: u32, seed: u64) -> Size {
         let mut s = self.home_size();
-        if self.first_person() || self.spec().feature == Feature::Loop || self.is_special() {
+        if self.spec().feature == Feature::Loop || self.is_special() || self.home_size() == Size::Small {
             return Size::Small;
         }
         if depth <= 2 && s > Size::Medium {
@@ -2155,8 +2199,10 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
     let spec = theme.spec();
     let (cols, rows) = size.districts();
     let d = DISTRICT;
-    let (w, h) = (cols * d + 2, rows * d + 2);
-    let bg = if spec.sky { Cell::Void } else { Cell::Wall };
+    // Every district is its own island: void between them, crossed by bridges.
+    let gap = 4;
+    let (w, h) = (cols * d + (cols - 1) * gap + 2, rows * d + (rows - 1) * gap + 2);
+    let bg = Cell::Void;
     let mut g = Grid::new(w, h, bg);
     let mut districts = Vec::new();
     let mut used = Vec::new();
@@ -2166,7 +2212,7 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
             let i = r * cols + c;
             let kind = if alts.is_empty() || i % 3 == 0 || rng.chance(0.35) { spec.layout } else { *rng.pick(alts) };
             let sub = district_grid(kind, d, rng);
-            let (x0, z0) = (1 + c * d, 1 + r * d);
+            let (x0, z0) = (1 + c * (d + gap), 1 + r * (d + gap));
             let (ox, oz) = (x0 + (d - sub.w.min(d)) / 2, z0 + (d - sub.h.min(d)) / 2);
             for sz in 0..sub.h.min(d) {
                 for sx in 0..sub.w.min(d) {
@@ -2224,9 +2270,6 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
                 carve_road(&mut g, districts[i].anchor, districts[i + cols].anchor, wide, false);
             }
         }
-    }
-    if !spec.sky {
-        border_walls(&mut g);
     }
     let start = districts[(rows - 1) * cols].anchor;
     // Drop what cannot be reached.
