@@ -173,7 +173,33 @@ pub enum Ev {
     MulliganNow,
     WagerWon,
     WagerLost,
+    /// A shard piece; the last one breaks the seal.
+    Piece,
+    Unsealed,
+    /// A memory cache opened (its index).
+    Cache(usize),
+    /// A wish token, and the whole wish.
+    Token,
+    Wish,
+    /// First steps into a district (its index).
+    District(usize),
+    Lantern,
+    Spring,
+    Meteor,
+    /// Nearly all of the dream seen.
+    Mapped,
 }
+
+/// Something falling out of a meteor sky.
+#[derive(Clone, Copy, Debug)]
+pub struct Meteor {
+    pub pos: Vec3,
+    /// Seconds until it lands.
+    pub t: f32,
+}
+
+/// Seconds a lucid chain lasts after a pickup.
+pub const CHAIN_TIME: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Elite {
@@ -354,6 +380,32 @@ pub struct Sim {
     pub echo_t: f32,
     pub decoy_t: f32,
     pub anchor: Option<Vec3>,
+    pub pieces_taken: Vec<bool>,
+    pub caches_open: Vec<bool>,
+    pub tokens_taken: Vec<bool>,
+    pub wish_done: bool,
+    pub visited: Vec<bool>,
+    pub district: Option<usize>,
+    /// Where you come back after being caught or falling for good.
+    pub checkpoint: Vec3,
+    /// Cells you have seen (the map).
+    pub seen: Vec<bool>,
+    seen_t: f32,
+    pub seen_floor: usize,
+    pub floor_total: usize,
+    pub mapped: bool,
+    /// Lucid chain: pickups in quick succession, and time left on it.
+    pub chain_n: u32,
+    pub chain_t: f32,
+    pub best_chain: u32,
+    pub lit: Vec<bool>,
+    pub meteors: Vec<Meteor>,
+    meteor_t: f32,
+    /// Ice: the velocity you carry.
+    pub slide: Vec2,
+    spring_cd: f32,
+    /// Which exit you left by.
+    pub reached_exit: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -406,6 +458,9 @@ impl Sim {
         mark(dream.start, 1);
         mark(dream.portal, 1);
         mark(dream.shard, 1);
+        for &c in dream.pieces.iter().chain(dream.exits.iter().map(|e| &e.pos)) {
+            mark(c, 1);
+        }
         for &c in &dream.route {
             if dream.theme.spec().feature == Feature::Sinking {
                 mark(c, 0);
@@ -425,7 +480,12 @@ impl Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
             reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
-            field_age: 9.0, portal_was_open: false, rng, dream, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
+            field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
+            pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
+            visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
+            floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
+            chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
+            dream,
         };
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
@@ -450,7 +510,49 @@ impl Sim {
         self.sigils_taken.iter().all(|s| *s) || self.boss.as_ref().map_or(false, |b| b.dead)
     }
     pub fn sight(&self) -> f32 {
-        self.mods.sight * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+        let mut k = 1.0;
+        if self.dream.theme.spec().feature == Feature::Lanterns {
+            // Deep dark, except near a lantern you have lit.
+            let near = self.dream.lanterns.iter().zip(&self.lit).filter(|(_, l)| **l).map(|(c, _)| (v3(Dream::center(*c), 0.0) - self.p.pos).truncate_xz().length()).fold(99.0f32, f32::min);
+            k = 0.7 + 0.3 * (1.0 - ((near - 6.0) / 6.0).clamp(0.0, 1.0));
+        }
+        self.mods.sight * k * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+    }
+    /// The shard stays sealed until every piece is found.
+    pub fn shard_sealed(&self) -> bool {
+        self.pieces_taken.iter().any(|t| !*t)
+    }
+    /// How much of the dream you have seen (0..1).
+    pub fn explored(&self) -> f32 {
+        (self.seen_floor as f32 / self.floor_total as f32).min(1.0)
+    }
+    pub fn tokens_got(&self) -> usize {
+        self.tokens_taken.iter().filter(|t| **t).count()
+    }
+    pub fn pieces_got(&self) -> usize {
+        self.pieces_taken.iter().filter(|t| **t).count()
+    }
+    pub fn caches_got(&self) -> usize {
+        self.caches_open.iter().filter(|t| **t).count()
+    }
+    /// The lucid chain's dust multiplier.
+    pub fn chain_mult(&self) -> i32 {
+        if self.chain_t > 0.0 { self.chain_n.clamp(1, 5) as i32 } else { 1 }
+    }
+    fn chain(&mut self) {
+        self.chain_n = if self.chain_t > 0.0 { self.chain_n + 1 } else { 1 };
+        self.chain_t = CHAIN_TIME;
+        self.best_chain = self.best_chain.max(self.chain_n);
+    }
+    pub fn exit_pos(&self, i: usize) -> Vec3 {
+        v3(Dream::center(self.dream.exits[i].pos), 0.0)
+    }
+    /// The exit nearest to you.
+    pub fn nearest_exit(&self) -> Option<(usize, f32)> {
+        self.dream.exits.iter().enumerate().map(|(i, e)| (i, (v3(Dream::center(e.pos), 0.0) - self.p.pos).truncate_xz().length())).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+    pub fn belt_at(&self, cx: i32, cz: i32) -> u8 {
+        self.cell_idx(cx, cz).map_or(0, |i| self.dream.belts.get(i).copied().unwrap_or(0))
     }
     fn cell_idx(&self, cx: i32, cz: i32) -> Option<usize> {
         if cx < 0 || cz < 0 || cx >= self.dream.grid.w as i32 || cz >= self.dream.grid.h as i32 {
@@ -649,6 +751,7 @@ impl Sim {
 
         // ---- pickups
         self.update_pickups(dt);
+        self.update_world(dt, feature);
 
         // ---- loop feature
         if feature == Feature::Loop {
@@ -667,9 +770,19 @@ impl Sim {
             self.events.push(Ev::PortalOpen);
         }
         self.portal_was_open = open;
-        if open {
-            let d = (self.p.pos - self.portal_pos()).truncate_xz();
+        let mut at_exit = None;
+        for (i, e) in self.dream.exits.iter().enumerate() {
+            let d = (self.p.pos - v3(Dream::center(e.pos), 0.0)).truncate_xz();
             if d.length() < 1.2 && self.p.pos.y < 1.2 {
+                at_exit = Some(i);
+            }
+        }
+        if self.dream.exits.is_empty() && (self.p.pos - self.portal_pos()).truncate_xz().length() < 1.2 && self.p.pos.y < 1.2 {
+            at_exit = Some(0);
+        }
+        if open {
+            if let Some(i) = at_exit {
+                self.reached_exit = i;
                 self.reached = true;
                 if let Some(l) = self.time_limit {
                     self.stats.time_bonus = self.t <= l;
@@ -685,7 +798,7 @@ impl Sim {
     }
 
     fn reset_positions(&mut self) {
-        let s = self.start_pos();
+        let s = if self.dream.theme.spec().feature == Feature::Loop { self.start_pos() } else { self.checkpoint };
         self.p.pos = s;
         self.p.vy = 0.0;
         self.p.last_safe = s;
@@ -777,7 +890,7 @@ impl Sim {
         if self.p.on_vein {
             mul *= 1.35;
         }
-        if self.p.in_fog {
+        if self.p.in_fog && feature != Feature::Amber {
             mul *= 0.6;
         }
         if feature == Feature::Drift {
@@ -808,14 +921,31 @@ impl Sim {
         if feature == Feature::Gale {
             wv.y += self.gale_push();
         }
+        if feature == Feature::Conveyor && self.p.grounded {
+            let b = self.belt_at(cur.0, cur.1);
+            if b > 0 {
+                let (dx, dz) = DIRS[b as usize - 1];
+                wv += Vec2::new(dx as f32, dz as f32) * 4.2;
+            }
+        }
+        if feature == Feature::Ice && self.p.dash <= 0.0 {
+            // The ice keeps what you had; turning takes a while.
+            let k = if self.p.grounded { 1.0 - (-dt * 1.6).exp() } else { 1.0 - (-dt * 0.6).exp() };
+            self.slide = self.slide.lerp(wv * 1.15, k);
+            wv = self.slide;
+        } else {
+            self.slide = wv;
+        }
         let mut nx = self.p.pos.x + wv.x * dt;
         let mut nz = self.p.pos.z + wv.y * dt;
         // Axis-separated collision against walls and closed gates.
         if self.solid_at(nx, self.p.pos.z, cur) {
             nx = self.p.pos.x;
+            self.slide.x = 0.0;
         }
         if self.solid_at(nx, nz, cur) {
             nz = self.p.pos.z;
+            self.slide.y = 0.0;
         }
         // Falling into the side of a floor tile you are below is not allowed.
         if self.p.pos.y < -0.45 && (self.supported(nx, nz)) && !self.supported(self.p.pos.x, self.p.pos.z) {
@@ -1228,6 +1358,12 @@ impl Sim {
                 continue;
             }
             let mut speed = diff * if self.foes[i].alert > 0.0 { 1.4 } else { 1.0 };
+            if self.dream.theme.spec().feature == Feature::Amber {
+                let (fx, fz) = cell_of(self.foes[i].pos.x, self.foes[i].pos.z);
+                if self.cell_idx(fx, fz).map_or(false, |c| self.dream.fog[c]) {
+                    speed *= 0.3;
+                }
+            }
             if self.foes[i].elite == Elite::Fast {
                 speed *= 1.6;
             }
@@ -1832,7 +1968,7 @@ impl Sim {
 
     fn update_pickups(&mut self, dt: f32) {
         // Shard call drags the shard toward you.
-        if self.call > 0.0 && !self.shard_taken {
+        if self.call > 0.0 && !self.shard_taken && !self.shard_sealed() {
             let to = self.p.pos + Vec3::Y * 0.9 - self.shard_pos;
             if to.length() < 24.0 && to.length() > 0.05 {
                 let step = (to.normalize() * 4.5 * dt).clamp_length_max(to.length());
@@ -1843,7 +1979,7 @@ impl Sim {
                 }
             }
         }
-        if !self.shard_taken && !self.dream.nightmare && self.mods.has_twist(Twist::Echo) {
+        if !self.shard_taken && !self.dream.nightmare && !self.shard_sealed() && self.mods.has_twist(Twist::Echo) {
             if let Some(g) = self.echo_ghost() {
                 if (g + Vec3::Y * 0.9 - self.shard_pos).length() < 0.9 {
                     self.shard_taken = true;
@@ -1851,9 +1987,47 @@ impl Sim {
                 }
             }
         }
-        if !self.shard_taken && !self.dream.nightmare && (self.p.pos + Vec3::Y * 0.9 - self.shard_pos).length() < 1.25 {
+        if !self.shard_taken && !self.dream.nightmare && !self.shard_sealed() && (self.p.pos + Vec3::Y * 0.9 - self.shard_pos).length() < 1.25 {
             self.shard_taken = true;
+            self.chain();
             self.events.push(Ev::Shard);
+        }
+        let here = self.p.pos;
+        let near = |c: Pos, r: f32| (here - v3(Dream::center(c), 0.0)).truncate_xz().length() < r && here.y < 2.5;
+        for i in 0..self.pieces_taken.len() {
+            if !self.pieces_taken[i] && near(self.dream.pieces[i], 1.25) {
+                self.pieces_taken[i] = true;
+                self.chain();
+                self.events.push(Ev::Piece);
+                if !self.shard_sealed() {
+                    self.events.push(Ev::Unsealed);
+                }
+            }
+        }
+        for i in 0..self.caches_open.len() {
+            if !self.caches_open[i] && near(self.dream.caches[i], 1.3) {
+                self.caches_open[i] = true;
+                self.chain();
+                self.events.push(Ev::Cache(i));
+            }
+        }
+        for i in 0..self.tokens_taken.len() {
+            if !self.tokens_taken[i] && near(self.dream.tokens[i], 1.2) {
+                self.tokens_taken[i] = true;
+                self.chain();
+                self.events.push(Ev::Token);
+                if !self.wish_done && self.tokens_taken.iter().all(|t| *t) {
+                    self.wish_done = true;
+                    self.events.push(Ev::Wish);
+                }
+            }
+        }
+        for i in 0..self.lit.len() {
+            if !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
+                self.lit[i] = true;
+                self.checkpoint = v3(Dream::center(self.dream.lanterns[i]), 0.0);
+                self.events.push(Ev::Lantern);
+            }
         }
         for i in 0..self.sigils_taken.len() {
             if !self.sigils_taken[i] {
@@ -1880,9 +2054,98 @@ impl Sim {
         }
     }
 
+    /// Districts, the map, the chain, springs and meteors.
+    fn update_world(&mut self, dt: f32, feature: Feature) {
+        self.chain_t = (self.chain_t - dt).max(0.0);
+        self.spring_cd = (self.spring_cd - dt).max(0.0);
+        let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
+        // Districts: entering one names it and sets your dreamstone.
+        let now = self.dream.districts.iter().position(|d| d.contains((cx, cz)));
+        if now != self.district && self.p.grounded {
+            if let Some(i) = now {
+                if !self.visited[i] {
+                    self.visited[i] = true;
+                    self.events.push(Ev::District(i));
+                }
+                let a = self.dream.districts[i].anchor;
+                let lit_here = self.dream.lanterns.iter().zip(&self.lit).any(|(c, l)| *l && self.dream.districts[i].contains((c.0 as i32, c.1 as i32)));
+                if !lit_here {
+                    self.checkpoint = v3(Dream::center(a), 0.0);
+                }
+            }
+            self.district = now;
+        }
+        // The map fills in as you see it.
+        self.seen_t += dt;
+        if self.seen_t > 0.2 {
+            self.seen_t = 0.0;
+            let r = (self.sight() * 0.9 / CELL).ceil() as i32 + 1;
+            let g = &self.dream.grid;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dz * dz > r * r {
+                        continue;
+                    }
+                    let (x, z) = (cx + dx, cz + dz);
+                    if x < 0 || z < 0 || x >= g.w as i32 || z >= g.h as i32 {
+                        continue;
+                    }
+                    let i = z as usize * g.w + x as usize;
+                    if !self.seen[i] {
+                        self.seen[i] = true;
+                        if g.cells[i] == Cell::Floor {
+                            self.seen_floor += 1;
+                        }
+                    }
+                }
+            }
+            if !self.mapped && self.explored() >= 0.95 && !self.dream.nightmare {
+                self.mapped = true;
+                self.events.push(Ev::Mapped);
+            }
+        }
+        // Springs throw you up.
+        if feature == Feature::Bounce && self.p.grounded && self.spring_cd <= 0.0 {
+            let here = self.p.pos;
+            if self.dream.springs.iter().any(|c| (here - v3(Dream::center(*c), 0.0)).truncate_xz().length() < 0.9) {
+                self.p.vy = JUMP_V * 1.75 * self.mods.jump;
+                self.p.grounded = false;
+                self.p.coyote = 0.0;
+                self.spring_cd = 0.6;
+                self.events.push(Ev::Spring);
+            }
+        }
+        // Meteors: a shadow grows where you stand, then it lands.
+        if feature == Feature::Meteors && !self.dream.nightmare {
+            self.meteor_t += dt;
+            let every = (3.6 - self.dream.depth as f32 * 0.08).max(1.8);
+            if self.meteor_t >= every {
+                self.meteor_t = 0.0;
+                let a = self.rng.f() * std::f32::consts::TAU;
+                let r = self.rng.f() * 3.0;
+                let lead = Vec3::new(self.p.dir.x, 0.0, self.p.dir.y) * if self.p.moving { 2.5 } else { 0.0 };
+                let at = self.p.pos + lead + Vec3::new(a.cos() * r, 0.0, a.sin() * r);
+                self.meteors.push(Meteor { pos: Vec3::new(at.x, 0.0, at.z), t: 1.6 });
+            }
+            let mut i = 0;
+            while i < self.meteors.len() {
+                self.meteors[i].t -= dt;
+                if self.meteors[i].t <= 0.0 {
+                    let m = self.meteors.swap_remove(i);
+                    self.events.push(Ev::Meteor);
+                    if (m.pos - self.p.pos).truncate_xz().length() < 1.5 && self.p.pos.y < 1.2 {
+                        self.damage(m.pos);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
     /// Is the shard worth drawing through the walls right now?
     pub fn shard_visible_far(&self) -> bool {
-        if self.shard_taken {
+        if self.shard_taken || self.shard_sealed() {
             return false;
         }
         let d = (self.shard_pos - self.p.pos).length();

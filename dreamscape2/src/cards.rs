@@ -64,6 +64,23 @@ impl Attribute {
             Theme::GaleTerraces => Gale,
             Theme::HallOfDoors => Hinge,
             Theme::InverseGarden => Root,
+            Theme::EndlessMall | Theme::ClosedThemePark => Static,
+            Theme::GrandmothersHouse | Theme::Dollhouse => Velvet,
+            Theme::SchoolAtNight | Theme::ExamHall => Hour,
+            Theme::FrozenLake | Theme::SnowGlobe => Glass,
+            Theme::BouncyCastle | Theme::CarnivalAfterHours | Theme::GiantsBedroom => Jest,
+            Theme::MeteorDesert | Theme::VolcanoHeart => Rust,
+            Theme::AmberMuseum | Theme::Clocktower => Hour,
+            Theme::SunkenCity | Theme::GlowingReef | Theme::LighthouseCoast => Tide,
+            Theme::EndlessTrain => Coil,
+            Theme::CandyWorks | Theme::WeddingCake => Bloom,
+            Theme::CloudKingdom | Theme::RainyRooftops => Aether,
+            Theme::HospitalOfEchoes => Trace,
+            Theme::Observatory | Theme::DriftingStation => Lumen,
+            Theme::HauntedBallroom => Chord,
+            Theme::PaperTown => Blank,
+            Theme::ImpossibleStairs => Halo,
+            Theme::DesertOfDoors => Hinge,
         }
     }
 
@@ -384,8 +401,12 @@ mod tests {
 
     #[test]
     fn every_theme_has_a_power_and_a_distinct_attribute() {
+        // The first twenty-five dreams each have their own attribute; the newer ones share theirs.
         let mut seen = vec![];
         for t in crate::dream::ALL_THEMES {
+            let _ = power(t);
+        }
+        for t in crate::dream::ALL_THEMES.iter().copied().take(25) {
             assert!(!seen.contains(&Attribute::of(t)));
             seen.push(Attribute::of(t));
             let _ = power(t);

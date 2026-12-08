@@ -57,6 +57,9 @@ impl Camera {
     }
 }
 
+/// Exit colours, so you can tell them apart across the dream.
+pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
+
 pub struct Scene {
     pub gfx: Gfx,
     pub fx: Vec<Fx>,
@@ -101,6 +104,18 @@ impl Scene {
             Ev::Land => self.burst(sim.p.pos + Vec3::Y * 0.1, [0.8, 0.8, 0.9], 6, 2.0, 3),
             Ev::Shard => self.burst(p, [0.5, 1.0, 1.0], 28, 5.0, 4),
             Ev::Sigil => self.burst(p, [1.0, 0.4, 0.4], 22, 5.0, 5),
+            Ev::Piece => self.burst(p, [0.6, 1.0, 1.0], 22, 5.0, 14),
+            Ev::Unsealed => {
+                if let Some(h) = sim.dream.hub {
+                    let (x, z) = Dream::center(h);
+                    self.burst(Vec3::new(x, 1.5, z), [0.8, 0.6, 1.0], 40, 7.0, 15);
+                }
+            }
+            Ev::Cache(_) => self.burst(p, [1.0, 0.85, 0.3], 30, 5.5, 16),
+            Ev::Token => self.burst(p, acc, 14, 3.5, 17),
+            Ev::Wish => self.burst(p, acc, 40, 6.0, 18),
+            Ev::Lantern => self.burst(p + Vec3::Y, [1.0, 0.8, 0.4], 18, 3.0, 19),
+            Ev::Spring => self.burst(sim.p.pos, [1.0, 1.0, 1.0], 10, 3.0, 20),
             Ev::Kill => self.burst(p + Vec3::Z * -1.0, [0.8, 0.5, 1.0], 20, 4.5, 6),
             Ev::StrikeHit => self.burst(p, [1.0, 1.0, 0.6], 8, 4.0, 7),
             Ev::Ability(_) => self.burst(p, acc, 16, 3.5, 8),
@@ -145,7 +160,15 @@ impl Scene {
         let mut lights = vec![];
         lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], 0.9)));
         if !sim.shard_taken {
-            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, [0.3, 0.9, 1.0]));
+            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, if sim.shard_sealed() { [0.8, 0.6, 1.0] } else { [0.3, 0.9, 1.0] }));
+        }
+        for (i, c) in sim.dream.lanterns.iter().enumerate() {
+            if sim.lit[i] {
+                let (x, z) = Dream::center(*c);
+                if (Vec3::new(x, 0.0, z) - sim.p.pos).length() < 30.0 {
+                    lights.push((Vec3::new(x, 2.6, z), 12.0, [1.0, 0.8, 0.45]));
+                }
+            }
         }
         if sim.portal_open() {
             lights.push((sim.portal_pos() + Vec3::Y * 1.5, 10.0, if sim.dream.nightmare { [1.0, 0.8, 0.5] } else { [0.6, 0.9, 1.0] }));
@@ -321,8 +344,12 @@ impl Scene {
                             emis = 0.35 + 0.2 * (t * 2.0 + cx as f32).sin();
                         }
                         if sim.dream.fog[idx] {
-                            col = mix(col, [0.55, 0.2, 0.75], 0.6);
-                            emis = 0.2;
+                            col = if feature == Feature::Amber { mix(col, [1.0, 0.65, 0.15], 0.7) } else { mix(col, [0.55, 0.2, 0.75], 0.6) };
+                            emis = if feature == Feature::Amber { 0.45 } else { 0.2 };
+                        }
+                        if feature == Feature::Ice {
+                            col = mix(col, [0.9, 0.97, 1.0], 0.35);
+                            emis += 0.08;
                         }
                         if feature == Feature::Beat || spec.mood.bpm > 0.0 {
                             let ph = (t * spec.mood.bpm.max(1.0) / 60.0 + (cx + cz) as f32 * 0.1).fract();
@@ -512,7 +539,17 @@ impl Scene {
     fn draw_objects(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, dream_t: f32) {
         let g = &self.gfx;
         // Shard: seen through the dark from afar.
-        if !sim.shard_taken && !sim.dream.nightmare {
+        if !sim.shard_taken && !sim.dream.nightmare && sim.shard_sealed() {
+            // The sealed shard: dim, caged in turning rings.
+            let p = sim.shard_pos + Vec3::Y * (1.2 + 0.15 * (t * 2.0).sin());
+            g.set_fog_cap(gl, 0.35);
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.78, 0.0), &Look::glow([0.55, 0.45, 0.8], 0.6));
+            for k in 0..3 {
+                let a = t * (0.6 + k as f32 * 0.3);
+                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.8, 0.6, 1.0], 1.0));
+            }
+            g.set_fog_cap(gl, 1.0);
+        } else if !sim.shard_taken && !sim.dream.nightmare {
             let p = sim.shard_pos + Vec3::Y * (0.15 * (t * 2.0).sin());
             if sim.shard_visible_far() {
                 g.set_fog_cap(gl, 0.25);
@@ -535,11 +572,13 @@ impl Scene {
             g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([1.0, 0.25, 0.25], 1.5));
             g.set_fog_cap(gl, 1.0);
         }
-        // Portal.
-        let pp = sim.portal_pos();
+        self.draw_open_world(gl, sim, spec, t);
+        // Portals: one for every exit.
         let open = sim.portal_open();
-        let wake = !sim.dream.nightmare && false;
-        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else if wake { [1.0, 1.0, 1.0] } else { [0.6, 0.95, 1.0] } } else { [0.35, 0.1, 0.12] };
+        let n_exits = sim.dream.exits.len().max(1);
+        for ei in 0..n_exits {
+        let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
         for k in 0..8 {
@@ -553,12 +592,144 @@ impl Scene {
             g.set_blend(gl, false);
         }
         g.set_fog_cap(gl, 1.0);
+        }
         // Calm motes.
         for m in &sim.motes {
             let y = 0.9 + (t * 2.0 + m.pos.x).sin() * 0.2;
             g.draw(gl, Mesh::Sphere, &xform(Vec3::new(m.pos.x, y, m.pos.z), Vec3::splat(0.45)), &Look::glow([0.6, 0.85, 1.0], 1.4));
         }
         let _ = (spec, dream_t);
+    }
+
+    /// The beacon, pieces, caches, wish tokens, springs, walkways, lanterns and meteors.
+    fn draw_open_world(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+        let g = &self.gfx;
+        let pp = sim.p.pos;
+        let near = |c: Pos, r: f32| {
+            let (x, z) = Dream::center(c);
+            (Vec3::new(x, 0.0, z) - pp).length() < r
+        };
+        let at = |c: Pos, y: f32| {
+            let (x, z) = Dream::center(c);
+            Vec3::new(x, y, z)
+        };
+        let far = sim.sight() * 1.4 + 6.0;
+        // The beacon: seen from anywhere in the dream.
+        if let Some(h) = sim.dream.hub {
+            let c = at(h, 0.0);
+            let col = if sim.shard_taken { [0.6, 0.6, 0.7] } else if sim.shard_sealed() { [0.85, 0.6, 1.0] } else { [0.5, 1.0, 1.0] };
+            g.set_fog_cap(gl, 0.2);
+            for k in 0..4 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.785;
+                let o = Vec3::new(a.cos() * 4.2, 0.0, a.sin() * 4.2);
+                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(spec.wall, 1.1), 0.2 + spec.mood.glow * 0.3));
+                g.draw(gl, Mesh::Sphere, &xform(c + o + Vec3::Y * (6.4 + 0.2 * (t * 2.0 + k as f32).sin()), Vec3::splat(0.5)), &Look::glow(col, 1.6));
+            }
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(c + Vec3::Y * 20.0, Vec3::new(0.9, 40.0, 0.9)), &Look::glow(col, 1.5).alpha(0.32));
+            g.draw(gl, Mesh::Torus, &xform_rot(c + Vec3::Y * 0.1, Vec3::new(7.0, 7.0, 0.3), t * 0.2, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 1.2).alpha(0.6));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Shard pieces: small, bright, each with a thread of light.
+        for (i, c) in sim.dream.pieces.iter().enumerate() {
+            if sim.pieces_taken[i] {
+                continue;
+            }
+            let p = at(*c, 1.0 + 0.2 * (t * 2.5 + i as f32).sin());
+            g.set_fog_cap(gl, 0.35);
+            g.draw(gl, Mesh::Octahedron, &xform_rot(p, Vec3::new(0.45, 0.7, 0.45), t * 2.0 + i as f32, 0.0, 0.0), &Look::glow([0.6, 1.0, 1.0], 1.7));
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 10.0, Vec3::new(0.12, 20.0, 0.12)), &Look::glow([0.6, 1.0, 1.0], 1.4).alpha(0.3));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Memory caches: a little chest that hums.
+        for (i, c) in sim.dream.caches.iter().enumerate() {
+            if !near(*c, far) {
+                continue;
+            }
+            let p = at(*c, 0.0);
+            if sim.caches_open[i] {
+                g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * 0.25, Vec3::new(0.9, 0.5, 0.7)), &Look::flat([0.35, 0.3, 0.25]));
+                continue;
+            }
+            let bob = 0.06 * (t * 3.0 + i as f32).sin();
+            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.35 + bob), Vec3::new(1.0, 0.7, 0.8)), &Look::glow([0.95, 0.7, 0.25], 0.5));
+            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.78 + bob), Vec3::new(1.06, 0.18, 0.86)), &Look::glow([1.0, 0.85, 0.4], 1.2));
+            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.4 + bob) + Vec3::Z * 0.42, Vec3::splat(0.18)), &Look::glow([1.0, 1.0, 0.8], 1.6));
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.05, Vec3::new(2.0 + 0.2 * (t * 2.0).sin(), 2.0, 0.2), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow([1.0, 0.8, 0.3], 1.2).alpha(0.6));
+            g.set_blend(gl, false);
+        }
+        // The wish: the dream's own little things, in its accent colour.
+        for (i, c) in sim.dream.tokens.iter().enumerate() {
+            if sim.tokens_taken[i] || !near(*c, far) {
+                continue;
+            }
+            let p = at(*c, 1.0 + 0.25 * (t * 2.0 + i as f32 * 1.3).sin());
+            g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(0.9, 0.9, 0.25), t * 1.6 + i as f32, 0.3, 0.0), &Look::glow(spec.accent, 1.4));
+            g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(0.3)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 1.6));
+        }
+        // Springs.
+        for (i, c) in sim.dream.springs.iter().enumerate() {
+            if !near(*c, far) {
+                continue;
+            }
+            let p = at(*c, 0.0);
+            let squash = 1.0 + 0.15 * (t * 5.0 + i as f32).sin();
+            g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.15, Vec3::new(1.5, 0.3 * squash, 1.5)), &Look::glow(spec.accent, 1.0));
+            g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.35 * squash, Vec3::new(1.6, 1.6, 0.35), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow([1.0, 1.0, 1.0], 1.2));
+        }
+        // Walkways: chevrons sliding along.
+        if spec.feature == Feature::Conveyor {
+            let grid = &sim.dream.grid;
+            let pc = cell_of(pp.x, pp.z);
+            let rad = (far / CELL) as i32;
+            for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
+                for cx in (pc.0 - rad).max(0)..=(pc.0 + rad).min(grid.w as i32 - 1) {
+                    let b = sim.belt_at(cx, cz);
+                    if b == 0 {
+                        continue;
+                    }
+                    let (dx, dz) = DIRS[b as usize - 1];
+                    let d = Vec3::new(dx as f32, 0.0, dz as f32);
+                    let (wx, wz) = Dream::center((cx as usize, cz as usize));
+                    let yaw = (dx as f32).atan2(-(dz as f32));
+                    g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.02, wz), Vec3::new(CELL * 0.9, 0.06, CELL * 0.9)), &Look::glow(scale3(spec.accent, 0.5), 0.2));
+                    for k in 0..2 {
+                        let f = ((t * 1.2 + k as f32 * 0.5) % 1.0) - 0.5;
+                        let p = Vec3::new(wx, 0.08, wz) + d * f * CELL;
+                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(0.7, 0.5, 0.25), -yaw, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(spec.accent, 1.3));
+                    }
+                }
+            }
+        }
+        // Lanterns.
+        for (i, c) in sim.dream.lanterns.iter().enumerate() {
+            if !near(*c, far + 10.0) {
+                continue;
+            }
+            let p = at(*c, 0.0);
+            let lit = sim.lit[i];
+            g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.2, Vec3::new(0.16, 2.4, 0.16)), &Look::flat([0.2, 0.18, 0.16]));
+            g.set_fog_cap(gl, if lit { 0.3 } else { 1.0 });
+            g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 2.55, Vec3::new(0.55, 0.6, 0.55), t * 0.3, 0.0, 0.0), &if lit { Look::glow([1.0, 0.85, 0.45], 1.8) } else { Look::flat([0.3, 0.28, 0.25]) });
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Meteors: a shadow first, then fire from the sky.
+        if !sim.meteors.is_empty() {
+            g.set_blend(gl, true);
+            for m in &sim.meteors {
+                let k = 1.0 - m.t / 1.6;
+                g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(m.pos.x, 0.05, m.pos.z), Vec3::new(3.0 * (0.4 + 0.6 * k), 0.04, 3.0 * (0.4 + 0.6 * k))), &Look::glow([0.9, 0.2, 0.1], 0.6 + k).alpha(0.35 + 0.4 * k));
+            }
+            g.set_blend(gl, false);
+            for m in &sim.meteors {
+                let y = m.t / 1.6 * 16.0;
+                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(m.pos.x, y + 0.5, m.pos.z), Vec3::splat(0.9)), &Look::glow([1.0, 0.6, 0.2], 2.0));
+            }
+        }
     }
 
     fn draw_foes(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {

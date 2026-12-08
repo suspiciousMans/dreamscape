@@ -97,6 +97,10 @@ pub struct Flow {
     /// The note just found: (title, body).
     pub note_found: Option<(String, String)>,
     pub memory_dreamer: u32,
+    /// The dream the exit you took leads to.
+    pub chosen_next: Option<Theme>,
+    /// The last dream's rating: (letter, dust).
+    pub last_rating: Option<(&'static str, i32)>,
 }
 
 impl Flow {
@@ -111,6 +115,7 @@ impl Flow {
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
+            chosen_next: None, last_rating: None,
         }
     }
 
@@ -270,6 +275,7 @@ impl Flow {
         for s in &sim.dream.spawns {
             self.save.booklet.note_foe(s.kind);
         }
+        let discovered = self.save.booklet.seen_dream(theme).is_none();
         self.save.booklet.note_dream(theme, depth);
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
@@ -280,6 +286,27 @@ impl Flow {
         self.sfx.push(Sfx::Descend);
         let sub = if twists.is_empty() { line } else { format!("{} — {}", twists.iter().map(|t| t.name()).collect::<Vec<_>>().join(" + "), twists[0].blurb()) };
         self.toast(format!("DEPTH {depth}: {name}"), sub, 4.5);
+        {
+            let d = &self.sim.as_ref().unwrap().dream;
+            let size = d.size;
+            let wish = theme.wish();
+            let n_tok = d.tokens.len();
+            let what = if d.pieces.is_empty() {
+                format!("{} · wish: gather {n_tok} {wish}", theme.spec().name)
+            } else {
+                format!("{} · {} districts · {} shard pieces · wish: {n_tok} {wish}", theme.spec().name, d.districts.len(), d.pieces.len())
+            };
+            if !d.nightmare {
+                self.toast(size.name(), what, 4.5);
+            }
+        }
+        if discovered && !nightmare {
+            let seen = crate::dream::ALL_THEMES.iter().filter(|t| self.save.booklet.seen_dream(**t).is_some()).count();
+            if let Some(run) = self.run.as_mut() {
+                run.dust_bonus += 5;
+            }
+            self.toast("NEW DREAM DISCOVERED", format!("{} · {seen}/{} in your atlas · +5 dust", theme.spec().name, crate::dream::ALL_THEMES.len()), 4.0);
+        }
         // The first time you meet a kind of foe, it is explained.
         let kinds: Vec<FoeKind> = self.sim.as_ref().unwrap().dream.spawns.iter().map(|s| s.kind).collect();
         for k in kinds {
@@ -373,6 +400,52 @@ impl Flow {
                     self.toast("A SIGIL", format!("{n} / 3"), 2.0);
                 }
                 Ev::Saved => self.toast("ANCHORED", "The dream anchor held.", 2.5),
+                Ev::Piece => {
+                    let sim = self.sim.as_ref().unwrap();
+                    let (got, n) = (sim.pieces_got(), sim.dream.pieces.len());
+                    let mult = sim.chain_mult();
+                    run.dust_bonus += 3 * mult;
+                    let sub = if got < n { "The seal at the beacon weakens." } else { "" };
+                    self.toast(format!("A SHARD PIECE  {got} / {n}"), sub, 2.8);
+                }
+                Ev::Unsealed => self.toast("THE SEAL BREAKS", "The shard at the beacon is free. Go and take it.", 3.5),
+                Ev::Cache(i) => self.open_cache(i),
+                Ev::Token => {
+                    let sim = self.sim.as_ref().unwrap();
+                    let (got, n) = (sim.tokens_got(), sim.dream.tokens.len());
+                    let mult = sim.chain_mult();
+                    run.dust_bonus += mult;
+                    if got < n {
+                        self.toast(format!("{}  {got} / {n}", sim.dream.theme.wish()), if mult > 1 { format!("+{mult} dust · lucid chain x{mult}") } else { "+1 dust".into() }, 1.8);
+                    }
+                }
+                Ev::Wish => {
+                    let sim = self.sim.as_ref().unwrap();
+                    let pay = sim.dream.size.pay();
+                    let wish = sim.dream.theme.wish();
+                    let dust = 8 * pay * sim.chain_mult().min(2);
+                    run.dust_bonus += dust;
+                    let mut sub = format!("All the {} are found. +{dust} dust", wish.to_lowercase());
+                    if pay >= 3 {
+                        self.save.tickets.earn(1);
+                        sub.push_str(" and a ticket");
+                    }
+                    self.toast("WISH GRANTED", sub, 3.5);
+                }
+                Ev::District(i) => {
+                    let sim = self.sim.as_ref().unwrap();
+                    let name = sim.dream.districts[i].name.clone();
+                    let (seen, n) = (sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len());
+                    if self.dream_clock > 1.0 {
+                        self.toast(name, format!("district {seen} / {n} · your dreamstone is here now"), 2.5);
+                    }
+                }
+                Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
+                Ev::Mapped => {
+                    let pay = self.sim.as_ref().unwrap().dream.size.pay();
+                    run.dust_bonus += 5 * pay;
+                    self.toast("THE DREAM IS MAPPED", format!("You have seen all of it. +{} dust", 5 * pay), 3.0);
+                }
                 Ev::Reached => reached = true,
                 _ => {}
             }
@@ -382,6 +455,9 @@ impl Flow {
         }
         self.sync_hand();
         if reached {
+            if let Some(sim) = self.sim.as_ref() {
+                self.chosen_next = sim.dream.exits.get(sim.reached_exit).map(|e| e.theme);
+            }
             self.on_reached();
         }
     }
@@ -394,6 +470,24 @@ impl Flow {
         let kills = sim.stats.kills;
         let pct = self.hand_rank.pct();
         let clean_dream = self.sim.as_ref().map_or(false, |s| s.stats.hits == 0);
+        let rating = self.sim.as_ref().filter(|s| !s.dream.nightmare).map(|s| dream_rating(s));
+        if let Some(sim) = self.sim.as_ref() {
+            let pct = (sim.explored() * 100.0).round() as u32;
+            let e = self.save.booklet.atlas.entry(format!("{:?}", sim.dream.theme)).or_insert(0);
+            *e = (*e).max(pct);
+        }
+        self.last_rating = rating;
+        if let Some((letter, dust)) = rating {
+            if let Some(run) = self.run.as_mut() {
+                run.dust_bonus += dust;
+            }
+            let sim = self.sim.as_ref().unwrap();
+            self.toast(
+                format!("DREAM RATING: {letter}"),
+                format!("explored {:.0}% · caches {}/{} · wish {}/{} · +{dust} dust", sim.explored() * 100.0, sim.caches_got(), sim.dream.caches.len(), sim.tokens_got(), sim.dream.tokens.len()),
+                4.0,
+            );
+        }
         self.save.clean.dream(if clean_dream { 0 } else { 1 });
         let run = self.run.as_mut().unwrap();
         if self.deck.is_some() {
@@ -458,6 +552,39 @@ impl Flow {
             self.set_screen(Screen::Ending);
         } else {
             self.set_screen(Screen::Pick);
+        }
+    }
+
+    /// A memory cache: a roll of the dice, read out loud.
+    fn open_cache(&mut self, i: usize) {
+        let (mult, seed) = {
+            let sim = self.sim.as_ref().unwrap();
+            (sim.chain_mult(), sim.dream.seed ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9))
+        };
+        let mut r = Rng::new(seed ^ self.rng.next_u64());
+        let roll = r.f();
+        let run = self.run.as_mut().unwrap();
+        let chain = if mult > 1 { format!(" · lucid chain x{mult}") } else { String::new() };
+        if roll < 0.03 {
+            let dust = 50 * mult;
+            run.dust_bonus += dust;
+            self.toast("JACKPOT MEMORY", format!("+{dust} dust{chain}"), 3.5);
+        } else if roll < 0.15 {
+            let dust = (15 + r.below(6) as i32) * mult;
+            run.dust_bonus += dust;
+            self.save.tickets.earn(1);
+            self.toast("A RARE MEMORY", format!("a dream ticket and +{dust} dust{chain}"), 3.0);
+        } else if roll < 0.40 {
+            let dust = (10 + r.below(7) as i32) * mult;
+            run.dust_bonus += dust;
+            let sim = self.sim.as_mut().unwrap();
+            let healed = sim.p.nerve < sim.mods.nerve_max;
+            sim.p.nerve = (sim.p.nerve + 1).min(sim.mods.nerve_max);
+            self.toast("AN UNCOMMON MEMORY", format!("+{dust} dust{}{chain}", if healed { " and a breath of nerve" } else { "" }), 2.6);
+        } else {
+            let dust = (4 + r.below(5) as i32) * mult;
+            run.dust_bonus += dust;
+            self.toast("A MEMORY", format!("+{dust} dust{chain}"), 2.2);
         }
     }
 
@@ -606,7 +733,7 @@ impl Flow {
         let after_nightmare = Run::is_nightmare_depth(run.depth);
         run.depth += 1;
         let mut r = Rng::new(run.dream_seed() ^ 0xE7E7);
-        let mut theme = next_theme(run.theme, &mut r);
+        let mut theme = self.chosen_next.take().unwrap_or_else(|| next_theme(run.theme, &mut r));
         if run.stats.deeper > 0 && r.chance(0.18) {
             theme = Theme::WhiteDissolve;
         }
@@ -866,8 +993,13 @@ mod tests {
         assert_eq!(f.run.as_ref().unwrap().rerolls, 0);
         f.reroll();
         assert!(f.sfx.contains(&Sfx::Deny), "no second reroll");
+        let before = f.run.as_ref().unwrap().dust_bonus;
+        let discovered = f.save.booklet.seen_dream(f.next_theme).is_none();
         f.skip_pick();
-        assert_eq!(f.run.as_ref().unwrap().dust_bonus, 5);
+        // Skipping pays 5; the next dream may also be a new discovery (+5).
+        let gained = f.run.as_ref().unwrap().dust_bonus - before;
+        assert!(gained == 5 || gained == 10, "skip paid {gained}");
+        let _ = discovered;
         assert_eq!(f.screen, Screen::Playing);
     }
 
@@ -993,4 +1125,28 @@ mod tests {
         c.code_buf = "00000".into();
         assert!(!c.start_from_code() && !c.code_msg.is_empty() && c.run.is_none());
     }
+}
+
+
+/// How well a dream was lived: a letter and the dust it pays.
+pub fn dream_rating(s: &Sim) -> (&'static str, i32) {
+    let frac = |a: usize, b: usize| if b == 0 { 1.0 } else { a as f32 / b as f32 };
+    let score = s.explored() * 35.0
+        + frac(s.caches_got(), s.dream.caches.len()) * 20.0
+        + frac(s.tokens_got(), s.dream.tokens.len()) * 20.0
+        + if s.shard_taken { 15.0 } else { 0.0 }
+        + if s.stats.hits == 0 { 10.0 } else { (10.0 - s.stats.hits as f32 * 3.0).max(0.0) };
+    let pay = s.dream.size.pay();
+    let (l, d) = if score >= 90.0 {
+        ("S", 12)
+    } else if score >= 72.0 {
+        ("A", 8)
+    } else if score >= 52.0 {
+        ("B", 5)
+    } else if score >= 32.0 {
+        ("C", 2)
+    } else {
+        ("D", 0)
+    };
+    (l, d * pay)
 }

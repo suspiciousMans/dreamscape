@@ -161,13 +161,51 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let have = i < run.shards;
         diamond(p, c, 8.0 * u, if have { CYAN } else { a(CYAN, 0.15) }, Some(a(CYAN, 0.6)));
     }
-    if !sim.shard_taken && !sim.dream.nightmare {
-        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, "shard in this dream", 18.0 * u, a(CYAN, 0.7));
+    if !sim.shard_taken && !sim.dream.nightmare && sim.shard_sealed() {
+        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, &format!("shard pieces {}/{} · the shard is sealed at the beacon", sim.pieces_got(), sim.dream.pieces.len()), 18.0 * u, a(CYAN, 0.8));
+    } else if !sim.shard_taken && !sim.dream.nightmare {
+        let s = if sim.dream.hub.is_some() { "the seal is broken: take the shard at the beacon" } else { "shard in this dream" };
+        text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, s, 18.0 * u, a(CYAN, 0.8));
     } else if sim.dream.nightmare {
         let n = sim.sigils_taken.iter().filter(|s| **s).count();
         text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, &format!("sigils {n}/{}", sim.sigils_taken.len()), 20.0 * u, a(RED, 0.9));
     } else {
         text(p, Pos2::new(36.0 * u, shards_y + 26.0 * u), Align2::LEFT_TOP, "find the portal", 18.0 * u, a(ink, 0.7));
+    }
+    // What this dream holds: the wish, the caches, how much is seen.
+    if !sim.dream.nightmare {
+        let y0 = shards_y + 48.0 * u;
+        let rows = [
+            (format!("wish · {} {}/{}", spec_wish(sim), sim.tokens_got(), sim.dream.tokens.len()), if sim.wish_done { GOLD } else { rgb(spec.accent) }),
+            (format!("memory caches {}/{}", sim.caches_got(), sim.dream.caches.len()), a(GOLD, 0.85)),
+            (format!("explored {:.0}%{}", sim.explored() * 100.0, if sim.dream.districts.is_empty() { String::new() } else { format!(" · districts {}/{}", sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len()) }), a(ink, 0.75)),
+        ];
+        for (i, (s, c)) in rows.iter().enumerate() {
+            text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
+        }
+        minimap(p, m, sim, t, ink);
+    }
+    // The lucid chain: quick pickups multiply dust.
+    if sim.chain_t > 0.0 && sim.chain_n >= 2 {
+        let k = sim.chain_t / crate::sim::CHAIN_TIME;
+        let c = Pos2::new(m.w * 0.5, m.h - 210.0 * u);
+        let pulse = 1.0 + 0.08 * (t * 10.0).sin() * k;
+        text(p, c, Align2::CENTER_BOTTOM, &format!("LUCID CHAIN x{}", sim.chain_mult()), 26.0 * u * pulse, a(GOLD, 0.5 + 0.5 * k));
+        bar(p, Rect::from_center_size(c + Vec2::new(0.0, 8.0 * u), Vec2::new(150.0 * u, 6.0 * u)), k, GOLD, a(PAPER, 0.1));
+    }
+    // Near an exit: where it leads.
+    if let Some((i, d)) = sim.nearest_exit() {
+        if d < 11.0 && !sim.dream.nightmare {
+            let e = sim.dream.exits[i];
+            let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
+            let col = crate::scene::EXIT_COLORS[i % 3];
+            let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 250.0 * u), Vec2::new(520.0 * u, 54.0 * u));
+            p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.8));
+            p.rect_stroke(r, 4.0, Stroke::new(2.0 * u, rgb(col)));
+            text(p, r.center_top() + Vec2::new(0.0, 4.0 * u), Align2::CENTER_TOP, &format!("THIS WAY: {}", e.theme.spec().name.to_uppercase()), 22.0 * u, rgb(col));
+            let seen = f.save.booklet.seen_dream(e.theme).is_some();
+            text(p, r.center_bottom() - Vec2::new(0.0, 4.0 * u), Align2::CENTER_BOTTOM, &format!("{} · {}", size.name().to_lowercase(), if seen { "you have been there" } else { "never dreamed before" }), 17.0 * u, a(PAPER, 0.8));
+        }
     }
     // The eye watches from the top, and says something in the first moments.
     pixel_eye(p, Pos2::new(m.w * 0.5, 30.0 * u), 3.4 * u, t, Color32::from_rgb(130, 20, 255));
@@ -275,8 +313,15 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         text(p, Pos2::new(m.w - 36.0 * u, 58.0 * u), Align2::RIGHT_TOP, "FLOATING", 20.0 * u, CYAN);
     }
     // Direction hint: an arrow toward the portal once it is open and there is nothing else to do.
-    if sim.portal_open() && (sim.shard_taken || sim.dream.nightmare) {
-        let to = Vec2::new(sim.portal_pos().x - sim.p.pos.x, sim.portal_pos().z - sim.p.pos.z);
+    let goal = if !sim.shard_taken && !sim.dream.nightmare && !sim.shard_sealed() && sim.dream.hub.is_some() {
+        Some(sim.shard_pos)
+    } else if sim.portal_open() && (sim.shard_taken || sim.dream.nightmare) {
+        Some(sim.nearest_exit().map_or(sim.portal_pos(), |(i, _)| sim.exit_pos(i)))
+    } else {
+        None
+    };
+    if let Some(gp) = goal {
+        let to = Vec2::new(gp.x - sim.p.pos.x, gp.z - sim.p.pos.z);
         if to.length() > 8.0 {
             let d = to.normalized();
             let c = Pos2::new(m.w * 0.5, m.h * 0.5) + Vec2::new(d.x, d.y * 0.6) * m.h * 0.38;
@@ -1193,4 +1238,87 @@ pub fn draw_ending(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         text(p, Pos2::new(m.w * 0.5, m.h - 70.0 * u), Align2::CENTER_BOTTOM, "if the dark feels heavy off-screen too, talk to someone you trust. you are not alone in it.", 22.0 * u, a(PAPER, 0.8 * k));
         text(p, Pos2::new(m.w * 0.5, m.h - 34.0 * u), Align2::CENTER_BOTTOM, "ENTER wake up", 24.0 * u, a(GOLD, k));
     }
+}
+
+
+fn spec_wish(sim: &crate::sim::Sim) -> &'static str {
+    sim.dream.theme.wish()
+}
+
+/// The map in the corner: what you have seen, and what you have seen in it.
+fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32, ink: Color32) {
+    use crate::dream::Cell;
+    let u = m.u;
+    let g = &sim.dream.grid;
+    let side = if sim.dream.districts.is_empty() { 150.0 } else { 210.0 } * u;
+    let cs = side / g.w.max(g.h) as f32;
+    let origin = Pos2::new(m.w - 36.0 * u - g.w as f32 * cs, 92.0 * u);
+    let frame = Rect::from_min_size(origin - Vec2::splat(6.0 * u), Vec2::new(g.w as f32 * cs, g.h as f32 * cs) + Vec2::splat(12.0 * u));
+    p.rect_filled(frame, 4.0, a(Color32::from_rgb(8, 6, 18), 0.62));
+    p.rect_stroke(frame, 4.0, Stroke::new(1.0 * u, a(ink, 0.35)));
+    let cell = |x: usize, z: usize| Rect::from_min_size(origin + Vec2::new(x as f32 * cs, z as f32 * cs), Vec2::splat(cs.max(1.0)));
+    let floor_c = a(PAPER, 0.42);
+    let wall_c = a(PAPER, 0.12);
+    for z in 0..g.h {
+        for x in 0..g.w {
+            let i = z * g.w + x;
+            if !sim.seen[i] {
+                continue;
+            }
+            match g.cells[i] {
+                Cell::Floor => {
+                    p.rect_filled(cell(x, z), 0.0, floor_c);
+                }
+                Cell::Wall => {
+                    p.rect_filled(cell(x, z), 0.0, wall_c);
+                }
+                Cell::Void => {}
+            }
+        }
+    }
+    let dot = |c: crate::dream::Pos, r: f32, col: Color32| {
+        let pc = origin + Vec2::new((c.0 as f32 + 0.5) * cs, (c.1 as f32 + 0.5) * cs);
+        p.circle_filled(pc, r * u, col);
+    };
+    let seen = |c: crate::dream::Pos| sim.seen[c.1 * g.w + c.0];
+    let blink = 0.6 + 0.4 * (t * 4.0).sin();
+    if let Some(h) = sim.dream.hub {
+        // The beacon is always on the map.
+        let col = if sim.shard_sealed() { Color32::from_rgb(210, 150, 255) } else { CYAN };
+        diamond(p, origin + Vec2::new((h.0 as f32 + 0.5) * cs, (h.1 as f32 + 0.5) * cs), 6.0 * u, a(col, if sim.shard_taken { 0.4 } else { 1.0 }), None);
+    }
+    for (i, c) in sim.dream.pieces.iter().enumerate() {
+        if !sim.pieces_taken[i] && seen(*c) {
+            dot(*c, 3.5, a(CYAN, blink));
+        }
+    }
+    for (i, c) in sim.dream.caches.iter().enumerate() {
+        if !sim.caches_open[i] && seen(*c) {
+            dot(*c, 3.0, GOLD);
+        }
+    }
+    let acc = rgb(sim.dream.theme.spec().accent);
+    for (i, c) in sim.dream.tokens.iter().enumerate() {
+        if !sim.tokens_taken[i] && seen(*c) {
+            dot(*c, 2.2, acc);
+        }
+    }
+    for (i, c) in sim.dream.lanterns.iter().enumerate() {
+        if seen(*c) {
+            dot(*c, 2.0, if sim.lit[i] { Color32::from_rgb(255, 200, 110) } else { a(PAPER, 0.4) });
+        }
+    }
+    for (i, e) in sim.dream.exits.iter().enumerate() {
+        if seen(e.pos) || i == 0 && sim.shard_taken {
+            let c = crate::scene::EXIT_COLORS[i % 3];
+            let pc = origin + Vec2::new((e.pos.0 as f32 + 0.5) * cs, (e.pos.1 as f32 + 0.5) * cs);
+            p.circle_stroke(pc, 4.5 * u, Stroke::new(2.0 * u, rgb(c)));
+        }
+    }
+    // You.
+    let pp = origin + Vec2::new(sim.p.pos.x / crate::dream::CELL * cs, sim.p.pos.z / crate::dream::CELL * cs);
+    let d = Vec2::new(sim.p.dir.x, sim.p.dir.y).normalized();
+    let side_v = Vec2::new(-d.y, d.x);
+    let pts = vec![pp + d * 6.0 * u, pp - d * 4.0 * u + side_v * 4.0 * u, pp - d * 4.0 * u - side_v * 4.0 * u];
+    p.add(Shape::convex_polygon(pts, Color32::WHITE, Stroke::NONE));
 }
