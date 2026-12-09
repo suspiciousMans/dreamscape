@@ -188,6 +188,8 @@ pub struct Gfx {
     pub prims: Prims,
     loc: std::collections::HashMap<&'static str, Option<glow::UniformLocation>>,
     breathe: std::cell::Cell<f32>,
+    /// The current dream's ground, one soft mesh.
+    ground: Option<GpuMesh>,
 }
 
 const UNIFORMS: [&str; 35] = [
@@ -213,7 +215,7 @@ impl Gfx {
             torus: GpuMesh::upload(gl, &torus_mesh(28, 10, 0.5, 0.12))?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
-        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0) })
+        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: None })
     }
 
     fn l(&self, n: &'static str) -> Option<&glow::UniformLocation> {
@@ -313,6 +315,32 @@ impl Gfx {
             Mesh::Octahedron => &self.prims.octa,
             Mesh::Torus => &self.prims.torus,
         }
+    }
+
+    /// Replace the dream's ground mesh.
+    pub fn set_ground(&mut self, gl: &glow::Context, data: Option<&MeshData>) {
+        if let Some(old) = self.ground.take() {
+            unsafe { old.destroy(gl) };
+        }
+        if let Some(d) = data {
+            self.ground = GpuMesh::upload(gl, d).ok();
+        }
+    }
+    pub fn has_ground(&self) -> bool {
+        self.ground.is_some()
+    }
+    pub fn draw_ground(&self, gl: &glow::Context, look: &Look) {
+        let Some(m) = self.ground.as_ref() else { return };
+        unsafe {
+            gl.uniform_matrix_4_f32_slice(self.l("uModel"), false, &Mat4::IDENTITY.to_cols_array());
+            gl.uniform_4_f32(self.l("uColor"), look.color[0], look.color[1], look.color[2], look.color[3]);
+            gl.uniform_1_f32(self.l("uEmissive"), look.emissive);
+            gl.uniform_1_f32(self.l("uPatternAmt"), look.pattern);
+            gl.uniform_1_f32(self.l("uBreathe"), 0.0);
+            gl.disable(glow::CULL_FACE);
+        }
+        m.draw(gl);
+        unsafe { gl.enable(glow::CULL_FACE) };
     }
 
     pub fn draw(&self, gl: &glow::Context, m: Mesh, model: &Mat4, look: &Look) {

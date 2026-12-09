@@ -155,6 +155,20 @@ impl Scene {
         let id = sim.dream.seed ^ sim.dream.depth as u64;
         if id != self.last_dream {
             self.last_dream = id;
+            let tiled = matches!(spec.feature, Feature::Crumble | Feature::Dissolve | Feature::Sinking);
+            if tiled {
+                self.gfx.set_ground(gl, None);
+            } else {
+                let (wob, roll) = match sim.dream.theme.style() {
+                    Style::Uncanny => (0.1, 0.04),
+                    Style::Vast => (0.2, 0.16),
+                    Style::Playful => (0.16, 0.12),
+                    Style::Spirit => (0.18, 0.1),
+                    Style::Trippy => (0.22, 0.14),
+                };
+                let data = crate::ground::build(&sim.dream, wob, roll);
+                self.gfx.set_ground(gl, Some(&data));
+            }
             self.rise = if settings_motion { 1.0 } else { 0.0 };
             self.fx.clear();
         }
@@ -250,7 +264,7 @@ impl Scene {
         let frame = Frame {
             pal, pal_n, bands, nk, waves,
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
-            sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.3 } else { 1.0 }),
+            sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }),
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
             fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent,
             pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
@@ -265,6 +279,7 @@ impl Scene {
         g.draw_sky(gl, &frame, scale3(mix(spec.fog, [1.0, 1.0, 1.0], 0.15), dk), scale3(spec.sky_top, dk), if spec.sky { 1.0 } else { 0.4 });
         g.begin_meshes(gl, &frame);
         self.draw_sky_pieces(gl, sim, &spec, t);
+        self.draw_fragments(gl, sim, &spec, t);
         self.draw_cells(gl, sim, &spec, t, sight);
         self.draw_props(gl, sim, &spec, t, sight);
         self.draw_objects(gl, sim, &spec, t, dream_t);
@@ -358,6 +373,15 @@ impl Scene {
         let style = sim.dream.theme.style();
         // Seamless ground, except where the tiles are the point.
         let tile = if style == Style::Trippy { 0.985 } else { 1.004 };
+        let soft = g.has_ground();
+        if soft {
+            let mut col = spec.floor;
+            if feature == Feature::Ice {
+                col = mix(col, [0.9, 0.97, 1.0], 0.35);
+            }
+            let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
+            g.draw_ground(gl, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
+        }
         for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
             for cx in (pc.0 - rad).max(0)..=(pc.0 + rad).min(grid.w as i32 - 1) {
                 let (wx, wz) = Dream::center((cx as usize, cz as usize));
@@ -365,6 +389,23 @@ impl Scene {
                 match grid.cells[idx] {
                     Cell::Floor => {
                         if sim.gone(cx, cz) {
+                            continue;
+                        }
+                        if soft {
+                            // The soft ground is drawn whole; only marks on it are drawn per cell.
+                            let k = hash2(cx, cz);
+                            let at = Vec3::new(wx + (k - 0.5) * 0.6, 0.06, wz + (hash2(cz, cx) - 0.5) * 0.6);
+                            if sim.dream.veins[idx] {
+                                let e = 0.6 + 0.3 * (t * 2.0 + cx as f32).sin();
+                                g.draw(gl, Mesh::Cylinder, &xform(at, Vec3::new(1.6, 0.05, 1.6)), &Look::glow(spec.accent, e));
+                            }
+                            if sim.dream.fog[idx] {
+                                let c = if feature == Feature::Amber { [1.0, 0.65, 0.15] } else { [0.55, 0.2, 0.75] };
+                                g.set_blend(gl, true);
+                                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.2, Vec3::new(2.8, 0.9 + 0.2 * (t + k * 5.0).sin(), 2.8)), &Look::glow(c, 0.6).alpha(0.35));
+                                g.set_blend(gl, false);
+                            }
+                            self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                             continue;
                         }
                         let mut col = spec.floor;
@@ -449,6 +490,7 @@ impl Scene {
         let g = &self.gfx;
         let k = hash2(cx, cz);
         let h = if edge { 2.0 + k * 5.0 } else { 3.0 + k * 3.0 };
+        let (wx, wz) = (wx + (hash2(cx + 5, cz) - 0.5) * 1.2, wz + (hash2(cx, cz + 5) - 0.5) * 1.2);
         let base = scale3(spec.floor, 0.42);
         let pi = std::f32::consts::PI;
         match style {
@@ -476,11 +518,18 @@ impl Scene {
     fn draw_wall(&self, gl: &glow::Context, style: Style, cx: i32, cz: i32, wx: f32, wz: f32, h: f32, col: [f32; 3], spec: &Spec, t: f32, breathing: bool) {
         let g = &self.gfx;
         let k = hash2(cx, cz);
+        // Nothing sits exactly on its cell: a nudge and a turn hide the grid.
+        let (wx, wz) = if style == Style::Trippy { (wx, wz) } else { (wx + (hash2(cx + 3, cz + 9) - 0.5) * 0.7, wz + (hash2(cx + 9, cz + 3) - 0.5) * 0.7) };
+        let yaw = (hash2(cx + 17, cz + 29) - 0.5) * std::f32::consts::PI;
         let look = |c: [f32; 3], e: f32| Look { color: [c[0], c[1], c[2], 1.0], emissive: e, pattern: style.pattern(), breathe: breathing };
         let base_e = 0.05 + spec.mood.glow * 0.1;
         if h < 1.0 {
             // Cut away near the camera: a low stump, whatever the style.
-            g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &look(col, base_e));
+            if style == Style::Trippy {
+                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &look(col, base_e));
+            } else {
+                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, 0.1, wz), Vec3::new(CELL * 1.0, h * 1.2, CELL * 1.0)), &look(col, base_e));
+            }
             return;
         }
         match style {
@@ -489,7 +538,8 @@ impl Scene {
                 // Every piece hangs a little off the floor and bobs, like furniture in a dream.
                 let lift = 0.25 + k * 0.6 + 0.08 * (t * 0.8 + k * 9.0).sin();
                 let lean = (k - 0.5) * 0.06;
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 0.86, h, CELL * 0.86), (k - 0.5) * 0.2, 0.0, lean), &look(col, base_e));
+                let thin = if k > 0.5 { 0.35 } else { 0.86 };
+                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 1.1, h, CELL * thin), yaw, 0.0, lean), &look(col, base_e));
                 g.set_blend(gl, true);
                 g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, 0.02, wz), Vec3::new(CELL * 0.9, 0.02, CELL * 0.9)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.45));
                 g.set_blend(gl, false);
@@ -503,7 +553,7 @@ impl Scene {
                 // Monoliths and broken columns.
                 let r = CELL * (0.42 + 0.1 * k);
                 g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(r * 2.0, h, r * 2.0)), &look(col, base_e));
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), k * 1.5, 0.0, 0.0), &look(scale3(col, 1.1), base_e));
+                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), yaw, (k - 0.5) * 0.3, 0.0), &look(scale3(col, 1.1), base_e));
                 if k > 0.75 {
                     g.draw(gl, Mesh::Cone, &xform(Vec3::new(wx, h + 0.9, wz), Vec3::new(0.7, 1.8, 0.7)), &Look::glow(spec.accent, 0.4));
                 }
@@ -517,8 +567,8 @@ impl Scene {
             Style::Spirit => {
                 // Little wooden houses with roofs; some keep a light on.
                 let body = h * 0.72;
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92)), &look(col, base_e));
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, body + 0.55, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), 0.785, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
+                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92), yaw, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, body + 0.55, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), yaw + 0.785, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
                 if k > 0.7 {
                     g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, body * 0.55, wz + CELL * 0.47), Vec3::new(0.5, 0.5, 0.05)), &Look::glow([1.0, 0.75, 0.35], 1.4));
                 }
@@ -527,9 +577,58 @@ impl Scene {
                 }
             }
             Style::Trippy => {
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &look(col, base_e));
+                // Twisted pillars, each turned a little further than the last.
+                let twist = (t * 0.2 + k * 6.0).sin() * 0.25;
+                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), yaw * 0.5 + twist, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Octahedron, &xform_rot(Vec3::new(wx, h + 0.6 + 0.2 * (t + k * 4.0).sin(), wz), Vec3::splat(0.6), t * 0.8 + k * 6.0, 0.0, 0.0), &Look::glow(spec.accent, 1.0));
             }
         }
+    }
+
+    /// Abstract fragments hanging in the air around you, fixed in the world.
+    fn draw_fragments(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+        let g = &self.gfx;
+        let style = sim.dream.theme.style();
+        let p = sim.p.pos;
+        let cell = 14.0;
+        let (ci, cj) = ((p.x / cell).floor() as i32, (p.z / cell).floor() as i32);
+        g.set_fog_cap(gl, 0.75);
+        g.set_blend(gl, true);
+        for j in cj - 2..=cj + 2 {
+            for i in ci - 2..=ci + 2 {
+                let k = hash2(i * 13 + sim.dream.seed as i32 % 97, j * 7);
+                if k < 0.35 {
+                    continue;
+                }
+                let k2 = hash2(i + 41, j - 19);
+                let k3 = hash2(j + 3, i * 5);
+                let at = Vec3::new((i as f32 + k2) * cell, 5.0 + k3 * 12.0 + (t * 0.3 + k * 9.0).sin() * 0.6, (j as f32 + k3) * cell);
+                let spin = t * (0.05 + k * 0.15) + k2 * 6.0;
+                let s = 1.0 + k * 2.5;
+                let c = mix(spec.accent, spec.sky_top, k2 * 0.6);
+                match style {
+                    Style::Uncanny => {
+                        // A flat pane of colour standing in the air.
+                        g.draw(gl, Mesh::Cube, &xform_rot(at, Vec3::new(s * 1.6, s * 2.2, 0.05), spin * 0.3, 0.0, (k3 - 0.5) * 0.4), &Look::glow(c, 0.35).alpha(0.45));
+                    }
+                    Style::Vast => {
+                        g.draw(gl, Mesh::Octahedron, &xform_rot(at, Vec3::new(s * 0.6, s * 1.8, s * 0.6), spin, 0.2, 0.0), &Look::flat(scale3(spec.wall, 0.9)).alpha(0.85));
+                    }
+                    Style::Playful => {
+                        g.draw(gl, Mesh::Sphere, &xform(at, Vec3::splat(s * 0.8)), &Look::glow(c, 0.4).alpha(0.4));
+                    }
+                    Style::Spirit => {
+                        let up = at + Vec3::Y * ((t * 0.4 + k * 20.0) % 10.0);
+                        g.draw(gl, Mesh::Cube, &xform_rot(up, Vec3::new(0.45, 0.6, 0.45), spin, 0.0, 0.0), &Look::glow([1.0, 0.7, 0.35], 1.5).alpha(0.9));
+                    }
+                    Style::Trippy => {
+                        g.draw(gl, Mesh::Torus, &xform_rot(at, Vec3::new(s * 1.4, s * 1.4, s * 0.4), spin * 3.0, spin * 2.0, 0.0), &Look::glow(c, 0.9).alpha(0.6));
+                    }
+                }
+            }
+        }
+        g.set_blend(gl, false);
+        g.set_fog_cap(gl, 1.0);
     }
 
     /// Giant things floating far off in the sky, in the dream's style.
@@ -922,7 +1021,6 @@ impl Scene {
                     let d = Vec3::new(dx as f32, 0.0, dz as f32);
                     let (wx, wz) = Dream::center((cx as usize, cz as usize));
                     let yaw = (dx as f32).atan2(-(dz as f32));
-                    g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.02, wz), Vec3::new(CELL * 0.9, 0.06, CELL * 0.9)), &Look::glow(scale3(spec.accent, 0.5), 0.2));
                     for k in 0..2 {
                         let f = ((t * 1.2 + k as f32 * 0.5) % 1.0) - 0.5;
                         let p = Vec3::new(wx, 0.08, wz) + d * f * CELL;

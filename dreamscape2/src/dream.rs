@@ -1699,7 +1699,9 @@ fn border_walls(g: &mut Grid) {
 
 fn gen_hall(w: usize, h: usize, rng: &mut Rng, mirror: bool) -> Grid {
     let mut g = Grid::new(w, h, Cell::Floor);
-    border_walls(&mut g);
+    if mirror {
+        border_walls(&mut g);
+    }
     let half = if mirror { w / 2 + 1 } else { w };
     for z in 2..h - 2 {
         for x in 2..half.min(w - 2) {
@@ -1756,16 +1758,40 @@ fn gen_maze(w: usize, h: usize, rng: &mut Rng) -> Grid {
 }
 
 fn gen_scatter(w: usize, h: usize, rng: &mut Rng) -> Grid {
+    // Clumps of growth on open ground, never in straight lines.
     let mut g = Grid::new(w, h, Cell::Floor);
-    border_walls(&mut g);
-    for _ in 0..(w * h / 40) {
-        let (x, z) = (2 + rng.below(w - 4), 2 + rng.below(h - 7));
-        g.set(x, z, Cell::Wall);
-        if rng.chance(0.5) {
-            g.set((x + 1).min(w - 2), z, Cell::Wall);
+    for _ in 0..(w * h / 70) {
+        let (cx, cz) = (2.0 + rng.f() * (w - 4) as f32, 2.0 + rng.f() * (h - 7) as f32);
+        let r = 0.6 + rng.f() * 1.3;
+        for z in 0..h {
+            for x in 0..w {
+                let (dx, dz) = (x as f32 + 0.5 - cx, z as f32 + 0.5 - cz);
+                if dx * dx + dz * dz * 1.4 < r * r {
+                    g.set(x, z, Cell::Wall);
+                }
+            }
         }
     }
     g
+}
+
+/// Cut a grid down to a wobbly island: everything outside a noisy loop falls away into the void.
+/// `k` is how far the loop reaches (about 1 = touching the sides); `wob` how much it wanders.
+fn blob_mask(g: &mut Grid, k: f32, wob: f32, rng: &mut Rng) {
+    let (cx, cz) = (g.w as f32 * 0.5, g.h as f32 * 0.5);
+    let base = 0.5 * g.w.min(g.h) as f32 * k;
+    let ph: Vec<f32> = (0..4).map(|_| rng.f() * 6.283).collect();
+    let amp: Vec<f32> = (0..4).map(|_| (0.4 + rng.f() * 0.6) * wob).collect();
+    for z in 0..g.h {
+        for x in 0..g.w {
+            let (dx, dz) = (x as f32 + 0.5 - cx, (z as f32 + 0.5 - cz) * g.w as f32 / g.h as f32);
+            let a = dz.atan2(dx);
+            let r = base * (1.0 + amp[0] * (2.0 * a + ph[0]).sin() + amp[1] * (3.0 * a + ph[1]).sin() + amp[2] * (5.0 * a + ph[2]).sin() * 0.6 + amp[3] * (7.0 * a + ph[3]).sin() * 0.3);
+            if (dx * dx + dz * dz).sqrt() > r {
+                g.set(x, z, Cell::Void);
+            }
+        }
+    }
 }
 
 fn gen_corridor(w: usize, bands: usize, rng: &mut Rng) -> Grid {
@@ -2027,10 +2053,18 @@ fn make_grid(theme: Theme, depth: u32, rng: &mut Rng) -> (Grid, Option<Pos>) {
     let grow = (depth as usize / 2).min(7);
     let n = 17 + grow * 2;
     match spec.layout {
-        LayoutKind::Hall => (gen_hall(n, n, rng, false), None),
+        LayoutKind::Hall => {
+            let mut g = gen_hall(n, n, rng, false);
+            blob_mask(&mut g, 0.98, 0.15, rng);
+            (g, None)
+        }
         LayoutKind::Mirrored => (gen_hall(odd(n), n, rng, true), None),
         LayoutKind::Maze => (gen_maze(odd(n), odd(n), rng), None),
-        LayoutKind::Scatter => (gen_scatter(n, n, rng), None),
+        LayoutKind::Scatter => {
+            let mut g = gen_scatter(n, n, rng);
+            blob_mask(&mut g, 0.98, 0.18, rng);
+            (g, None)
+        }
         LayoutKind::Corridor => (gen_corridor(n + 6, 3 + grow / 2, rng), None),
         LayoutKind::Rings => (gen_rings(2 + grow / 3, rng, false), None),
         LayoutKind::Spiral => {
@@ -2147,7 +2181,36 @@ fn district_grid(kind: LayoutKind, d: usize, rng: &mut Rng) -> Grid {
 /// Cells of one district's side.
 const DISTRICT: usize = 23;
 
+/// Carve a curving road from `a` to `b`: a bent line, about `wide` cells across.
+fn carve_curve(g: &mut Grid, a: Pos, b: Pos, wide: usize, rng: &mut Rng) {
+    let (ax, az, bx, bz) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5, b.0 as f32 + 0.5, b.1 as f32 + 0.5);
+    let (mx, mz) = ((ax + bx) * 0.5, (az + bz) * 0.5);
+    let (dx, dz) = (bx - ax, bz - az);
+    let len = (dx * dx + dz * dz).sqrt().max(1.0);
+    let bend = (rng.f() - 0.5) * 0.6 * len;
+    let (cx, cz) = (mx - dz / len * bend, mz + dx / len * bend);
+    let steps = (len * 3.0) as usize + 2;
+    let r = wide as f32 * 0.5 + 0.25;
+    for k in 0..=steps {
+        let t = k as f32 / steps as f32;
+        let (u, v) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t));
+        let (x, z) = (u * ax + v * cx + t * t * bx, u * az + v * cz + t * t * bz);
+        let rr = r + 0.35 * (t * 9.0).sin().abs();
+        let ri = rr.ceil() as i32;
+        for oz in -ri..=ri {
+            for ox in -ri..=ri {
+                let (px, pz) = (x.floor() as i32 + ox, z.floor() as i32 + oz);
+                let (ddx, ddz) = (px as f32 + 0.5 - x, pz as f32 + 0.5 - z);
+                if ddx * ddx + ddz * ddz <= rr * rr && px > 0 && pz > 0 && (px as usize) < g.w - 1 && (pz as usize) < g.h - 1 {
+                    g.set(px as usize, pz as usize, Cell::Floor);
+                }
+            }
+        }
+    }
+}
+
 /// Carve an L-shaped road from `a` to `b`, `wide` cells wide.
+#[allow(dead_code)]
 fn carve_road(g: &mut Grid, a: Pos, b: Pos, wide: usize, x_first: bool) {
     let mut put = |g: &mut Grid, x: i32, z: i32| {
         for k in 0..wide as i32 {
@@ -2211,7 +2274,13 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
         for c in 0..cols {
             let i = r * cols + c;
             let kind = if alts.is_empty() || i % 3 == 0 || rng.chance(0.35) { spec.layout } else { *rng.pick(alts) };
-            let sub = district_grid(kind, d, rng);
+            let mut sub = district_grid(kind, d, rng);
+            let (k, wob) = match kind {
+                LayoutKind::Hall | LayoutKind::Scatter | LayoutKind::Rooms => (0.98, 0.16),
+                LayoutKind::Platforms | LayoutKind::Network | LayoutKind::Mirrored => (1.2, 0.1),
+                _ => (1.22, 0.12),
+            };
+            blob_mask(&mut sub, k, wob, rng);
             let (x0, z0) = (1 + c * (d + gap), 1 + r * (d + gap));
             let (ox, oz) = (x0 + (d - sub.w.min(d)) / 2, z0 + (d - sub.h.min(d)) / 2);
             for sz in 0..sub.h.min(d) {
@@ -2248,26 +2317,29 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
             districts.push(District { name: district_name(theme, &mut used, rng), x0, z0, x1: x0 + d, z1: z0 + d, anchor, layout: kind });
         }
     }
-    // The hub: a plaza in the middle with the beacon.
+    // The hub: a round plaza in the middle with the beacon.
     let hub = (w / 2, h / 2);
-    for z in hub.1 - 3..=hub.1 + 3 {
-        for x in hub.0 - 3..=hub.0 + 3 {
-            g.set(x, z, Cell::Floor);
+    for z in hub.1 - 4..=hub.1 + 4 {
+        for x in hub.0 - 4..=hub.0 + 4 {
+            let (dx, dz) = (x as i32 - hub.0 as i32, z as i32 - hub.1 as i32);
+            if dx * dx + dz * dz <= 13 {
+                g.set(x, z, Cell::Floor);
+            }
         }
     }
     let wide = if spec.sky { 1 } else { 2 };
     // Spokes from every district to the hub, and rings between neighbours, so there is never one way only.
-    for (i, dd) in districts.iter().enumerate() {
-        carve_road(&mut g, dd.anchor, hub, wide, i % 2 == 0);
+    for dd in districts.iter() {
+        carve_curve(&mut g, dd.anchor, hub, wide, rng);
     }
     for r in 0..rows {
         for c in 0..cols {
             let i = r * cols + c;
             if c + 1 < cols && rng.chance(0.65) {
-                carve_road(&mut g, districts[i].anchor, districts[i + 1].anchor, wide, true);
+                carve_curve(&mut g, districts[i].anchor, districts[i + 1].anchor, wide, rng);
             }
             if r + 1 < rows && rng.chance(0.65) {
-                carve_road(&mut g, districts[i].anchor, districts[i + cols].anchor, wide, false);
+                carve_curve(&mut g, districts[i].anchor, districts[i + cols].anchor, wide, rng);
             }
         }
     }
