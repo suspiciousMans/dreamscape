@@ -60,6 +60,12 @@ pub struct Prims {
     pub cone: GpuMesh,
     pub octa: GpuMesh,
     pub torus: GpuMesh,
+    pub gem: GpuMesh,
+    pub spiky: GpuMesh,
+    pub knot: GpuMesh,
+    pub helix: GpuMesh,
+    pub mobius: GpuMesh,
+    pub frame: GpuMesh,
 }
 
 /// A cone of base radius 0.5 at y = -0.5 and apex at y = 0.5.
@@ -156,6 +162,18 @@ pub enum Mesh {
     Octahedron,
     /// A flat ring (major radius 0.5).
     Torus,
+    /// A faceted icosahedron, radius 0.5.
+    Gem,
+    /// A star of twenty spikes, radius 0.5.
+    Spiky,
+    /// A (2,3) torus knot.
+    Knot,
+    /// A rising spiral, three turns.
+    Helix,
+    /// A twisted ribbon.
+    Mobius,
+    /// The wire edges of a unit cube.
+    Frame,
 }
 
 /// Per-draw options.
@@ -213,6 +231,12 @@ impl Gfx {
             cone: GpuMesh::upload(gl, &cone_mesh(12))?,
             octa: GpuMesh::upload(gl, &octahedron_mesh())?,
             torus: GpuMesh::upload(gl, &torus_mesh(28, 10, 0.5, 0.12))?,
+            gem: GpuMesh::upload(gl, &crate::shapes::gem_mesh())?,
+            spiky: GpuMesh::upload(gl, &crate::shapes::spiky_mesh())?,
+            knot: GpuMesh::upload(gl, &crate::shapes::knot_mesh())?,
+            helix: GpuMesh::upload(gl, &crate::shapes::helix_mesh())?,
+            mobius: GpuMesh::upload(gl, &crate::shapes::mobius_mesh())?,
+            frame: GpuMesh::upload(gl, &crate::shapes::frame_mesh())?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
         Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: None })
@@ -314,6 +338,12 @@ impl Gfx {
             Mesh::Cone => &self.prims.cone,
             Mesh::Octahedron => &self.prims.octa,
             Mesh::Torus => &self.prims.torus,
+            Mesh::Gem => &self.prims.gem,
+            Mesh::Spiky => &self.prims.spiky,
+            Mesh::Knot => &self.prims.knot,
+            Mesh::Helix => &self.prims.helix,
+            Mesh::Mobius => &self.prims.mobius,
+            Mesh::Frame => &self.prims.frame,
         }
     }
 
