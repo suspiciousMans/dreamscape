@@ -186,12 +186,27 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
         }
         for l in sim.quests.log_lines(&sim.dream.planes) {
-            rows.push((format!("◆ {}", l.to_lowercase()), Color32::from_rgb(195, 140, 255)));
+            rows.push((format!("> {}", l.to_lowercase()), Color32::from_rgb(195, 140, 255)));
         }
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
         }
         minimap(p, m, sim, t, ink);
+    }
+    // Talking.
+    if let Some(tk) = &sim.talk {
+        let n = &sim.npcs[tk.npc];
+        let pw = 640.0 * u;
+        let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 300.0 * u), Vec2::new(pw, 112.0 * u));
+        panel(p, r, a(rgb(sim.look_spec().accent), 0.8), u);
+        text(p, r.min + Vec2::new(18.0 * u, 12.0 * u), Align2::LEFT_TOP, n.kind.name(), 16.0 * u, rgb(sim.look_spec().accent));
+        let line = tk.lines.get(tk.line).map(|s| s.as_str()).unwrap_or("");
+        wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
+        let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
+        text(p, r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{more} · {}/{}", tk.line + 1, tk.lines.len()), 14.0 * u, a(ink, 0.6 + 0.3 * (t * 3.0).sin().abs()));
+    } else if let Some(i) = sim.npc_near() {
+        let n = &sim.npcs[i];
+        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · talk to {}", n.kind.name().to_lowercase()), 18.0 * u, a(ink, 0.85));
     }
     // The lucid chain: quick pickups multiply dust.
     if sim.chain_t > 0.0 && sim.chain_n >= 2 {
@@ -1327,6 +1342,16 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32, ink: Color32
             } else {
                 ring(*c, 2.4, a(acc, 0.6));
             }
+        }
+    }
+    for n in &sim.npcs {
+        if n.plane as usize == sim.plane && seen(n.cell) {
+            dot(n.cell, 2.6, if n.stage == 2 { a(PAPER, 0.5) } else { Color32::WHITE });
+        }
+    }
+    if let (Some((k, pl)), false) = (sim.dream.keepsake, sim.keepsake_taken) {
+        if seen(k) && sim.npcs.iter().any(|n| n.stage == 1) {
+            if pl as usize == sim.plane { dot(k, 3.0, Color32::from_rgb(190, 225, 255)) } else { ring(k, 3.0, Color32::from_rgb(190, 225, 255)) }
         }
     }
     for (i, c) in sim.dream.lanterns.iter().enumerate() {

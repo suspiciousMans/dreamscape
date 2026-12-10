@@ -133,6 +133,8 @@ pub struct Input {
     pub strike: bool,
     /// Shift to the dream's next parallel side.
     pub shift: bool,
+    /// Talk to whoever is near, or go on to the next line.
+    pub talk: bool,
     pub ability: [bool; SLOTS],
 }
 
@@ -200,6 +202,14 @@ pub enum Ev {
     Sink,
     /// An errand moved on.
     Quest(crate::quests::QuestEv),
+    /// A conversation began, or went on a line.
+    Talk,
+    /// A character kept their word.
+    Gift(crate::beings::NpcKind),
+    /// A creature took a liking to you.
+    Befriend,
+    /// You found the lost one's keepsake.
+    Keepsake,
 }
 
 /// Something falling out of a meteor sky.
@@ -218,6 +228,43 @@ pub enum Elite {
     None,
     Fast,
     Big,
+}
+
+/// A character standing in the dream.
+#[derive(Clone, Debug)]
+pub struct Npc {
+    pub kind: crate::beings::NpcKind,
+    pub pos: Vec3,
+    pub cell: Pos,
+    pub plane: u8,
+    pub face: f32,
+    /// 0 never spoken to, 1 a promise is open, 2 done.
+    pub stage: u8,
+}
+
+/// Wildlife.
+#[derive(Clone, Debug)]
+pub struct Critter {
+    pub kind: crate::beings::CritterKind,
+    pub pos: Vec3,
+    pub home: Pos,
+    pub to: Vec3,
+    pub plane: u8,
+    pub wait: f32,
+    pub face: f32,
+    pub moving: bool,
+    pub friend: bool,
+    pub phase: f32,
+    /// Seconds left following you.
+    pub follow: f32,
+}
+
+/// The conversation on screen.
+#[derive(Clone, Debug)]
+pub struct Talk {
+    pub npc: usize,
+    pub lines: Vec<String>,
+    pub line: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -429,6 +476,11 @@ pub struct Sim {
     /// Characters who give errands, and the errands themselves.
     pub givers: Vec<crate::quests::Giver>,
     pub quests: crate::quests::QuestLog,
+    pub npcs: Vec<Npc>,
+    pub critters: Vec<Critter>,
+    pub talk: Option<Talk>,
+    pub keepsake_taken: bool,
+    pub befriended: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -510,9 +562,17 @@ impl Sim {
             chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
             plane: 0, parked: vec![], shift_cd: 0.0, safe_plane: 0, plane_t: 9.0,
             givers: vec![], quests: Default::default(),
+            npcs: dream.npcs.iter().map(|n| Npc { kind: n.kind, pos: v3(Dream::center(n.cell), 0.0), cell: n.cell, plane: n.plane, face: 0.0, stage: 0 }).collect(),
+            critters: dream.critters.iter().enumerate().map(|(i, c)| {
+                let p = v3(Dream::center(c.cell), 0.0);
+                Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
+            }).collect(),
+            talk: None, keepsake_taken: false, befriended: 0,
             dream,
         };
         s.sort_foes();
+        let givers = s.npcs.iter().map(|n| crate::quests::Giver { plane: n.plane, cell: n.cell, name: n.kind.name().to_string(), errand: n.kind != crate::beings::NpcKind::LostOne }).collect();
+        s.set_givers(givers);
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
             s.shard_taken = false;
@@ -692,6 +752,199 @@ impl Sim {
         }
         false
     }
+    /// The character close enough to talk to.
+    pub fn npc_near(&self) -> Option<usize> {
+        let me = self.p.pos;
+        self.npcs.iter().enumerate().filter(|(_, n)| n.plane as usize == self.plane).map(|(i, n)| (i, (n.pos - me).truncate_xz().length())).filter(|(_, d)| *d < 2.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
+    fn update_beings(&mut self, inp: &Input, dt: f32) {
+        use crate::beings::{CritterKind, NpcKind};
+        let me = self.p.pos;
+        // ---- talking
+        if let Some(tk) = &self.talk {
+            let n = &self.npcs[tk.npc];
+            if (n.pos - me).truncate_xz().length() > 4.5 || n.plane as usize != self.plane {
+                self.talk = None;
+            }
+        }
+        if inp.talk {
+            if let Some(tk) = self.talk.as_mut() {
+                tk.line += 1;
+                if tk.line >= tk.lines.len() {
+                    let i = tk.npc;
+                    self.talk = None;
+                    self.finish_talk(i);
+                    self.talk_errand(i);
+                } else {
+                    self.events.push(Ev::Talk);
+                }
+            } else if let Some(i) = self.npc_near() {
+                let n = &self.npcs[i];
+                let mut rng = Rng::new(self.dream.seed ^ (i as u64 * 977) ^ (n.stage as u64 * 31) ^ (self.t as u64));
+                let mut lines = crate::beings::lines(n.kind, &self.dream, n.stage, n.cell, self.keepsake_taken, &mut rng);
+                // And their errand, if they have one.
+                if let Some(l) = self.quests.peek(i) {
+                    lines.push(l);
+                }
+                self.talk = Some(Talk { npc: i, lines, line: 0 });
+                self.events.push(Ev::Talk);
+            }
+        }
+        if self.talk.is_some() {
+            // The dream holds its breath while you listen.
+            self.freeze = self.freeze.max(0.1);
+        }
+        // Characters turn to face you.
+        for n in self.npcs.iter_mut() {
+            let to = me - n.pos;
+            if to.truncate_xz().length() < 8.0 {
+                let want = to.x.atan2(to.z);
+                let mut d = want - n.face;
+                while d > std::f32::consts::PI {
+                    d -= std::f32::consts::TAU;
+                }
+                while d < -std::f32::consts::PI {
+                    d += std::f32::consts::TAU;
+                }
+                n.face += d * (1.0 - (-dt * 3.0).exp());
+            }
+        }
+        // ---- the keepsake
+        if let Some((k, pl)) = self.dream.keepsake {
+            if !self.keepsake_taken && pl as usize == self.plane && (v3(Dream::center(k), 0.0) - me).truncate_xz().length() < 1.3 && me.y < 2.5 {
+                self.keepsake_taken = true;
+                self.events.push(Ev::Keepsake);
+            }
+        }
+        // ---- wildlife
+        let plane = self.plane as u8;
+        let grid = &self.dream.grid;
+        for i in 0..self.critters.len() {
+            let c = &mut self.critters[i];
+            if c.plane != plane {
+                continue;
+            }
+            c.phase += dt;
+            let kind = c.kind;
+            let to_me = (me - c.pos).truncate_xz();
+            let dist = to_me.length();
+            let mut speed = kind.speed();
+            if kind.skittish() && dist < 3.5 {
+                // Startled: away from you, if there is ground that way.
+                let away = -to_me.normalize_or_zero() * 3.0;
+                let t = c.pos + Vec3::new(away.x, 0.0, away.y);
+                let (tx, tz) = cell_of(t.x, t.z);
+                if grid.floor(tx, tz) {
+                    c.to = t;
+                    c.wait = 0.0;
+                }
+                speed *= 1.6;
+            } else if kind.curious() && (c.follow > 0.0 || dist < 3.0) && dist < 9.0 {
+                if c.follow <= 0.0 {
+                    c.follow = 8.0;
+                }
+                c.follow -= dt;
+                if dist > 2.2 {
+                    c.to = me - Vec3::new(to_me.x, 0.0, to_me.y).normalize_or_zero() * 1.8;
+                    c.to.y = 0.0;
+                }
+            }
+            let d = (c.to - c.pos).truncate_xz();
+            if d.length() > 0.15 {
+                let step = d.normalize() * (speed * dt).min(d.length());
+                let n = c.pos + Vec3::new(step.x, 0.0, step.y);
+                let (nx, nz) = cell_of(n.x, n.z);
+                if grid.floor(nx, nz) || kind == CritterKind::Wisp || kind == CritterKind::Flutter {
+                    c.pos = n;
+                    c.face = step.x.atan2(step.y);
+                    c.moving = true;
+                } else {
+                    c.to = c.pos;
+                }
+            } else {
+                c.moving = false;
+                c.wait -= dt;
+                if c.wait <= 0.0 {
+                    // Somewhere new, not far from home.
+                    let r = kind.range();
+                    let h = (self.t * 13.7 + i as f32 * 7.3).sin().abs();
+                    let h2 = (self.t * 5.1 + i as f32 * 3.1).cos().abs();
+                    let (hx, hz) = (c.home.0 as i32 + ((h * 2.0 - 1.0) * r as f32) as i32, c.home.1 as i32 + ((h2 * 2.0 - 1.0) * r as f32) as i32);
+                    if grid.floor(hx, hz) {
+                        c.to = v3(Dream::center((hx as usize, hz as usize)), 0.0);
+                    }
+                    c.wait = 1.5 + h * 3.0;
+                }
+            }
+            // Touch a creature that is not running from you, and it remembers you.
+            if !c.friend && dist < 1.2 && !(kind.skittish() && c.moving) {
+                c.friend = true;
+                self.befriended += 1;
+                self.events.push(Ev::Befriend);
+            }
+        }
+        let _ = NpcKind::Keeper;
+    }
+
+    fn finish_talk(&mut self, i: usize) {
+        use crate::beings::NpcKind;
+        let kind = self.npcs[i].kind;
+        let stage = self.npcs[i].stage;
+        let reveal = |s: &mut Sim, c: Pos, r: i32| {
+            let w = s.dream.grid.w as i32;
+            let h = s.dream.grid.h as i32;
+            for z in (c.1 as i32 - r).max(0)..=(c.1 as i32 + r).min(h - 1) {
+                for x in (c.0 as i32 - r).max(0)..=(c.0 as i32 + r).min(w - 1) {
+                    let k = (z * w + x) as usize;
+                    if k < s.seen.len() {
+                        s.seen[k] = true;
+                    }
+                }
+            }
+        };
+        match (kind, stage) {
+            (NpcKind::Keeper, 0) => {
+                for p in self.dream.pieces.clone() {
+                    reveal(self, p, 2);
+                }
+                self.npcs[i].stage = 2;
+                self.events.push(Ev::Gift(kind));
+            }
+            (NpcKind::Cartographer, 0) => {
+                let ds: Vec<Pos> = self.dream.districts.iter().enumerate().filter(|(k, _)| !self.visited.get(*k).copied().unwrap_or(true)).map(|(_, d)| d.anchor).take(2).collect();
+                let ds = if ds.is_empty() { vec![self.npcs[i].cell] } else { ds };
+                for c in ds {
+                    reveal(self, c, 10);
+                }
+                self.npcs[i].stage = 2;
+                self.events.push(Ev::Gift(kind));
+            }
+            (NpcKind::LostOne, 0) => {
+                self.npcs[i].stage = 1;
+            }
+            (NpcKind::LostOne, 1) if self.keepsake_taken => {
+                self.npcs[i].stage = 2;
+                self.events.push(Ev::Gift(kind));
+            }
+            (NpcKind::Sleeper, 0) => {
+                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                self.npcs[i].stage = 2;
+                self.events.push(Ev::Gift(kind));
+            }
+            (NpcKind::Ferryman, 0) => {
+                let mut cs: Vec<Pos> = self.dream.caches.iter().enumerate().filter(|(k, _)| self.dream.cache_plane.get(*k).map_or(false, |p| *p > 0)).map(|c| *c.1).collect();
+                cs.extend(self.dream.tokens.iter().enumerate().filter(|(k, _)| self.dream.token_plane.get(*k).map_or(false, |p| *p > 0)).map(|c| *c.1));
+                for c in cs {
+                    reveal(self, c, 1);
+                }
+                self.npcs[i].stage = 2;
+                self.events.push(Ev::Gift(kind));
+            }
+            _ => {}
+        }
+    }
+
     pub fn belt_at(&self, cx: i32, cz: i32) -> u8 {
         if self.level() != 0 {
             return 0;
@@ -920,6 +1173,7 @@ impl Sim {
 
         // ---- pickups
         self.update_pickups(dt);
+        self.update_beings(inp, dt);
         self.update_world(dt, feature);
 
         // ---- loop feature
@@ -2414,7 +2668,7 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, ability: [false; SLOTS] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS] }
     }
 
     #[test]
@@ -2555,6 +2809,40 @@ mod plane_tests {
     }
 
     #[test]
+    fn an_errand_from_a_character_sends_you_across_planes_and_pays() {
+        let mut s = open_sim();
+        let q = (0..s.quests.quests.len()).next().expect("characters with errands");
+        let gi = s.quests.quests[q].giver;
+        let talk_to = |s: &mut Sim| {
+            s.p.pos = s.npcs[gi].pos + Vec3::new(1.0, 0.0, 0.0);
+            if s.plane != s.npcs[gi].plane as usize {
+                s.debug_plane(s.npcs[gi].plane as usize);
+                s.p.pos = s.npcs[gi].pos + Vec3::new(1.0, 0.0, 0.0);
+            }
+            let mut evs = vec![];
+            for _ in 0..12 {
+                tick(s, Input { talk: true, ..idle() }, 1);
+                tick(s, idle(), 2);
+                evs.extend(s.take_events());
+                if s.talk.is_none() {
+                    break;
+                }
+            }
+            evs
+        };
+        let ev = talk_to(&mut s);
+        assert!(ev.contains(&Ev::Quest(crate::quests::QuestEv::Accepted(q))), "{ev:?}");
+        for m in s.quests.quests[q].marks.clone() {
+            s.debug_plane(m.plane as usize);
+            stand(&mut s, m.cell);
+            tick(&mut s, idle(), 2);
+        }
+        assert_eq!(s.quests.stage[q], crate::quests::Stage::Return);
+        let ev = talk_to(&mut s);
+        assert!(ev.iter().any(|e| matches!(e, Ev::Quest(crate::quests::QuestEv::Done(qq, _)) if *qq == q)), "{ev:?}");
+    }
+
+    #[test]
     fn shift_rides_and_falls_between_planes() {
         let mut s = open_sim();
         // Shift to the other side where both sides have ground, and back.
@@ -2595,5 +2883,83 @@ mod plane_tests {
         stand(&mut s, root);
         tick(&mut s, Input { jump: true, ..idle() }, 1);
         assert_eq!(s.plane, 0, "roots");
+    }
+}
+
+#[cfg(test)]
+mod being_tests {
+    use super::*;
+    use crate::beings::NpcKind;
+
+    fn sim_with(kind: NpcKind) -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        for t in ALL_THEMES {
+            for seed in 0..12 {
+                let d = generate(t, 7, seed, false, false);
+                if d.npcs.iter().any(|n| n.kind == kind) {
+                    let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+                    s.foes.clear();
+                    s.parked.clear();
+                    return s;
+                }
+            }
+        }
+        panic!("no {kind:?}");
+    }
+    fn talk_through(s: &mut Sim, i: usize) {
+        let c = s.npcs[i].pos + Vec3::new(1.2, 0.0, 0.0);
+        s.p.pos = c;
+        let talk = Input { talk: true, view: Vec2::new(0.0, -1.0), ..Input::default() };
+        let idle = Input { view: Vec2::new(0.0, -1.0), ..Input::default() };
+        for _ in 0..12 {
+            s.step(&talk, 1.0 / 60.0);
+            s.step(&idle, 1.0 / 60.0);
+            s.p.pos = c;
+            if s.talk.is_none() {
+                break;
+            }
+        }
+        assert!(s.talk.is_none(), "conversation never ended");
+    }
+
+    #[test]
+    fn keeper_marks_the_pieces() {
+        let mut s = sim_with(NpcKind::Keeper);
+        let i = s.npcs.iter().position(|n| n.kind == NpcKind::Keeper).unwrap();
+        let w = s.dream.grid.w;
+        talk_through(&mut s, i);
+        assert_eq!(s.npcs[i].stage, 2);
+        for p in &s.dream.pieces {
+            assert!(s.seen[p.1 * w + p.0], "piece not marked");
+        }
+    }
+
+    #[test]
+    fn the_lost_one_wants_its_keepsake() {
+        let mut s = sim_with(NpcKind::LostOne);
+        let i = s.npcs.iter().position(|n| n.kind == NpcKind::LostOne).unwrap();
+        talk_through(&mut s, i);
+        assert_eq!(s.npcs[i].stage, 1, "quest given");
+        talk_through(&mut s, i);
+        assert_eq!(s.npcs[i].stage, 1, "not without the keepsake");
+        s.keepsake_taken = true;
+        s.events.clear();
+        talk_through(&mut s, i);
+        assert_eq!(s.npcs[i].stage, 2);
+    }
+
+    #[test]
+    fn wildlife_keeps_to_the_ground() {
+        let mut s = sim_with(NpcKind::Keeper);
+        let idle = Input { view: Vec2::new(0.0, -1.0), ..Input::default() };
+        for _ in 0..1200 {
+            s.step(&idle, 1.0 / 60.0);
+        }
+        let g = &s.dream.grid;
+        for c in s.critters.iter().filter(|c| c.plane == 0 && !matches!(c.kind, crate::beings::CritterKind::Wisp | crate::beings::CritterKind::Flutter)) {
+            let (x, z) = cell_of(c.pos.x, c.pos.z);
+            assert!(g.floor(x, z), "{:?} wandered off the ground", c.kind);
+        }
+        assert!(s.critters.iter().any(|c| c.moving || c.pos != v3(Dream::center(c.home), 0.0)), "nothing moved");
     }
 }

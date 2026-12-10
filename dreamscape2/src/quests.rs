@@ -18,6 +18,8 @@ pub struct Giver {
     pub plane: u8,
     pub cell: Pos,
     pub name: String,
+    /// False for someone who already has an errand of their own to give.
+    pub errand: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +114,18 @@ impl QuestLog {
     /// The errand this giver has, if any.
     pub fn of_giver(&self, giver: usize) -> Option<usize> {
         self.quests.iter().position(|q| q.giver == giver)
+    }
+
+    /// What this giver would say about their errand now, without moving it on.
+    pub fn peek(&self, giver: usize) -> Option<String> {
+        let q = self.of_giver(giver)?;
+        let quest = &self.quests[q];
+        Some(match self.stage[q] {
+            Stage::Offered => quest.ask.clone(),
+            Stage::Out(_) => quest.nudge.clone(),
+            Stage::Return => quest.thanks.clone(),
+            Stage::Done => return None,
+        })
     }
 
     /// Talk to a giver: asks, reminds, or takes the errand back and pays.
@@ -275,14 +289,13 @@ pub fn make_quests(d: &Dream, givers: &[Giver], seed: u64) -> Vec<Quest> {
         taken.push((pi, p));
         Some(p)
     };
-    let n = givers.len().min(3 + d.planes.len() / 2);
-    let mut order: Vec<usize> = (0..givers.len()).collect();
+    let mut order: Vec<usize> = (0..givers.len()).filter(|&i| givers[i].errand).collect();
+    let n = order.len().min(3 + d.planes.len() / 2);
     rng.shuffle(&mut order);
     let mut out = vec![];
     let kinds = [Kind::Fetch, Kind::Deliver, Kind::Trail];
     for (k, &gi) in order.iter().take(n).enumerate() {
         let kind = kinds[(k + rng.below(3)) % 3];
-        let who = &givers[gi].name;
         let q = match kind {
             Kind::Fetch | Kind::Deliver => {
                 let pi = *rng.pick(&others);
@@ -293,7 +306,7 @@ pub fn make_quests(d: &Dream, givers: &[Giver], seed: u64) -> Vec<Quest> {
                     Quest {
                         giver: gi,
                         kind,
-                        title: format!("{}'S {}", who, item.trim_start_matches("A ").trim_start_matches("MY ").trim_start_matches("THE ")),
+                        title: item.clone(),
                         ask: format!("I lost {}. It's {}. Bring it back to me?", item.to_lowercase(), where_is(p)),
                         nudge: format!("It's still {}. {} feels so far.", short_where(p), p.name.to_lowercase()),
                         thanks: format!("{}! You found it. Here, take this.", cap(&item.to_lowercase())),
@@ -307,12 +320,12 @@ pub fn make_quests(d: &Dream, givers: &[Giver], seed: u64) -> Vec<Quest> {
                     Quest {
                         giver: gi,
                         kind,
-                        title: format!("{} FOR {}", item.trim_start_matches("A ").trim_start_matches("AN "), shrine.trim_start_matches("THE ").trim_start_matches("A ").trim_start_matches("AN ")),
+                        title: item.clone(),
                         ask: format!("Carry {} to {}. It waits {}.", item.to_lowercase(), shrine.to_lowercase(), where_is(p)),
                         nudge: format!("{} is still waiting, {}.", cap(&shrine.to_lowercase()), short_where(p)),
                         thanks: "It got there. I heard it land. Thank you.".into(),
                         item,
-                        marks: vec![Mark { plane: pi as u8, cell: c, label: shrine }],
+                        marks: vec![Mark { plane: pi as u8, cell: c, label: format!("TAKE IT TO {shrine}") }],
                         reward: Reward { dust: 12 + 4 * p.level.unsigned_abs() as i32, tickets: 0, nerve: 0 },
                     }
                 }
@@ -374,7 +387,7 @@ mod tests {
     }
 
     fn givers(d: &Dream) -> Vec<Giver> {
-        d.districts.iter().enumerate().map(|(i, x)| Giver { plane: 0, cell: x.anchor, name: format!("G{i}") }).collect()
+        d.districts.iter().enumerate().map(|(i, x)| Giver { plane: 0, cell: x.anchor, name: format!("G{i}"), errand: true }).collect()
     }
 
     #[test]
