@@ -1076,7 +1076,12 @@ impl Game for Dreamscape {
             (_, Some(s)) => Some(s.dream.theme),
             _ => None,
         };
-        self.audio.set_theme(theme);
+        // ...and, in an open dream, the plane you stand on.
+        let plane = match (theme, self.flow.sim.as_ref()) {
+            (Some(t), Some(s)) if s.dream.theme == t => audio::plane_sound(s),
+            _ => None,
+        };
+        self.audio.set_place(theme, plane);
         let threat = match self.flow.sim.as_ref() {
             Some(s) if self.flow.screen == Screen::Playing => s
                 .foes
