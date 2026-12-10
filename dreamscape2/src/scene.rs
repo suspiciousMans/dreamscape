@@ -1,0 +1,801 @@
+//! Draws a dream: floors, walls, props, the dreamer, the foes, the glow.
+
+use crate::dream::*;
+use crate::gfx::*;
+use crate::meta::EYES;
+use crate::sim::*;
+use dust_engine::glam::{Mat4, Vec3};
+use dust_engine::glow::{self, HasContext};
+
+#[derive(Clone, Copy)]
+pub struct Fx {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub life: f32,
+    pub max: f32,
+    pub size: f32,
+    pub color: [f32; 3],
+}
+
+pub struct Camera {
+    pub pos: Vec3,
+    pub target: Vec3,
+    pub overhead: bool,
+    pub shake: f32,
+    /// Seen through the dreamer's eyes.
+    pub fp: bool,
+}
+
+impl Camera {
+    pub fn new() -> Camera {
+        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0, fp: false }
+    }
+    /// Look out of the dreamer's eyes, facing `yaw` (0 = north, -z).
+    pub fn eyes(&mut self, p: Vec3, yaw: f32) {
+        let fwd = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+        self.pos = p + Vec3::Y * 1.55;
+        self.target = self.pos + fwd * 6.0 - Vec3::Y * 0.1;
+    }
+
+    /// Follow the dreamer from behind and above.
+    pub fn follow(&mut self, p: Vec3, tiny: bool, dt: f32, snap: bool) {
+        let k = if tiny { 1.9 } else { 1.0 };
+        let off = if self.overhead { Vec3::new(0.0, 22.0 * k, 4.0) } else { Vec3::new(0.0, 8.5 * k, 9.5 * k) };
+        let want_t = p + Vec3::new(0.0, 0.8, if self.overhead { 0.0 } else { -2.2 });
+        let want_p = p + off;
+        let a = if snap { 1.0 } else { 1.0 - (-dt * 7.0).exp() };
+        self.target = self.target.lerp(want_t, a);
+        self.pos = self.pos.lerp(want_p, a);
+    }
+    pub fn view(&self, t: f32) -> Mat4 {
+        let s = self.shake;
+        let j = Vec3::new((t * 53.0).sin(), (t * 71.0).cos() * 0.6, (t * 47.0).sin()) * s * 0.25;
+        Mat4::look_at_rh(self.pos + j, self.target + j, Vec3::Y)
+    }
+    pub fn proj(&self, aspect: f32) -> Mat4 {
+        Mat4::perspective_rh(if self.fp { 75f32 } else { 55f32 }.to_radians(), aspect, 0.3, 140.0)
+    }
+}
+
+pub struct Scene {
+    pub gfx: Gfx,
+    pub fx: Vec<Fx>,
+    rise: f32,
+    pub dark: f32,
+    /// How dark the world is beyond your sight (0 = not at all).
+    pub spot_k: f32,
+    last_dream: u64,
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+impl Scene {
+    pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
+        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, last_dream: u64::MAX })
+    }
+
+    pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
+        for i in 0..n {
+            let a = (i as f32 + seed as f32 * 0.37) * 2.399;
+            let up = ((i * 7 + seed as usize) % 5) as f32 / 5.0;
+            let v = Vec3::new(a.cos(), 0.6 + up, a.sin()) * speed * (0.4 + up);
+            self.fx.push(Fx { pos, vel: v, life: 0.7, max: 0.7, size: 0.18, color });
+        }
+        if self.fx.len() > 600 {
+            let n = self.fx.len() - 600;
+            self.fx.drain(0..n);
+        }
+    }
+
+    pub fn react(&mut self, sim: &Sim, ev: Ev) {
+        let p = sim.p.pos + Vec3::Y * 0.8;
+        let acc = sim.dream.theme.spec().accent;
+        match ev {
+            Ev::Hit => self.burst(p, [1.0, 0.3, 0.3], 14, 4.0, 1),
+            Ev::Jump => self.burst(sim.p.pos + Vec3::Y * 0.1, [0.9, 0.9, 1.0], 5, 1.5, 2),
+            Ev::Land => self.burst(sim.p.pos + Vec3::Y * 0.1, [0.8, 0.8, 0.9], 6, 2.0, 3),
+            Ev::Shard => self.burst(p, [0.5, 1.0, 1.0], 28, 5.0, 4),
+            Ev::Sigil => self.burst(p, [1.0, 0.4, 0.4], 22, 5.0, 5),
+            Ev::Kill => self.burst(p + Vec3::Z * -1.0, [0.8, 0.5, 1.0], 20, 4.5, 6),
+            Ev::StrikeHit => self.burst(p, [1.0, 1.0, 0.6], 8, 4.0, 7),
+            Ev::Ability(_) => self.burst(p, acc, 16, 3.5, 8),
+            Ev::Calm => self.burst(p, [0.6, 0.9, 1.0], 12, 3.0, 9),
+            Ev::Teleported => self.burst(p, [1.0, 0.6, 1.0], 20, 4.0, 10),
+            Ev::Reached => self.burst(sim.portal_pos() + Vec3::Y, [1.0, 1.0, 1.0], 30, 6.0, 11),
+            Ev::Fell | Ev::Caught => self.burst(p, [0.7, 0.3, 0.9], 20, 4.0, 12),
+            Ev::BossHurt | Ev::BossDown => {
+                if let Some(b) = &sim.boss {
+                    self.burst(b.pos + Vec3::Y, [1.0, 0.8, 0.4], 26, 5.0, 13)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
+        let spec = sim.dream.theme.spec();
+        let id = sim.dream.seed ^ sim.dream.depth as u64;
+        if id != self.last_dream {
+            self.last_dream = id;
+            self.rise = if settings_motion { 1.0 } else { 0.0 };
+            self.fx.clear();
+        }
+        self.rise = (self.rise + dt * 0.9).min(1.0);
+        let rise = if settings_motion { 1.0 } else { smooth(self.rise) };
+
+        let mood = spec.mood;
+        let pulse = if mood.bpm > 0.0 { let ph = (t * mood.bpm / 60.0).fract(); (1.0 - ph * 4.0).max(0.0) } else { 0.0 };
+        // Night shift: the lights cut out for a couple of seconds.
+        let target_dark = if sim.mods.has_twist(Twist::NightShift) && (dream_t % 8.0) > 6.0 { 1.0 } else { 0.0 };
+        self.dark += (target_dark - self.dark) * (1.0 - (-dt * 10.0).exp());
+        let sight = sim.sight();
+        let blackout = sim.mods.has_twist(Twist::Blackout);
+        let dim = 1.0 - 0.9 * self.dark;
+        let fog_end = (sight * 1.6).max(11.0) * (1.0 - 0.6 * self.dark);
+        let fog_start = fog_end * if blackout { 0.2 } else { 0.35 };
+        let fog = mix(spec.fog, [0.0, 0.0, 0.0], self.dark * 0.9);
+        // Beyond your sight the dream is dark, as in the first one.
+        let fog = scale3(fog, 1.0 - 0.9 * self.spot_k);
+
+        let mut lights = vec![];
+        lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], 0.9)));
+        if !sim.shard_taken {
+            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, [0.3, 0.9, 1.0]));
+        }
+        if sim.portal_open() {
+            lights.push((sim.portal_pos() + Vec3::Y * 1.5, 10.0, if sim.dream.nightmare { [1.0, 0.8, 0.5] } else { [0.6, 0.9, 1.0] }));
+        }
+        for (i, s) in sim.dream.sigils.iter().enumerate() {
+            if !sim.sigils_taken[i] {
+                let c = Dream::center(*s);
+                lights.push((Vec3::new(c.0, 1.5, c.1), 7.0, [1.0, 0.2, 0.2]));
+            }
+        }
+        for m in &sim.motes {
+            lights.push((m.pos + Vec3::Y, 4.0, [0.5, 0.8, 1.0]));
+        }
+        lights.truncate(12);
+
+        // Every dream folds its own texture a little differently, and now and then wears a stranger one.
+        let (pattern, warp, loud) = {
+            let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x57A7_E0F1);
+            let pat = if spec.pattern > 0 && r.chance(0.4) { if r.chance(0.35) { 20 } else { 1 + r.below(20) as i32 } } else { spec.pattern };
+            let amt = if r.chance(0.7) { r.range(0.05, 0.32) } else { 0.0 };
+            static FORCE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+            let force = *FORCE.get_or_init(|| std::env::var("DREAMSCAPE_PAT").ok().and_then(|v| v.parse().ok()));
+            (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)], pat != spec.pattern && r.chance(0.6))
+        };
+        let mut view = cam.view(t);
+        if sim.mods.has_twist(Twist::Inverted) || spec.feature == Feature::Upside {
+            view = Mat4::from_rotation_z(std::f32::consts::PI) * view;
+        }
+        // A strange texture may take the opposite colour for its second tone.
+        let accent = if loud { [0.8 * (1.0 - spec.floor[0]), 0.8 * (1.0 - spec.floor[1] * 0.8), 0.8 * (1.0 - spec.floor[2])] } else { spec.accent };
+        let (pal, pal_n, bands, nk, waves) = {
+            let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x7199_1CE5);
+            let hue = |h: f32| -> [f32; 3] {
+                let f = |n: f32| { let k = (n + h * 6.0) % 6.0; 0.25 + 0.75 * (k.min(4.0 - k)).clamp(0.0, 1.0) };
+                [f(5.0), f(3.0), f(1.0)]
+            };
+            let mut p = [[0.0f32; 3]; 5];
+            p[0] = spec.floor; p[1] = accent;
+            let n = 3 + r.below(3);
+            let h0 = r.f();
+            for i in 2..5 {
+                p[i] = if r.chance(0.4) { hue(r.f()) } else { hue((h0 + 0.17 * i as f32 + 0.5 * (i % 2) as f32) % 1.0) };
+            }
+            let mut w = [[0.0f32; 3]; 4];
+            for k in 0..4 {
+                let (mut a, mut b) = (r.below(7) as i32 - 3, r.below(7) as i32 - 3);
+                if a == 0 && b == 0 { a = 1; b = 2; }
+                w[k] = [a as f32 * 6.2832, b as f32 * 6.2832, r.range(0.0, 6.28)];
+            }
+            (p, n as i32, r.range(1.5, 4.5), [2.0 + r.below(3) as f32, 2.0 + r.below(3) as f32], w)
+        };
+        let frame = Frame {
+            pal, pal_n, bands, nk, waves,
+            view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
+            sun_color: scale3(mix([0.9, 0.9, 1.0], spec.accent, 0.2), 0.55 * dim),
+            ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
+            fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent,
+            pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), self.spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
+            pulse, lights,
+        };
+        unsafe {
+            gl.clear_color(fog[0], fog[1], fog[2], 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        }
+        let g = &self.gfx;
+        let dk = 1.0 - 0.9 * self.spot_k;
+        g.draw_sky(gl, &frame, scale3(mix(spec.fog, [1.0, 1.0, 1.0], 0.15), dk), scale3(spec.sky_top, dk), if spec.sky { 1.0 } else { 0.4 });
+        g.begin_meshes(gl, &frame);
+        self.draw_cells(gl, sim, &spec, t, sight);
+        self.draw_props(gl, sim, &spec, t, sight);
+        self.draw_objects(gl, sim, &spec, t, dream_t);
+        self.draw_foes(gl, sim, &spec, t);
+        if !sim.dream.theme.first_person() {
+            self.draw_player(gl, sim, t);
+        }
+        // The sea, the wind and the doors.
+        {
+            let spec = sim.dream.theme.spec();
+            let w = sim.dream.grid.w as f32 * CELL;
+            let h = sim.dream.grid.h as f32 * CELL;
+            if spec.feature == Feature::Tide {
+                let (c, hw) = sim.tide_band();
+                self.gfx.set_blend(gl, true);
+                self.gfx.draw(gl, Mesh::Cube, &xform(Vec3::new(w * 0.5, 0.45 + 0.05 * (t * 2.0).sin(), c), Vec3::new(w, 0.5, hw * 2.0)), &Look::glow([0.4, 0.8, 1.0], 0.7).alpha(0.38));
+                self.gfx.set_blend(gl, false);
+            }
+            if spec.feature == Feature::Gale {
+                let push = sim.gale_push();
+                if push.abs() > 0.05 {
+                    self.gfx.set_blend(gl, true);
+                    let a = (push.abs() / 3.4).min(1.0);
+                    for i in 0..24 {
+                        let f = i as f32;
+                        let x = (f * 7.31 + 3.0).rem_euclid(w);
+                        let z0 = (f * 13.7).rem_euclid(h);
+                        let z = (z0 + t * push.signum() * 14.0 * (0.6 + (f * 0.37).fract())).rem_euclid(h);
+                        self.gfx.draw(gl, Mesh::Cube, &xform(Vec3::new(x, 0.8 + (f * 0.53).fract() * 2.5, z), Vec3::new(0.06, 0.06, 2.4)), &Look::glow([1.0, 1.0, 0.9], 1.2).alpha(0.5 * a));
+                    }
+                    self.gfx.set_blend(gl, false);
+                }
+            }
+            if !sim.dream.pads.is_empty() {
+                self.gfx.set_blend(gl, true);
+                for (i, &(a, b)) in sim.dream.pads.iter().enumerate() {
+                    let col = if i == 0 { [0.6, 0.9, 1.0] } else { [1.0, 0.7, 0.4] };
+                    for c in [a, b] {
+                        let (cx, cz) = Dream::center(c);
+                        let pulse = 1.0 + 0.1 * (t * 3.0 + i as f32).sin();
+                        self.gfx.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(cx, 0.08, cz), Vec3::new(1.9 * pulse, 1.9 * pulse, 0.2), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 1.6).alpha(0.8));
+                        self.gfx.draw(gl, Mesh::Cylinder, &xform(Vec3::new(cx, 1.2, cz), Vec3::new(1.1, 2.4, 1.1)), &Look::glow(col, 1.0).alpha(0.18));
+                    }
+                }
+                self.gfx.set_blend(gl, false);
+            }
+        }
+        if let Some(gp) = sim.echo_ghost() {
+            self.gfx.set_blend(gl, true);
+            self.gfx.draw(gl, Mesh::Octahedron, &xform_rot(gp + Vec3::Y * 1.0, Vec3::new(0.9, 1.25, 0.9), t * 1.2, 0.0, 0.0), &Look::glow([0.6, 0.8, 1.0], 1.4).alpha(0.4));
+            self.gfx.set_blend(gl, false);
+        }
+        // Particles.
+        g.set_blend(gl, true);
+        let mut i = 0;
+        while i < self.fx.len() {
+            let f = &mut self.fx[i];
+            f.life -= dt;
+            f.pos += f.vel * dt;
+            f.vel.y -= 6.0 * dt;
+            if f.life <= 0.0 {
+                self.fx.swap_remove(i);
+                continue;
+            }
+            let a = (f.life / f.max).clamp(0.0, 1.0);
+            let s = f.size * (0.4 + a);
+            g.draw(gl, Mesh::Cube, &xform_rot(f.pos, Vec3::splat(s), t * 3.0 + i as f32, 0.6, 0.0), &Look::glow(f.color, 1.5).alpha(a));
+            i += 1;
+        }
+        // Drifting motes of the dream's own colour.
+        let n = (14.0 + 40.0 * mood.glow) as usize;
+        let c0 = sim.p.pos;
+        for k in 0..n {
+            let kf = k as f32;
+            let a = kf * 2.399 + t * 0.05 * (1.0 + (k % 3) as f32);
+            let r = 3.0 + (kf * 1.7) % (sight * 0.8);
+            let y = 0.5 + ((kf * 0.61 + t * (0.2 + 0.05 * (k % 4) as f32)) % 6.0);
+            let p = Vec3::new(c0.x + a.cos() * r, y, c0.z + a.sin() * r);
+            g.draw(gl, Mesh::Cube, &xform(p, Vec3::splat(0.07 + 0.05 * (k % 3) as f32)), &Look::glow(spec.accent, 1.2).alpha(0.7));
+        }
+        g.set_blend(gl, false);
+    }
+
+    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
+        let g = &self.gfx;
+        let grid = &sim.dream.grid;
+        let pc = cell_of(sim.p.pos.x, sim.p.pos.z);
+        let rad = ((sight * 1.2) / CELL).ceil() as i32 + 2;
+        let breathing = true;
+        let feature = spec.feature;
+        for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
+            for cx in (pc.0 - rad).max(0)..=(pc.0 + rad).min(grid.w as i32 - 1) {
+                let (wx, wz) = Dream::center((cx as usize, cz as usize));
+                let idx = grid.idx(cx as usize, cz as usize);
+                match grid.cells[idx] {
+                    Cell::Floor => {
+                        if sim.gone(cx, cz) {
+                            continue;
+                        }
+                        let mut col = spec.floor;
+                        let mut emis = 0.0;
+                        let mut drop = 0.0;
+                        if sim.dream.veins[idx] {
+                            col = mix(col, spec.accent, 0.35);
+                            emis = 0.35 + 0.2 * (t * 2.0 + cx as f32).sin();
+                        }
+                        if sim.dream.fog[idx] {
+                            col = mix(col, [0.55, 0.2, 0.75], 0.6);
+                            emis = 0.2;
+                        }
+                        if feature == Feature::Beat || spec.mood.bpm > 0.0 {
+                            let ph = (t * spec.mood.bpm.max(1.0) / 60.0 + (cx + cz) as f32 * 0.1).fract();
+                            emis += (1.0 - ph * 3.0).max(0.0) * 0.25;
+                        }
+                        let tv = sim.tiles[idx];
+                        if matches!(feature, Feature::Crumble | Feature::Dissolve) && tv >= 0.0 {
+                            let k = (tv / 1.0).min(1.0);
+                            col = mix(col, [1.0, 0.6, 0.4], k * 0.6);
+                            drop = (t * 40.0).sin() * 0.03 * k;
+                        }
+                        if feature == Feature::Sinking {
+                            let h = ((cx * 73 + cz * 151) % 97) as f32 * 0.13;
+                            let s = ((sim.t * 0.55 + h).sin() - 0.7).max(0.0);
+                            drop = -s * 1.5;
+                        }
+                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * 0.985, 0.6, CELL * 0.985)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: 1.0, breathe: false });
+                        if spec.sky && (cx + cz) % 2 == 0 {
+                            // Floating rock under the island.
+                            let h = 2.5 + ((cx * 7 + cz * 13) % 5) as f32 * 0.7;
+                            g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.95, h, CELL * 0.95), 0.0, std::f32::consts::PI, 0.0), &Look::flat(scale3(spec.floor, 0.45)));
+                        }
+                    }
+                    Cell::Wall => {
+                        // Cut-away: walls between the camera and the dreamer sink low.
+                        let dz = cz - pc.1;
+                        let dx = (cx - pc.0).abs();
+                        let mut h = 3.2;
+                        if dz > 0 && dz < 7 && dx <= 2 + dz / 3 {
+                            h = 0.6;
+                        }
+                        let col = spec.wall;
+                        if feature == Feature::Watchers && h > 1.0 && (cx * 31 + cz * 17) % 5 == 0 {
+                            // An eye in the wall, turning toward the shard.
+                            let to = Vec3::new(sim.shard_pos.x - wx, 0.0, sim.shard_pos.z - wz).normalize_or_zero();
+                            let blink = ((t * 0.7 + (cx * 3 + cz) as f32).sin() > 0.93) as i32 as f32;
+                            let e = Vec3::new(wx, 2.0, wz) + to * 1.02;
+                            g.draw(gl, Mesh::Sphere, &xform(e, Vec3::new(0.8, 0.8 * (1.0 - blink * 0.85), 0.3)), &Look::glow([1.0, 0.97, 0.9], 0.7));
+                            g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
+                        }
+                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.05 + spec.mood.glow * 0.1, pattern: 1.0, breathe: breathing });
+                    }
+                    Cell::Void => {}
+                }
+            }
+        }
+        // Gates: translucent membranes.
+        g.set_blend(gl, true);
+        for gate in &sim.dream.gates {
+            if !sim.gate_closed(gate) {
+                continue;
+            }
+            for &(x, z) in &gate.cells {
+                let (wx, wz) = Dream::center((x, z));
+                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 1.6, wz), Vec3::new(0.35, 3.2, CELL)), &Look::glow(spec.accent, 0.9).alpha(0.55));
+            }
+        }
+        g.set_blend(gl, false);
+    }
+
+    fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
+        let g = &self.gfx;
+        let p = sim.p.pos;
+        for (cell, kind) in &sim.dream.props {
+            let (wx, wz) = Dream::center(*cell);
+            if (wx - p.x).abs() > sight * 1.2 || (wz - p.z).abs() > sight * 1.2 {
+                continue;
+            }
+            let on_wall = sim.dream.grid.at(cell.0 as i32, cell.1 as i32) == Cell::Wall;
+            let base = if on_wall { 3.1 } else { 0.0 };
+            let c = spec.accent;
+            let h = (cell.0 * 31 + cell.1 * 17) as f32;
+            let at = Vec3::new(wx, base, wz);
+            match kind {
+                Prop::Pillar => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.8, 2.4, 0.8)), &Look::flat(scale3(spec.wall, 0.9)));
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 2.5, Vec3::new(1.1, 0.25, 1.1)), &Look::flat(spec.wall));
+                }
+                Prop::Orb => {
+                    let y = 1.4 + (t * 0.8 + h).sin() * 0.3;
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * y, Vec3::splat(0.7)), &Look::glow(c, 1.1));
+                }
+                Prop::Spire => {
+                    g.draw(gl, Mesh::Cone, &xform(at + Vec3::Y * 1.8, Vec3::new(1.1, 3.6, 1.1)), &Look::flat(scale3(spec.wall, 0.8)));
+                }
+                Prop::Crystal => {
+                    g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::Y * 1.1, Vec3::new(0.7, 2.0, 0.7), t * 0.4 + h, 0.3, 0.2), &Look::glow(c, 0.9));
+                }
+                Prop::Mushroom => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 0.7, Vec3::new(0.4, 1.4, 0.4)), &Look::flat([0.85, 0.8, 0.7]));
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 1.5, Vec3::new(1.5, 0.8, 1.5)), &Look::glow(c, 0.6));
+                }
+                Prop::Doorway => {
+                    for (dx, w) in [(-0.8, 0.25), (0.8, 0.25)] {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(dx, 1.3, 0.0), Vec3::new(w, 2.6, 0.3)), &Look::flat(scale3(spec.wall, 0.7)));
+                    }
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(0.0, 2.7, 0.0), Vec3::new(1.9, 0.25, 0.3)), &Look::flat(scale3(spec.wall, 0.7)));
+                }
+                Prop::Clock => {
+                    g.draw(gl, Mesh::Cylinder, &xform_rot(at + Vec3::Y * 1.6, Vec3::new(1.5, 0.25, 1.5), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::flat(c));
+                    g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 1.6, 0.2), Vec3::new(0.08, 0.6, 0.08), 0.0, 0.0, t * 0.5 + h), &Look::flat([0.1, 0.05, 0.0]));
+                }
+                Prop::Book => {
+                    for k in 0..3 {
+                        g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 0.2 + 0.3 * k as f32, 0.0), Vec3::new(1.0, 0.25, 0.7), h + k as f32, 0.0, 0.0), &Look::flat(mix(spec.wall, c, 0.3 * (k as f32 / 2.0))));
+                    }
+                }
+                Prop::Desk => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.8, Vec3::new(1.8, 0.14, 1.0)), &Look::flat(scale3(spec.wall, 0.8)));
+                    for (dx, dz) in [(-0.8, -0.4), (0.8, -0.4), (-0.8, 0.4), (0.8, 0.4)] {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(dx, 0.4, dz), Vec3::new(0.12, 0.8, 0.12)), &Look::flat(scale3(spec.wall, 0.6)));
+                    }
+                }
+                Prop::Partition => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.1, Vec3::new(2.2, 2.2, 0.18)), &Look::flat(scale3(spec.wall, 0.85)));
+                }
+                Prop::Tree => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.3, Vec3::new(0.5, 2.6, 0.5)), &Look::flat([0.28, 0.2, 0.16]));
+                    g.draw(gl, Mesh::Cone, &xform(at + Vec3::Y * 3.2, Vec3::new(2.2, 3.0, 2.2)), &Look::flat(scale3(spec.floor, 0.8)));
+                }
+                Prop::Hedge => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.6, Vec3::new(2.0, 1.2, 0.9)), &Look::flat(scale3(spec.wall, 0.75)));
+                }
+                Prop::Machine => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.0, Vec3::new(1.6, 2.0, 1.4)), &Look::flat(scale3(spec.wall, 0.55)));
+                    let spin = t * 2.0 + h;
+                    g.draw(gl, Mesh::Cylinder, &xform_rot(at + Vec3::new(0.0, 2.2, 0.0), Vec3::new(1.2, 0.18, 1.2), spin, 0.0, 0.0), &Look::glow(c, 0.7));
+                }
+                Prop::Pipe => {
+                    g.draw(gl, Mesh::Cylinder, &xform_rot(at + Vec3::Y * 2.4, Vec3::new(0.35, 3.0, 0.35), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::flat(scale3(spec.wall, 0.6)));
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.35, 2.4, 0.35)), &Look::flat(scale3(spec.wall, 0.6)));
+                }
+                Prop::Bench => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.5, Vec3::new(2.0, 0.14, 0.7)), &Look::flat(scale3(spec.wall, 0.8)));
+                    for dx in [-0.8, 0.8] {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(dx, 0.25, 0.0), Vec3::new(0.14, 0.5, 0.6)), &Look::flat(scale3(spec.wall, 0.6)));
+                    }
+                }
+                Prop::Lamp => {
+                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.14, 2.4, 0.14)), &Look::flat(scale3(spec.wall, 0.5)));
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 2.5, Vec3::splat(0.6)), &Look::glow(c, 1.2));
+                }
+                Prop::Bookshelf => {
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 1.4, Vec3::new(1.8, 2.8, 0.6)), &Look::flat(scale3(spec.wall, 0.55)));
+                    for k in 0..4 {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(0.0, 0.5 + 0.65 * k as f32, 0.32), Vec3::new(1.6, 0.4, 0.08)), &Look::flat(mix(spec.wall, c, 0.2 + 0.2 * (k as f32 / 3.0))));
+                    }
+                }
+                Prop::CloudPuff => {
+                    let y = 2.6 + (t * 0.4 + h).sin() * 0.3;
+                    for (dx, r) in [(-0.7, 0.9), (0.0, 1.2), (0.8, 0.9)] {
+                        g.draw(gl, Mesh::Sphere, &xform(at + Vec3::new(dx, y, 0.0), Vec3::new(r * 1.4, r, r)), &Look::flat([0.95, 0.95, 1.0]));
+                    }
+                }
+                Prop::Moon => {
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 4.5, Vec3::splat(2.2)), &Look::glow([0.95, 0.95, 0.85], 1.0));
+                }
+                Prop::FloatingStairs => {
+                    for k in 0..6 {
+                        g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(k as f32 * 0.5 - 1.2, 0.5 + k as f32 * 0.45 + (t + k as f32).sin() * 0.05, 0.0), Vec3::new(0.7, 0.2, 1.1)), &Look::flat(spec.wall));
+                    }
+                }
+                Prop::RingGate => {
+                    g.draw(gl, Mesh::Torus, &xform_rot(at + Vec3::Y * 1.6, Vec3::new(3.0, 3.0, 0.5), 0.0, 0.0, 0.0), &Look::glow(c, 0.8));
+                }
+                Prop::Hoop => {
+                    for k in 0..10 {
+                        let a = k as f32 / 10.0 * std::f32::consts::TAU;
+                        g.draw(gl, Mesh::Sphere, &xform(at + Vec3::new(a.cos() * 1.4, 1.8 + a.sin() * 1.4, 0.0), Vec3::splat(0.28)), &Look::glow(c, 1.0));
+                    }
+                }
+            }
+        }
+        // Distant spires on the horizon for sky themes.
+        if spec.sky {
+            for k in 0..14 {
+                let a = k as f32 * 0.45 + 0.3;
+                let r = 36.0 + (k % 3) as f32 * 8.0;
+                let pos = Vec3::new(p.x + a.cos() * r, -6.0, p.z + a.sin() * r);
+                g.set_fog_cap(gl, 0.7);
+                g.draw(gl, Mesh::Cone, &xform_rot(pos + Vec3::Y * 5.0, Vec3::new(5.0, 14.0, 5.0), 0.0, std::f32::consts::PI, 0.0), &Look::flat(scale3(spec.floor, 0.5)));
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
+    }
+
+    fn draw_objects(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, dream_t: f32) {
+        let g = &self.gfx;
+        // Shard: seen through the dark from afar.
+        if !sim.shard_taken && !sim.dream.nightmare {
+            let p = sim.shard_pos + Vec3::Y * (0.15 * (t * 2.0).sin());
+            if sim.shard_visible_far() {
+                g.set_fog_cap(gl, 0.25);
+            }
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5, 0.78, t * 0.9), &Look::glow([0.5, 1.0, 1.0], 1.6));
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5 + 0.8, 0.78, -t * 0.9), &Look::glow([0.8, 1.0, 1.0], 1.6));
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 8.0, Vec3::new(0.18, 18.0, 0.18)), &Look::glow([0.5, 1.0, 1.0], 1.4).alpha(0.35));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Sigils.
+        for (i, s) in sim.dream.sigils.iter().enumerate() {
+            if sim.sigils_taken[i] {
+                continue;
+            }
+            let c = Dream::center(*s);
+            let p = Vec3::new(c.0, 1.2 + 0.2 * (t * 2.0 + i as f32).sin(), c.1);
+            g.set_fog_cap(gl, 0.4);
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([1.0, 0.25, 0.25], 1.5));
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Portal.
+        let pp = sim.portal_pos();
+        let open = sim.portal_open();
+        let wake = !sim.dream.nightmare && false;
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else if wake { [1.0, 1.0, 1.0] } else { [0.6, 0.95, 1.0] } } else { [0.35, 0.1, 0.12] };
+        g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
+        g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
+        for k in 0..8 {
+            let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
+            let r = 1.3;
+            g.draw(gl, Mesh::Sphere, &xform(pp + Vec3::new(a.cos() * r, 1.0 + (t * 2.0 + k as f32).sin() * 0.4, a.sin() * r), Vec3::splat(0.22)), &Look::glow(col, if open { 1.6 } else { 0.2 }));
+        }
+        if open {
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 7.0, Vec3::new(1.3, 14.0, 1.3)), &Look::glow(col, 1.2).alpha(0.28));
+            g.set_blend(gl, false);
+        }
+        g.set_fog_cap(gl, 1.0);
+        // Calm motes.
+        for m in &sim.motes {
+            let y = 0.9 + (t * 2.0 + m.pos.x).sin() * 0.2;
+            g.draw(gl, Mesh::Sphere, &xform(Vec3::new(m.pos.x, y, m.pos.z), Vec3::splat(0.45)), &Look::glow([0.6, 0.85, 1.0], 1.4));
+        }
+        let _ = (spec, dream_t);
+    }
+
+    fn draw_foes(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+        let g = &self.gfx;
+        for f in &sim.foes {
+            if f.dead && f.unravel <= 0.0 {
+                continue;
+            }
+            let unravel = if f.dead { (f.unravel / 0.7).clamp(0.0, 1.0) } else { 1.0 };
+            let stag = f.stagger > 0.0;
+            let flash = if stag && ((t * 18.0) as i32 % 2 == 0) { 0.7 } else { 0.0 };
+            let base = match f.kind {
+                FoeKind::Pacer => [0.75, 0.15, 0.22],
+                FoeKind::Stalker => [0.85, 0.85, 0.95],
+                FoeKind::Mimic => [0.25, 0.2, 0.35],
+                FoeKind::Sentry => [0.5, 0.55, 0.7],
+                FoeKind::Drifter => [0.7, 0.4, 0.95],
+                FoeKind::Jester => [1.0, 0.7, 0.2],
+                FoeKind::Tooth => [0.92, 0.9, 0.8],
+                FoeKind::Weeper => [0.35, 0.55, 0.85],
+                FoeKind::Lullaby => [0.85, 0.6, 0.75],
+                FoeKind::Moths => [0.9, 0.9, 1.0],
+                FoeKind::Mask => [0.9, 0.85, 0.7],
+                FoeKind::Leech => [0.45, 0.12, 0.2],
+            };
+            let tint = match f.elite {
+                Elite::Fast => mix(base, [1.0, 0.9, 0.2], 0.5),
+                Elite::Big => mix(base, [0.1, 0.0, 0.1], 0.4),
+                Elite::None => base,
+            };
+            let col = mix(tint, [1.0, 1.0, 1.0], flash);
+            let sc = unravel * if f.elite == Elite::Big { 1.45 } else { 1.0 };
+            let p = f.pos;
+            let frozen = sim.freeze > 0.0;
+            let look = |c: [f32; 3], e: f32| Look { color: [c[0], c[1], c[2], if frozen { 0.75 } else { 1.0 }], emissive: e, pattern: 0.0, breathe: false };
+            let bob = (t * 4.0 + f.spawn.phase).sin() * 0.06;
+            match f.kind {
+                FoeKind::Pacer => {
+                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * (0.9 * sc + bob), Vec3::new(1.2, 1.7, 1.2) * sc, f.face, 0.0, 0.0), &look(col, 0.3));
+                    let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.2 * sc + fwd * 0.45 * sc, Vec3::splat(0.25 * sc)), &Look::glow([1.0, 0.9, 0.3], 1.5));
+                }
+                FoeKind::Stalker => {
+                    let c = if f.moving { [1.0, 0.3, 0.4] } else { col };
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.1 * sc, Vec3::new(0.6, 2.2, 0.6) * sc), &look(c, if f.moving { 0.8 } else { 0.2 }));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.35 * sc, Vec3::splat(0.65 * sc)), &look(c, 0.3));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.0, 2.4 * sc, 0.3 * sc), Vec3::new(0.35, 0.12, 0.1) * sc), &Look::glow([0.0, 0.0, 0.0], 0.0));
+                }
+                FoeKind::Mimic => {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.7 * sc, Vec3::new(0.55, 1.2, 0.55) * sc), &look(col, 0.1));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.55 * sc, Vec3::splat(0.55 * sc)), &look(col, 0.1));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.12, 1.6 * sc, 0.25), Vec3::splat(0.12)), &Look::glow([1.0, 0.2, 0.2], 1.5));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(-0.12, 1.6 * sc, 0.25), Vec3::splat(0.12)), &Look::glow([1.0, 0.2, 0.2], 1.5));
+                }
+                FoeKind::Sentry => {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.3, Vec3::new(0.7, 2.6, 0.7) * sc), &look(col, 0.2));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.8, Vec3::splat(0.9 * sc)), &Look::glow(if f.seen { [1.0, 0.2, 0.2] } else { [1.0, 0.95, 0.6] }, 1.2));
+                    // The beam.
+                    let len = sim.sight() * 0.9;
+                    let (s, c) = f.beam.sin_cos();
+                    let mid = p + Vec3::new(c * len * 0.5, 2.8, s * len * 0.5);
+                    g.set_blend(gl, true);
+                    g.draw(gl, Mesh::Cube, &xform_rot(mid, Vec3::new(0.25, 0.25, len), std::f32::consts::FRAC_PI_2 - f.beam, 0.0, 0.0), &Look::glow(if f.seen { [1.0, 0.3, 0.3] } else { [1.0, 0.95, 0.5] }, 1.2).alpha(0.35));
+                    g.set_blend(gl, false);
+                }
+                FoeKind::Drifter => {
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.3, Vec3::new(1.5, 0.9, 1.5) * sc), &look(col, 0.9));
+                    for k in 0..4 {
+                        let a = k as f32 * 1.57 + t;
+                        g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::new(a.cos() * 0.45, -0.5 + (a * 2.0).sin() * 0.1, a.sin() * 0.45), Vec3::new(0.08, 1.0, 0.08)), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.6));
+                    }
+                }
+                FoeKind::Tooth => {
+                    let wind = if f.st == 1 { 1.0 + 0.2 * (t * 50.0).sin() } else { 1.0 };
+                    let sq = if f.st == 3 { 0.6 } else { 1.0 };
+                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 0.9 * sq, Vec3::new(0.9, 1.8 * sq, 0.9) * sc * wind, f.face, 0.0, 0.0), &look(if f.st == 1 { [1.0, 0.3, 0.3] } else { col }, if f.st == 1 { 0.9 } else { 0.2 }));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.5, Vec3::splat(0.2 * sc)), &Look::glow([0.1, 0.0, 0.0], 0.0));
+                }
+                FoeKind::Weeper => {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.9, Vec3::new(0.7, 1.8, 0.7) * sc), &look(col, 0.3));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.0, Vec3::splat(0.6 * sc * (1.0 + if f.st == 1 { 0.3 } else { 0.0 }))), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.5));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.0, 1.7 - (t * 2.0).sin().abs() * 0.3, 0.3), Vec3::splat(0.12)), &Look::glow([0.6, 0.9, 1.0], 1.3));
+                }
+                FoeKind::Lullaby => {
+                    let sway = (t * 1.2).sin() * 0.06;
+                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(2.2, 2.8, 2.2) * sc, f.face, sway, 0.0), &look(col, 0.2));
+                    let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.5 + fwd * 1.0, Vec3::new(1.6, 2.4, 0.4), f.face, 0.0, 0.0), &look([0.45, 0.4, 0.5], 0.0));
+                    if f.st == 2 {
+                        g.set_blend(gl, true);
+                        g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, 0.06, p.z), Vec3::new(f.aim * 2.0, 0.08, f.aim * 2.0)), &Look::glow([1.0, 0.6, 0.9], 1.2).alpha(0.4));
+                        g.set_blend(gl, false);
+                    }
+                }
+                FoeKind::Moths => {
+                    let flap = (t * 30.0 + f.spawn.phase + f.aim).sin() * 0.6;
+                    let c = if f.st == 1 || f.st == 2 { [1.0, 0.4, 0.4] } else { col };
+                    g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(0.25, 0.25, 0.5)), &look(c, 0.8));
+                    for sgn in [-1.0f32, 1.0] {
+                        g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::new(sgn * 0.3, 0.0, 0.0), Vec3::new(0.45, 0.04, 0.4), 0.0, 0.0, sgn * flap), &look(c, 0.6));
+                    }
+                }
+                FoeKind::Mask => {
+                    let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
+                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.9, Vec3::new(0.8, 1.8, 0.8) * sc), &look([0.3, 0.25, 0.3], 0.1));
+                    let up = f.aim <= 0.0 && f.st != 2;
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.3 + fwd * 0.7, Vec3::new(1.2, 1.5, 0.15), f.face, 0.0, 0.0), &look(if up { col } else { mix(col, [0.4, 0.2, 0.2], 0.7) }, if f.st == 1 { 1.0 } else { 0.2 }));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.45 + fwd * 0.78, Vec3::splat(0.14)), &Look::glow([1.0, 0.2, 0.2], 1.0));
+                }
+                FoeKind::Leech => {
+                    let latched = f.st == 2;
+                    let wr = (t * 6.0 + f.spawn.phase).sin() * 0.1;
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * if latched { 0.0 } else { 0.35 }, Vec3::new(0.6 + wr, 0.35, 0.9 - wr) * sc), &look(col, if latched { 0.9 } else { 0.3 }));
+                }
+                FoeKind::Jester => {
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.9, Vec3::splat(0.9 * sc)), &look(col, 0.4));
+                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.65, Vec3::new(0.7, 1.1, 0.7) * sc, 0.0, 0.0, 0.25 * (t * 3.0).sin()), &look([0.9, 0.2, 0.7], 0.5));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.25, Vec3::splat(0.2)), &Look::glow([1.0, 1.0, 0.4], 1.3));
+                }
+            }
+            let _ = spec;
+        }
+        if spec.feature == Feature::Echoes {
+            // Afterimages: where you were 0.6, 1.2 and 1.8 seconds ago.
+            g.set_blend(gl, true);
+            for (k, back) in [0.6f32, 1.2, 1.8].iter().enumerate() {
+                let want = sim.t - back;
+                if let Some((_, pp)) = sim.trail.iter().find(|(ts, _)| *ts >= want) {
+                    g.draw(gl, Mesh::Cylinder, &xform(*pp + Vec3::Y * 0.7, Vec3::new(0.6, 1.2, 0.6)), &Look::glow(spec.accent, 0.8).alpha(0.38 - k as f32 * 0.1));
+                    g.draw(gl, Mesh::Sphere, &xform(*pp + Vec3::Y * 1.45, Vec3::splat(0.55)), &Look::glow(spec.accent, 0.8).alpha(0.38 - k as f32 * 0.1));
+                }
+            }
+            g.set_blend(gl, false);
+        }
+        for tr in &sim.tears {
+            g.draw(gl, Mesh::Sphere, &xform(tr.pos, Vec3::splat(0.4 + 0.05 * (t * 10.0).sin())), &Look::glow([0.4, 0.7, 1.0], 1.2));
+        }
+        // The hunter.
+        if let Some(b) = &sim.boss {
+            if b.dead {
+                return;
+            }
+            let resting = b.state == BossState::Rest;
+            let wind = b.state == BossState::Windup;
+            let sc = if resting { 0.7 + 0.05 * (b.t * 6.0).sin() } else { 1.0 + if wind { 0.06 * (t * 40.0).sin() } else { 0.0 } };
+            let col = if resting { [0.75, 0.65, 0.9] } else if wind { [1.0, 0.25, 0.2] } else { [0.18, 0.08, 0.25] };
+            let p = b.pos;
+            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.7 * sc, Vec3::new(3.0, 3.2, 3.0) * sc), &Look::glow(col, if wind { 1.0 } else { 0.25 }));
+            for s in [-1.0, 1.0] {
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.6 * s, 2.1 * sc, 1.3 * sc) + Vec3::new(b.dir.x, 0.0, b.dir.y) * 0.2, Vec3::splat(0.5)), &Look::glow([1.0, 0.9, 0.4], 1.8));
+            }
+            if wind {
+                // Telegraph: a lane across the floor toward where it will lunge.
+                g.set_blend(gl, true);
+                let mid = p + Vec3::new(b.dir.x, 0.0, b.dir.y) * 3.5 + Vec3::Y * 0.1;
+                let yaw = b.dir.x.atan2(b.dir.y);
+                g.draw(gl, Mesh::Cube, &xform_rot(mid, Vec3::new(2.2, 0.1, 7.0), yaw, 0.0, 0.0), &Look::glow([1.0, 0.2, 0.2], 1.4).alpha(0.4 + 0.3 * (t * 20.0).sin().abs()));
+                g.set_blend(gl, false);
+            }
+        }
+    }
+
+    fn draw_player(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        use dust_engine::glow::HasContext;
+        let g = &self.gfx;
+        let p = &sim.p;
+        let blink = p.iframes > 0.0 && ((t * 16.0) as i32 % 2 == 0);
+        if blink && p.iframes < 1.1 {
+            return;
+        }
+        let stretch = 1.0 + (p.vy.abs() * 0.025).min(0.25) * if p.grounded { 0.0 } else { 1.0 };
+        let squash = 1.0 / stretch.sqrt();
+        let yaw = p.dir.x.atan2(p.dir.y);
+        let bob = if p.moving && p.grounded { (t * 14.0).sin().abs() * 0.12 } else { (t * 2.0).sin() * 0.05 };
+        let base = p.pos + Vec3::Y * bob;
+        let dash = p.dash > 0.0;
+        let body = if p.phase > 0.0 { [0.6, 0.7, 1.0] } else { [1.0, 1.0, 1.0] };
+        let eye = EYES[sim_eye(sim)];
+        // The dreamer is a slowly turning crystal over a halo on the floor.
+        let spin = t * 1.2;
+        let centre = base + Vec3::Y * 1.0 * stretch;
+        let size = Vec3::new(0.9 * squash, 1.25 * stretch, 0.9 * squash);
+        let draw_body = |look: &Look, grow: f32| {
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * grow, spin, 0.0, 0.0), look);
+        };
+        // Silhouette through anything in front of the dreamer.
+        unsafe {
+            gl.depth_func(glow::GREATER);
+        }
+        g.set_blend(gl, true);
+        draw_body(&Look::glow([0.9, 0.95, 1.0], 1.0).alpha(0.35), 1.0);
+        g.set_blend(gl, false);
+        unsafe {
+            gl.depth_func(glow::LEQUAL);
+            // Inverted-hull outline.
+            gl.cull_face(glow::FRONT);
+        }
+        draw_body(&Look::flat([0.02, 0.02, 0.06]), 1.12);
+        unsafe {
+            gl.cull_face(glow::BACK);
+        }
+        let look = Look { color: [body[0], body[1], body[2], if dash { 0.7 } else { 1.0 }], emissive: 0.9, pattern: 0.0, breathe: false };
+        draw_body(&look, 1.0);
+        // The inner glow takes the eye colour you chose.
+        g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * 0.42, -spin * 1.6, 0.0, 0.0), &Look::glow(eye, 2.2));
+        let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+        // The halo lies on the floor beneath.
+        g.set_blend(gl, true);
+        g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, 0.05, p.pos.z), Vec3::new(2.3, 2.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(body, 1.3).alpha(0.55));
+        g.set_blend(gl, false);
+        // Held strike: a bright crescent.
+        if p.swing > 0.0 {
+            let k = p.swing / 0.22;
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform_rot(base + Vec3::Y * 0.9 + fwd * 1.3, Vec3::new(2.6, 0.12, 2.6) * (1.2 - 0.4 * k), yaw, 0.0, 0.0), &Look::glow([1.0, 1.0, 0.7], 1.6).alpha(0.55 * k));
+            g.set_blend(gl, false);
+        }
+        // Ward and phase shells.
+        if p.ward || p.phase > 0.0 {
+            g.set_blend(gl, true);
+            let c = if p.ward { [1.0, 0.85, 0.4] } else { [0.5, 0.7, 1.0] };
+            g.draw(gl, Mesh::Sphere, &xform(base + Vec3::Y * 0.9, Vec3::splat(2.0 + 0.1 * (t * 6.0).sin())), &Look::glow(c, 1.0).alpha(0.25));
+            g.set_blend(gl, false);
+        }
+        // Contact shadow.
+        g.set_blend(gl, true);
+        g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.pos.x, 0.03, p.pos.z), Vec3::new(0.9, 0.02, 0.9)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.4));
+        g.set_blend(gl, false);
+    }
+}
+
+fn sim_eye(_sim: &Sim) -> usize {
+    EYE_CHOICE.load(std::sync::atomic::Ordering::Relaxed).min(EYES.len() - 1)
+}
+
+pub static EYE_CHOICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn smooth(x: f32) -> f32 {
+    x * x * (3.0 - 2.0 * x)
+}
