@@ -1167,6 +1167,7 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         ("F / B", "strike. Foes come undone. A touch costs one nerve."),
         ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
         ("F2", "toggle the overhead camera"),
+        ("right-drag / Z C / right stick", "turn the camera (wheel zooms)"),
         ("ESC / P / Start", "pause"),
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),

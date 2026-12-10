@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 
 pub const SLOTS: usize = 5;
 pub const RADIUS: f32 = 0.32;
+/// How long a strike's flash lasts: the fan's sweep plus its last sparks.
+pub const SWING_LIFE: f32 = 0.36;
 pub const BASE_SPEED: f32 = 6.0;
 pub const GRAVITY: f32 = 26.0;
 pub const JUMP_V: f32 = 9.0;
@@ -1500,7 +1502,44 @@ impl Sim {
 
     // ------------------------------------------------------------ player
 
+    /// Standing inside a wall (a plane change, warp or swap put you there)
+    /// would block every step, so hop to the nearest open floor.
+    fn unstick(&mut self) {
+        let cur = cell_of(self.p.pos.x, self.p.pos.z);
+        if !self.solid_at(self.p.pos.x, self.p.pos.z, cur) {
+            return;
+        }
+        let here = Vec2::new(self.p.pos.x, self.p.pos.z);
+        let mut best: Option<(f32, (f32, f32))> = None;
+        for r in 0..=6i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let (cx, cz) = (cur.0 + dx, cur.1 + dz);
+                    if dx.abs().max(dz.abs()) != r || cx < 0 || cz < 0 || !self.dream.grid.floor(cx, cz) || self.gone(cx, cz) {
+                        continue;
+                    }
+                    let c = Dream::center((cx as usize, cz as usize));
+                    if self.solid_at(c.0, c.1, (cx, cz)) {
+                        continue;
+                    }
+                    let d = (Vec2::new(c.0, c.1) - here).length();
+                    if best.map_or(true, |b| d < b.0) {
+                        best = Some((d, c));
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        if let Some((_, c)) = best {
+            self.p.pos.x = c.0;
+            self.p.pos.z = c.1;
+        }
+    }
+
     fn move_player(&mut self, inp: &Input, dt: f32, feature: Feature) {
+        self.unstick();
         let cur = cell_of(self.p.pos.x, self.p.pos.z);
         let mut dir = inp.mv;
         if self.mods.has_twist(Twist::Mirrored) {
@@ -1849,7 +1888,7 @@ impl Sim {
 
     fn do_strike(&mut self) {
         self.p.strike_cd = 0.45;
-        self.p.swing = 0.22;
+        self.p.swing = SWING_LIFE;
         self.stats.strikes += 1;
         self.events.push(Ev::Swing);
         let origin = self.p.pos;
@@ -3009,6 +3048,21 @@ mod plane_tests {
     }
     fn idle() -> Input {
         Input { view: Vec2::new(0.0, -1.0), ..Input::default() }
+    }
+
+    #[test]
+    fn landing_inside_a_wall_does_not_trap_you() {
+        let mut s = open_sim();
+        let g = s.dream.grid.clone();
+        let wall = (1..g.h as i32 - 1)
+            .flat_map(|z| (1..g.w as i32 - 1).map(move |x| (x, z)))
+            .find(|&(x, z)| g.at(x, z) == Cell::Wall && DIRS.iter().any(|(dx, dz)| g.floor(x + dx, z + dz)))
+            .expect("a wall beside floor");
+        stand(&mut s, (wall.0 as usize, wall.1 as usize));
+        tick(&mut s, idle(), 2);
+        let start = s.p.pos;
+        assert!(!s.solid_at(start.x, start.z, cell_of(start.x, start.z)), "still inside the wall");
+        assert!(start.distance(v3(Dream::center((wall.0 as usize, wall.1 as usize)), 0.0)) < CELL * 1.5, "moved too far");
     }
 
     #[test]

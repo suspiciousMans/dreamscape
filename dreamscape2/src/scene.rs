@@ -25,11 +25,17 @@ pub struct Camera {
     pub shake: f32,
     /// Seen through the dreamer's eyes.
     pub fp: bool,
+    /// Turned round the dreamer (0 = looking north, -z), tilted up, and pulled back.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
 }
+
+pub const PITCH_DEFAULT: f32 = 0.601;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0, fp: false }
+        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0, fp: false, yaw: 0.0, pitch: PITCH_DEFAULT, zoom: 1.0 }
     }
     /// Look out of the dreamer's eyes, facing `yaw` (0 = north, -z).
     pub fn eyes(&mut self, p: Vec3, yaw: f32) {
@@ -38,16 +44,33 @@ impl Camera {
         self.target = self.pos + fwd * 6.0 - Vec3::Y * 0.1;
     }
 
-    /// Follow the dreamer from behind and above.
+    /// Where the camera faces, flat on the ground.
+    pub fn ground_fwd(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos())
+    }
+
+    /// Turn, tilt and pull back, within limits.
+    pub fn orbit(&mut self, dyaw: f32, dpitch: f32, zoom_mul: f32) {
+        self.yaw = (self.yaw + dyaw).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + dpitch).clamp(0.2, 1.4);
+        self.zoom = (self.zoom * zoom_mul).clamp(0.45, 2.2);
+    }
+
+    /// Follow the dreamer from behind and above, turned by `yaw`.
     pub fn follow(&mut self, p: Vec3, tiny: bool, dt: f32, snap: bool) {
-        let k = if tiny { 1.9 } else { 1.0 };
-        let off = if self.overhead { Vec3::new(0.0, 22.0 * k, 4.0) } else { Vec3::new(0.0, 7.2 * k, 10.5 * k) };
+        let k = if tiny { 1.9 } else { 1.0 } * self.zoom;
+        let f = self.ground_fwd();
         // A little flatter than straight down: enough to see the horizon and what walks there.
-        let want_t = p + Vec3::new(0.0, if self.overhead { 0.8 } else { 1.8 }, if self.overhead { 0.0 } else { -2.2 });
-        let want_p = p + off;
+        let (off, aim) = if self.overhead {
+            (Vec3::Y * 22.0 * k - f * 4.0, Vec3::Y * 0.8)
+        } else {
+            let d = 12.73 * k;
+            (Vec3::Y * d * self.pitch.sin() - f * d * self.pitch.cos(), Vec3::Y * 1.8 + f * 2.2)
+        };
         let a = if snap { 1.0 } else { 1.0 - (-dt * 7.0).exp() };
-        self.target = self.target.lerp(want_t, a);
-        self.pos = self.pos.lerp(want_p, a);
+        self.target = self.target.lerp(p + aim, a);
+        // The position hangs off the smoothed target, so turning has no lag.
+        self.pos = self.target - aim + off;
     }
     pub fn view(&self, t: f32) -> Mat4 {
         let s = self.shake;
@@ -219,6 +242,10 @@ impl Scene {
             Style::Vast => 0.25,
         };
         let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 };
+        // Sight is measured from the dreamer, but the fog from the camera hanging behind
+        // them: push the fog back by that gap, or short-sighted dreams drown the dreamer too.
+        let cam_back = (cam.pos - sim.p.pos).length();
+        let (fog_start, fog_end) = (fog_start + cam_back, fog_end + cam_back);
         let fog = scale3(fog, 1.0 - 0.9 * spot_k);
 
         let mut lights = vec![];
@@ -304,13 +331,15 @@ impl Scene {
         self.draw_sky_pieces(gl, sim, &spec, t);
         self.draw_colossi(gl, sim, &spec, t);
         self.draw_fragments(gl, sim, &spec, t);
-        self.draw_cells(gl, sim, &spec, t, sight);
-        self.draw_props(gl, sim, &spec, t, sight);
-        self.draw_objects(gl, sim, &spec, t, dream_t);
+        // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
+        let far = fog_end + cam_back;
+        self.draw_cells(gl, sim, &spec, t, far, cam.ground_fwd());
+        self.draw_props(gl, sim, &spec, t, far);
+        self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
-        self.draw_beings(gl, sim, &spec, t, sight);
+        self.draw_beings(gl, sim, &spec, t, far);
         if !sim.dream.theme.first_person() {
-            self.draw_player(gl, sim, t);
+            self.draw_player(gl, sim, t, settings_motion);
         }
         // The sea, the wind and the doors.
         {
@@ -388,11 +417,11 @@ impl Scene {
         g.set_blend(gl, false);
     }
 
-    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
+    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32, cam_fwd: Vec3) {
         let g = &self.gfx;
         let grid = &sim.dream.grid;
         let pc = cell_of(sim.p.pos.x, sim.p.pos.z);
-        let rad = ((sight * 1.2) / CELL).ceil() as i32 + 2;
+        let rad = (far / CELL).ceil() as i32 + 2;
         let breathing = true;
         let feature = spec.feature;
         let style = sim.look().style();
@@ -469,10 +498,13 @@ impl Scene {
                     }
                     Cell::Wall => {
                         // Cut-away: walls between the camera and the dreamer sink low.
-                        let dz = cz - pc.1;
-                        let dx = (cx - pc.0).abs();
+                        // Measured along the way back toward the camera, wherever it has turned.
+                        let (bx, bz) = (-cam_fwd.x, -cam_fwd.z);
+                        let (ox, oz) = ((cx - pc.0) as f32, (cz - pc.1) as f32);
+                        let along = ox * bx + oz * bz;
+                        let side = (ox * bz - oz * bx).abs();
                         let mut h = 3.2;
-                        if dz > 0 && dz < 7 && dx <= 2 + dz / 3 {
+                        if along > 0.5 && along < 7.0 && side <= 2.0 + along / 3.0 {
                             h = 0.6;
                         }
                         let col = spec.wall;
@@ -854,7 +886,7 @@ impl Scene {
         g.set_fog_cap(gl, 1.0);
     }
 
-    fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
+    fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
         let style = sim.look().style();
@@ -862,7 +894,7 @@ impl Scene {
         let half = std::f32::consts::FRAC_PI_2;
         for (cell, kind) in sim.dream.props.iter().filter(|_| sim.level() == 0) {
             let (wx, wz) = Dream::center(*cell);
-            if (wx - p.x).abs() > sight * 1.2 || (wz - p.z).abs() > sight * 1.2 {
+            if (wx - p.x).abs() > far || (wz - p.z).abs() > far {
                 continue;
             }
             let on_wall = sim.dream.grid.at(cell.0 as i32, cell.1 as i32) == Cell::Wall;
@@ -1179,13 +1211,12 @@ impl Scene {
     }
 
     /// Characters, wildlife and the lost keepsake.
-    fn draw_beings(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
+    fn draw_beings(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         use crate::beings::{CritterKind, NpcKind};
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
         let me = sim.p.pos;
         let half = std::f32::consts::FRAC_PI_2;
-        let far = sight * 1.3 + 6.0;
         let plane = sim.plane as u8;
         for (i, n) in sim.npcs.iter().enumerate() {
             if n.plane != plane || (n.pos - me).length() > far + 10.0 {
@@ -1380,7 +1411,7 @@ impl Scene {
         let n = if d.nightmare { 1 } else { match d.size { Size::Small => 1, Size::Medium => 2, _ => 3 } };
         // They live in the deep beyond the islands, ahead of where you look,
         // drifting slowly across from one side of the world to the other.
-        let me = sim.p.pos;
+        let world_mid = Vec3::new(0.5 * CELL * d.grid.w as f32, 0.0, 0.5 * CELL * d.grid.h as f32);
         let lv = sim.level() as f32 * crate::planes::LEVEL_H;
         let dark = scale3(mix(spec.fog, [0.0, 0.0, 0.0], 0.6), 0.6);
         let eye = if d.nightmare { [1.0, 0.25, 0.2] } else { mix(spec.accent, [1.0, 0.95, 0.8], 0.5) };
@@ -1404,25 +1435,37 @@ impl Scene {
             let a0 = r.f() * std::f32::consts::TAU;
             let dir = if r.chance(0.5) { 1.0 } else { -1.0 };
             let depth = 120.0 + i as f32 * 22.0 + r.range(0.0, 14.0);
-            let span = 240.0;
             let speed = r.range(0.9, 1.6);
-            let drift = ((a0 / std::f32::consts::TAU) * span + t * speed) % span - span * 0.5;
-            let at = Vec3::new(me.x + drift * dir, -lv, me.z - depth);
-            let tan = Vec3::new(dir, 0.0, 0.0);
-            let out = Vec3::new(0.0, 0.0, -1.0);
+            // Fixed in the world, circling the dream far out past its edge, so turning the
+            // camera or walking shows them from new sides instead of dragging them along.
+            let ring = depth + 0.5 * CELL * d.grid.w.max(d.grid.h) as f32;
+            let th = a0 + dir * t * speed / ring;
+            let out = Vec3::new(th.cos(), 0.0, th.sin());
+            let at = world_mid + out * ring - Vec3::Y * lv;
+            let tan = Vec3::new(-th.sin(), 0.0, th.cos()) * dir;
             let yaw = tan.x.atan2(tan.z);
             let s = r.range(0.9, 1.3);
             match kind {
                 0 => {
                     // The leviathan: a whale-serpent swimming through the air.
                     let y0 = r.range(3.0, 9.0);
-                    let segs = 16;
+                    let segs = 24;
                     let mut prev = None;
                     for k in 0..segs {
                         let kf = k as f32;
-                        let pk = at - tan * kf * 4.6 * s + out * 3.0 * (t * 0.2 - kf * 0.35).sin() + Vec3::Y * (y0 + 3.5 * (t * 0.25 - kf * 0.4).sin());
-                        let girth = s * (5.5 - kf * 0.3).max(1.0) * if k == 0 { 0.85 } else { 1.0 };
+                        let pk = at - tan * kf * 3.1 * s + out * 3.0 * (t * 0.2 - kf * 0.24).sin() + Vec3::Y * (y0 + 3.5 * (t * 0.25 - kf * 0.27).sin());
+                        let girth = s * (5.5 - kf * 0.2).max(1.0) * if k == 0 { 0.85 } else { 1.0 };
                         g.draw(gl, Mesh::Sphere, &xform_rot(pk, Vec3::new(girth, girth * 0.8, girth * 1.6), yaw, 0.0, 0.0), &Look::flat(dark));
+                        // A pale belly, a ridge of spines, and lights along its flanks.
+                        g.draw(gl, Mesh::Sphere, &xform_rot(pk - Vec3::Y * girth * 0.35, Vec3::new(girth * 0.8, girth * 0.45, girth * 1.4), yaw, 0.0, 0.0), &Look::flat(scale3(dark, 1.6)));
+                        if k % 2 == 0 && k > 1 {
+                            kit.limb(Mesh::Cone, pk + Vec3::Y * girth * 0.6, pk + Vec3::Y * girth * (1.5 + 0.3 * (kf * 0.9).sin()) - tan * girth * 0.6, girth * 0.22, &Look::flat(scale3(dark, 0.8)));
+                        }
+                        for sd in [-1.0f32, 1.0] {
+                            if k % 2 == 1 {
+                                g.draw(gl, Mesh::Sphere, &xform(pk + out * sd * girth * 0.95, Vec3::splat(girth * 0.12)), &Look::glow(eye, 0.9 + 0.6 * (t * 1.3 - kf * 0.5).sin().max(0.0)));
+                            }
+                        }
                         if k % 3 == 1 {
                             g.draw(gl, Mesh::Torus, &xform_rot(pk, Vec3::new(girth * 1.9, girth * 1.6, 0.4), yaw, 0.0, 0.0), &Look::glow(scale3(eye, 0.5), 0.35));
                         }
@@ -1439,6 +1482,13 @@ impl Scene {
                             for sd in [-1.0f32, 1.0] {
                                 g.draw(gl, Mesh::Sphere, &xform(pk + tan * girth * 1.2 + out * sd * girth * 0.6 + Vec3::Y * girth * 0.2, Vec3::splat(s * 0.6)), &Look::glow(eye, 2.0));
                             }
+                            // A slow jaw, opening and closing, and whiskers trailing back.
+                            let gape = 0.15 + 0.15 * (t * 0.35).sin().max(0.0);
+                            g.draw(gl, Mesh::Gem, &xform_rot(pk + tan * girth * 0.9 - Vec3::Y * girth * 0.45, Vec3::new(girth * 0.9, girth * 0.25, girth * 1.3), yaw, gape, 0.0), &Look::flat(scale3(dark, 1.2)));
+                            for sd in [-1.0f32, 1.0] {
+                                let root = pk + tan * girth * 1.3 + out * sd * girth * 0.5;
+                                kit.limb(Mesh::Cylinder, root, root - tan * girth * 3.0 + out * sd * girth * 1.5 - Vec3::Y * girth * (1.0 + 0.4 * (t * 0.5 + sd).sin()), girth * 0.06, &Look::glow(scale3(eye, 0.6), 0.5));
+                            }
                         }
                         let _ = prev.replace(pk);
                     }
@@ -1454,9 +1504,28 @@ impl Scene {
                         let swing = 4.0 * (t * 0.22 + kf * 1.6).sin() * s;
                         let hip = body + tan * fx + out * sx * 7.0 * s - Vec3::Y * 3.0;
                         let foot = at + tan * (fx + swing) + out * sx * 10.0 * s - Vec3::Y * 70.0;
-                        kit.limb(Mesh::Cylinder, hip, foot, 3.0 * s, &Look::flat(scale3(dark, 0.9)));
+                        let knee = hip.lerp(foot, 0.35) + out * sx * 3.0 * s + tan * 2.0 * s;
+                        kit.limb(Mesh::Cylinder, hip, knee, 3.2 * s, &Look::flat(scale3(dark, 0.9)));
+                        kit.limb(Mesh::Cylinder, knee, foot, 2.6 * s, &Look::flat(scale3(dark, 0.9)));
+                        g.draw(gl, Mesh::Sphere, &xform(knee, Vec3::splat(4.2 * s)), &Look::flat(scale3(dark, 1.1)));
+                        // Plates of rock down each leg, lit by glowing seams.
+                        for q in 1..4 {
+                            let at_q = knee.lerp(foot, q as f32 * 0.12);
+                            g.draw(gl, Mesh::Torus, &xform_rot(at_q, Vec3::new(3.4, 3.4, 0.7) * s, yaw, half, 0.0), &Look::glow(scale3(eye, 0.35), 0.3));
+                        }
+                    }
+                    // A ridge of broken spires down its spine.
+                    for k in 0..9 {
+                        let kf = k as f32;
+                        let o = body + tan * (kf * 3.6 - 16.0) * s + Vec3::Y * (9.5 - (kf - 4.0).abs() * 0.6) * s;
+                        kit.limb(Mesh::Cone, o, o + Vec3::Y * (3.0 + (kf * 1.3).sin().abs() * 3.0) * s - tan * 1.5 * s, 1.1 * s, &Look::flat(scale3(dark, 0.8)));
                     }
                     let head = body + tan * 18.0 * s - Vec3::Y * 3.0;
+                    // Tusks curling forward.
+                    for sd in [-1.0f32, 1.0] {
+                        let r0 = head + tan * 5.0 * s + out * sd * 2.5 * s - Vec3::Y * 2.0 * s;
+                        kit.limb(Mesh::Cone, r0, r0 + tan * 7.0 * s + out * sd * 2.0 * s + Vec3::Y * 3.0 * s, 0.9 * s, &Look::flat(scale3(dark, 2.2)));
+                    }
                     g.draw(gl, Mesh::Sphere, &xform_rot(head, Vec3::new(7.0, 6.0, 8.0) * s, yaw, 0.0, 0.0), &Look::flat(dark));
                     for sd in [-1.0f32, 1.0] {
                         kit.limb(Mesh::Cone, head + out * sd * 4.0 * s + Vec3::Y * 2.0 * s, head + out * sd * 9.0 * s + Vec3::Y * 9.0 * s - tan * 3.0 * s, 1.2 * s, &Look::flat(scale3(dark, 1.2)));
@@ -1483,6 +1552,11 @@ impl Scene {
                         let foot = at + Vec3::new(la.cos(), 0.0, la.sin()) * 22.0 * s + tan * step - Vec3::Y * 60.0;
                         kit.limb(Mesh::Cylinder, body, knee, 0.5 * s, &Look::flat(dark));
                         kit.limb(Mesh::Cylinder, knee, foot, 0.4 * s, &Look::flat(dark));
+                        g.draw(gl, Mesh::Sphere, &xform(knee, Vec3::splat(1.3 * s)), &Look::flat(scale3(dark, 1.3)));
+                        g.draw(gl, Mesh::Sphere, &xform(knee + Vec3::Y * 0.9 * s, Vec3::splat(0.35 * s)), &Look::glow(eye, 1.2));
+                        // Silk threads hanging from each knee, swaying.
+                        let sway = out * (t * 0.5 + la).sin() * 1.5 * s;
+                        kit.limb(Mesh::Cylinder, knee, knee - Vec3::Y * 14.0 * s + sway, 0.06 * s, &Look::glow(scale3(eye, 0.4), 0.3));
                     }
                     // A cluster of eyes hanging underneath.
                     for k in 0..7 {
@@ -1500,6 +1574,9 @@ impl Scene {
                             let pk = at - tan * along + Vec3::Y * (-24.0 + th.sin() * 32.0 * s);
                             let girth = 3.2 * s * (1.0 - hf * 0.18);
                             g.draw(gl, Mesh::Sphere, &xform(pk, Vec3::splat(girth * 2.0)), &Look::flat(dark));
+                            if k % 3 == 0 {
+                                g.draw(gl, Mesh::Torus, &xform_rot(pk, Vec3::new(girth * 2.1, girth * 2.1, girth * 0.25), yaw, 0.0, 0.0), &Look::glow(scale3(eye, 0.45), 0.35));
+                            }
                             if k % 2 == 0 {
                                 kit.limb(Mesh::Cone, pk + Vec3::Y * girth * 0.8, pk + Vec3::Y * girth * 2.4 + out * girth * 0.4, girth * 0.35, &Look::flat(scale3(dark, 1.3)));
                             }
@@ -1507,6 +1584,12 @@ impl Scene {
                     }
                     let head = at + tan * 6.0 + Vec3::Y * (2.0 + 2.0 * (t * 0.3).sin());
                     g.draw(gl, Mesh::Gem, &xform_rot(head, Vec3::new(5.0, 4.0, 8.0) * s, yaw, 0.2, 0.0), &Look::flat(dark));
+                    // A frill fanned out behind the head.
+                    for k in 0..7 {
+                        let fa = (k as f32 / 6.0 - 0.5) * 2.4;
+                        let tip = head - tan * 2.0 * s + (out * fa.sin() + Vec3::Y * fa.cos()) * (7.0 + 0.6 * (t * 0.8 + k as f32).sin()) * s;
+                        kit.limb(Mesh::Cone, head - tan * 1.5 * s, tip, 0.7 * s, &Look::glow(mix(dark, eye, 0.3), 0.35));
+                    }
                     for sd in [-1.0f32, 1.0] {
                         g.draw(gl, Mesh::Sphere, &xform(head + tan * 3.0 * s + out * sd * 2.0 * s + Vec3::Y * 1.0 * s, Vec3::splat(0.8 * s)), &Look::glow(eye, 2.0));
                     }
@@ -1520,6 +1603,19 @@ impl Scene {
                     g.set_blend(gl, false);
                     g.draw(gl, Mesh::Torus, &xform_rot(bell - Vec3::Y * 4.0 * s, Vec3::new(22.0 * pulse, 22.0 * pulse, 2.0) * s, t * 0.05, half, 0.0), &Look::glow(scale3(eye, 0.6), 0.6));
                     kit.cluster(bell - Vec3::Y * 2.0 * s, 5.0 * s, 5, a0, t, eye, 0.9);
+                    // Organs drifting inside the bell.
+                    for k in 0..4 {
+                        let ka = a0 + k as f32 * 1.57 + t * 0.1;
+                        g.draw(gl, Mesh::Sphere, &xform(bell + Vec3::new(ka.cos() * 6.0, 1.0 + (t * 0.4 + k as f32).sin(), ka.sin() * 6.0) * s, Vec3::splat(2.2 * s)), &Look::glow(eye, 0.6 + 0.4 * (t + k as f32).sin().max(0.0)));
+                    }
+                    // A skirt of thin glowing threads with lights at their ends.
+                    for k in 0..16 {
+                        let ta = k as f32 / 16.0 * std::f32::consts::TAU + 0.2;
+                        let top = bell + Vec3::new(ta.cos(), 0.0, ta.sin()) * 19.0 * s * pulse - Vec3::Y * 4.0 * s;
+                        let end = top - Vec3::Y * (28.0 + 6.0 * (t * 0.3 + k as f32).sin()) * s + Vec3::new(ta.cos(), 0.0, ta.sin()) * 3.0 * s;
+                        kit.limb(Mesh::Cylinder, top, end, 0.18 * s, &Look::glow(scale3(eye, 0.5), 0.4));
+                        g.draw(gl, Mesh::Sphere, &xform(end, Vec3::splat(0.6 * s)), &Look::glow(eye, 1.5));
+                    }
                     for k in 0..8 {
                         let ta = k as f32 / 8.0 * std::f32::consts::TAU;
                         let top = bell + Vec3::new(ta.cos(), 0.0, ta.sin()) * 8.0 * s - Vec3::Y * 4.0 * s;
@@ -1531,7 +1627,7 @@ impl Scene {
         g.set_fog_cap(gl, 1.0);
     }
 
-    fn draw_objects(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, dream_t: f32) {
+    fn draw_objects(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, dream_t: f32, far: f32) {
         let g = &self.gfx;
         let ground = sim.level() == 0;
         // Shard: seen through the dark from afar.
@@ -1571,7 +1667,7 @@ impl Scene {
             g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([1.0, 0.25, 0.25], 1.5));
             g.set_fog_cap(gl, 1.0);
         }
-        self.draw_open_world(gl, sim, spec, t);
+        self.draw_open_world(gl, sim, spec, t, far);
         // Portals: one for every exit.
         let open = sim.portal_open();
         let n_exits = sim.dream.exits.len().max(1);
@@ -1609,7 +1705,7 @@ impl Scene {
     }
 
     /// The beacon, pieces, caches, wish tokens, springs, walkways, lanterns and meteors.
-    fn draw_open_world(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+    fn draw_open_world(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         let g = &self.gfx;
         let pp = sim.p.pos;
         let near = |c: Pos, r: f32| {
@@ -1620,7 +1716,6 @@ impl Scene {
             let (x, z) = Dream::center(c);
             Vec3::new(x, y, z)
         };
-        let far = sim.sight() * 1.4 + 6.0;
         // The beacon: seen from anywhere in the dream.
         if let Some(h) = sim.dream.hub {
             let c = at(h, -(sim.level() as f32) * crate::planes::LEVEL_H);
@@ -2018,7 +2113,7 @@ impl Scene {
         }
     }
 
-    fn draw_player(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+    fn draw_player(&self, gl: &glow::Context, sim: &Sim, t: f32, reduced: bool) {
         use dust_engine::glow::HasContext;
         let g = &self.gfx;
         let p = &sim.p;
@@ -2070,11 +2165,41 @@ impl Scene {
         g.set_blend(gl, true);
         g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, 0.05, p.pos.z), Vec3::new(2.3, 2.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(body, 1.3).alpha(0.55));
         g.set_blend(gl, false);
-        // Held strike: a bright crescent.
+        // The swing's flash: a fan of rays sweeps across the arc from the dreamer
+        // (back the other way on the next swing), each ray dim violet at the root,
+        // pink in the middle, white at the tip, narrowing away; sparks fly off its edge.
         if p.swing > 0.0 {
-            let k = p.swing / 0.22;
+            let age = crate::sim::SWING_LIFE - p.swing;
+            let flip = sim.stats.strikes % 2 == 0;
+            // The strike lands where the facing's dot is at least 0.2 (see `do_strike`).
+            let half_arc = 0.2f32.acos();
+            let reach = sim.mods.reach;
+            let heading = |a: f32| {
+                let (s, c) = a.sin_cos();
+                Vec3::new(fwd.x * c + fwd.z * s, 0.0, -fwd.x * s + fwd.z * c)
+            };
+            let root = Vec3::new(p.pos.x, p.pos.y + 0.25, p.pos.z);
+            const COLS: [[f32; 3]; 3] = [[0.59, 0.43, 1.0], [1.0, 0.67, 0.94], [1.0, 1.0, 1.0]];
             g.set_blend(gl, true);
-            g.draw(gl, Mesh::Cylinder, &xform_rot(base + Vec3::Y * 0.9 + fwd * 1.3, Vec3::new(2.6, 0.12, 2.6) * (1.2 - 0.4 * k), yaw, 0.0, 0.0), &Look::glow([1.0, 1.0, 0.7], 1.6).alpha(0.55 * k));
+            for i in 0..SLASH_RAYS {
+                let Some(r) = slash_ray(i, SLASH_RAYS, age, half_arc, flip, reduced) else { continue };
+                let dir = heading(r.angle);
+                let ry = dir.x.atan2(dir.z);
+                let len = reach * r.length;
+                for (j, (from, to, wide)) in SLASH_SEGMENTS.into_iter().enumerate() {
+                    let at = root + dir * (len * (from + to) / 2.0);
+                    let look = if j < 2 { Look::glow(COLS[j], 1.4).alpha(0.7) } else { Look::glow(COLS[j], 2.0) };
+                    g.draw(gl, Mesh::Cube, &xform_rot(at, Vec3::new((0.1 + 0.4 * r.width) * wide, 0.012, len * (to - from)), ry, 0.0, 0.0), &look);
+                }
+            }
+            if !reduced {
+                for k in 0..SLASH_SPARKS {
+                    if let Some((a, dist, size)) = slash_spark(k, age, half_arc, flip) {
+                        let at = root + Vec3::Y * 0.15 + heading(a) * (reach * dist);
+                        g.draw(gl, Mesh::Octahedron, &xform_rot(at, Vec3::splat(0.34 * size), t * 9.0, 0.0, 0.0), &Look::glow([1.0, 0.96, 0.78], 1.8).alpha(0.85));
+                    }
+                }
+            }
             g.set_blend(gl, false);
         }
         // Ward and phase shells.
@@ -2099,4 +2224,69 @@ pub static EYE_CHOICE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 
 fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
+}
+
+// ------------------------------------------------------------ the swing's flash
+// Ported from the first Dreamscape's slash: same timings, pieces and sparks.
+
+pub const SLASH_RAYS: usize = 21;
+pub const SLASH_SWEEP: f32 = 0.14;
+pub const SLASH_FADE: f32 = 0.16;
+/// Each ray is three pieces end to end: (from, to) as fractions of its length, and width.
+pub const SLASH_SEGMENTS: [(f32, f32, f32); 3] = [(0.0, 0.42, 0.55), (0.42, 0.80, 0.9), (0.80, 1.0, 1.5)];
+pub const SLASH_SPARKS: usize = 9;
+pub const SPARK_LIFE: f32 = 0.22;
+
+pub struct Ray {
+    pub angle: f32,
+    pub width: f32,
+    pub length: f32,
+}
+
+/// Ray `i` of `n` at `age` seconds into a swing: lit as the sweep reaches it, then narrowing away.
+/// Reduced motion lights the whole fan at once.
+pub fn slash_ray(i: usize, n: usize, age: f32, half_arc: f32, flip: bool, reduced: bool) -> Option<Ray> {
+    let frac = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+    let since = age - if reduced { 0.0 } else { SLASH_SWEEP * frac };
+    if !(0.0..SLASH_FADE).contains(&since) {
+        return None;
+    }
+    let side = if flip { -1.0 } else { 1.0 };
+    let width = (1.0 - since / SLASH_FADE).powf(1.5);
+    Some(Ray { angle: side * (-half_arc + 2.0 * half_arc * frac), width, length: 0.85 + 0.15 * width })
+}
+
+/// Spark `k`: (angle, distance as a multiple of reach, size 0..1), or `None` before it leaves or after.
+pub fn slash_spark(k: usize, age: f32, half_arc: f32, flip: bool) -> Option<(f32, f32, f32)> {
+    let frac = k as f32 / (SLASH_SPARKS - 1) as f32;
+    let since = age - SLASH_SWEEP * frac;
+    if !(0.0..SPARK_LIFE).contains(&since) {
+        return None;
+    }
+    let t = since / SPARK_LIFE;
+    let side = if flip { -1.0 } else { 1.0 };
+    Some((side * (-half_arc + 2.0 * half_arc * frac), 1.0 + 0.5 * t, 1.0 - t))
+}
+
+#[cfg(test)]
+mod slash_tests {
+    use super::*;
+
+    #[test]
+    fn the_fan_sweeps_across_then_fades() {
+        let half = 1.0;
+        // At the start only the first ray is lit; the last lights at the end of the sweep.
+        assert!(slash_ray(0, SLASH_RAYS, 0.01, half, false, false).is_some());
+        assert!(slash_ray(SLASH_RAYS - 1, SLASH_RAYS, 0.01, half, false, false).is_none());
+        assert!(slash_ray(SLASH_RAYS - 1, SLASH_RAYS, SLASH_SWEEP + 0.01, half, false, false).is_some());
+        // Flipped swings start on the other side.
+        let a = slash_ray(0, SLASH_RAYS, 0.01, half, false, false).unwrap().angle;
+        let b = slash_ray(0, SLASH_RAYS, 0.01, half, true, false).unwrap().angle;
+        assert!(a < 0.0 && b > 0.0);
+        // Everything is dark once the swing is over.
+        let end = crate::sim::SWING_LIFE;
+        assert!((0..SLASH_RAYS).all(|i| slash_ray(i, SLASH_RAYS, end, half, false, false).is_none()));
+        assert!((0..SLASH_SPARKS).all(|k| slash_spark(k, end, half, false).is_none()));
+        assert!((0..SLASH_RAYS).all(|i| slash_ray(i, SLASH_RAYS, 0.01, half, false, true).is_some()));
+    }
 }

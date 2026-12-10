@@ -1005,6 +1005,31 @@ impl Game for Dreamscape {
                     let w = if w.length() > 1.0 { w.normalize() } else { w };
                     inp.mv = Vec2::new(w.x, -w.y);
                     inp.view = fwd;
+                } else {
+                    // Hold the right mouse button and drag (or use the right stick, or Z / C) to turn
+                    // the camera; the wheel pulls it in and out. Walking follows the camera.
+                    let i = &ctx.input;
+                    let (mut dyaw, mut dpitch) = (0.0, 0.0);
+                    if i.is_button_down(dust_engine::sdl2::mouse::MouseButton::Right) {
+                        let (dx, dy) = i.mouse_delta();
+                        dyaw += dx as f32 * 0.006;
+                        dpitch += dy as f32 * 0.004;
+                    }
+                    let (rx, ry) = i.right_stick();
+                    if rx.abs() > 0.2 {
+                        dyaw += rx * 2.6 * dt;
+                    }
+                    if ry.abs() > 0.2 {
+                        dpitch += ry * 1.4 * dt;
+                    }
+                    dyaw += (i.is_key_down(K::C) as i32 - i.is_key_down(K::Z) as i32) as f32 * 2.2 * dt;
+                    self.cam.orbit(dyaw, dpitch, 0.9f32.powi(i.mouse_wheel()));
+                    let y = self.cam.yaw;
+                    let fwd = Vec2::new(y.sin(), -y.cos());
+                    let right = Vec2::new(y.cos(), y.sin());
+                    let w = right * inp.mv.x + fwd * inp.mv.y;
+                    inp.mv = Vec2::new(w.x, -w.y);
+                    inp.view = fwd;
                 }
                 inp
             };
