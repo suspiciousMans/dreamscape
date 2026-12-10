@@ -59,6 +59,8 @@ impl Camera {
 }
 
 /// Exit colours, so you can tell them apart across the dream.
+/// Errand marks and the sign over someone with an errand.
+pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
 
 fn hash2(x: i32, z: i32) -> f32 {
@@ -143,6 +145,8 @@ impl Scene {
             Ev::Shift => self.burst(p + Vec3::Y, acc, 36, 6.0, 31),
             Ev::Rise => self.burst(p, [0.8, 0.95, 1.0], 30, 5.0, 32),
             Ev::Sink => self.burst(p + Vec3::Y * 2.0, [0.5, 0.4, 0.8], 24, 4.0, 33),
+            Ev::Quest(crate::quests::QuestEv::Done(..)) => self.burst(p + Vec3::Y, QUEST_COL, 40, 6.0, 34),
+            Ev::Quest(_) => self.burst(p + Vec3::Y, QUEST_COL, 22, 4.5, 35),
             Ev::Reached => self.burst(sim.portal_pos() + Vec3::Y, [1.0, 1.0, 1.0], 30, 6.0, 11),
             Ev::Fell | Ev::Caught => self.burst(p, [0.7, 0.3, 0.9], 20, 4.0, 12),
             Ev::BossHurt | Ev::BossDown => {
@@ -1338,6 +1342,42 @@ impl Scene {
             }
             g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(1.1), t * 1.6 + i as f32, 0.3 + 0.3 * (t + i as f32).sin(), 0.0), &Look::glow(spec.accent, 1.4));
             g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(0.3)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 1.6));
+        }
+        // Errands: the next mark of each, and a sign over anyone with something to say.
+        for (q, pl, c) in sim.quests.targets(&sim.givers) {
+            let (show, dy, ghost) = self.place(sim, pl as usize);
+            let is_giver = sim.quests.stage[q] == crate::quests::Stage::Return;
+            if !show || is_giver {
+                continue;
+            }
+            let p = at(c, dy);
+            let tq = t + q as f32;
+            if ghost {
+                self.ghost_marker(gl, p, QUEST_COL, tq, Mesh::Octahedron);
+                continue;
+            }
+            g.set_fog_cap(gl, 0.3);
+            crate::models::Kit { g, gl }.gimbal(p + Vec3::Y * 1.4, 0.8, tq * 1.2, &Look::glow(QUEST_COL, 1.4), 0.1);
+            g.draw(gl, Mesh::Octahedron, &xform_rot(p + Vec3::Y * (1.4 + 0.2 * (tq * 2.0).sin()), Vec3::new(0.35, 0.55, 0.35), tq * 2.0, 0.0, 0.0), &Look::glow([0.95, 0.85, 1.0], 1.8));
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 12.0, Vec3::new(0.25, 24.0, 0.25)), &Look::glow(QUEST_COL, 1.5).alpha(0.35));
+            g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.05, Vec3::new(1.8 + 0.15 * (tq * 3.0).sin(), 1.8, 0.15), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(QUEST_COL, 1.2).alpha(0.7));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        for (gi, gv) in sim.givers.iter().enumerate() {
+            let Some(q) = sim.quests.of_giver(gi) else { continue };
+            let st = sim.quests.stage[q];
+            if !matches!(st, crate::quests::Stage::Offered | crate::quests::Stage::Return) || !near(gv.cell, far) {
+                continue;
+            }
+            let (show, dy, ghost) = self.place(sim, gv.plane as usize);
+            if !show || ghost {
+                continue;
+            }
+            let p = at(gv.cell, dy + 3.4 + 0.15 * (t * 2.5 + gi as f32).sin());
+            let col = if st == crate::quests::Stage::Return { [1.0, 0.9, 0.5] } else { QUEST_COL };
+            g.draw(gl, Mesh::Octahedron, &xform_rot(p, Vec3::new(0.3, 0.5, 0.3), t * 1.5, 0.0, 0.0), &Look::glow(col, 1.8));
         }
         // Springs.
         for (i, c) in sim.dream.springs.iter().enumerate() {

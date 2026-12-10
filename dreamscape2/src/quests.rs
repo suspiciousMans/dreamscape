@@ -76,7 +76,7 @@ pub enum Stage {
 }
 
 /// What happened, for the game to show.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuestEv {
     Accepted(usize),
     /// A mark reached: (quest, how many done, of how many).

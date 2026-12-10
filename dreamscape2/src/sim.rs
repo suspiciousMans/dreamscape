@@ -198,6 +198,8 @@ pub enum Ev {
     Rise,
     /// Dropped down a level.
     Sink,
+    /// An errand moved on.
+    Quest(crate::quests::QuestEv),
 }
 
 /// Something falling out of a meteor sky.
@@ -424,6 +426,9 @@ pub struct Sim {
     safe_plane: usize,
     /// Seconds since the last plane change (for the ripple).
     pub plane_t: f32,
+    /// Characters who give errands, and the errands themselves.
+    pub givers: Vec<crate::quests::Giver>,
+    pub quests: crate::quests::QuestLog,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -504,6 +509,7 @@ impl Sim {
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
             chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
             plane: 0, parked: vec![], shift_cd: 0.0, safe_plane: 0, plane_t: 9.0,
+            givers: vec![], quests: Default::default(),
             dream,
         };
         s.sort_foes();
@@ -763,6 +769,26 @@ impl Sim {
     }
 
     // ------------------------------------------------------------ step
+
+    /// Who can give errands here. Their errands are made from the dream's seed,
+    /// so the same dream always asks the same things.
+    pub fn set_givers(&mut self, givers: Vec<crate::quests::Giver>) {
+        let qs = crate::quests::make_quests(&self.dream, &givers, self.dream.seed);
+        self.givers = givers;
+        self.quests = crate::quests::QuestLog::new(qs);
+    }
+
+    /// Talk to giver `i` about their errand: what they say, if they have one.
+    pub fn talk_errand(&mut self, i: usize) -> Option<String> {
+        let t = self.quests.talk(i)?;
+        if let Some(ev) = t.ev {
+            if let crate::quests::QuestEv::Done(_, r) = ev {
+                self.p.nerve = (self.p.nerve + r.nerve).min(self.mods.nerve_max);
+            }
+            self.events.push(Ev::Quest(ev));
+        }
+        Some(t.line)
+    }
 
     pub fn take_events(&mut self) -> Vec<Ev> {
         std::mem::take(&mut self.events)
@@ -2186,6 +2212,12 @@ impl Sim {
                     self.wish_done = true;
                     self.events.push(Ev::Wish);
                 }
+            }
+        }
+        if here.y < 2.5 {
+            for ev in self.quests.step(self.plane, here.x, here.z) {
+                self.chain();
+                self.events.push(Ev::Quest(ev));
             }
         }
         for i in 0..self.lit.len() {
