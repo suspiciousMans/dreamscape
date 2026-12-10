@@ -1,6 +1,7 @@
 //! DREAMSCAPE: a PS2-style dream-escape roguelike, rebuilt on the Dust engine.
 
 mod audio;
+mod beings;
 mod bot;
 mod cards;
 mod deck;
@@ -169,6 +170,7 @@ impl Dreamscape {
             jump: i.just_pressed(K::Space) || pad(Pad::A),
             strike: i.just_pressed(K::F) || pad(Pad::B),
             shift: i.just_pressed(K::Q) || i.just_pressed(K::Tab) || pad(Pad::RightStick),
+            talk: i.just_pressed(K::T) || i.just_pressed(K::Return) || pad(Pad::DPadUp),
             ability: [
                 i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || i.just_pressed(K::Num1) || pad(Pad::X) || pad(Pad::LeftShoulder),
                 i.just_pressed(K::E) || i.just_pressed(K::Num2) || pad(Pad::Y) || pad(Pad::RightShoulder),
@@ -717,6 +719,14 @@ impl Dreamscape {
             "title" => {}
             "play" | "pick" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
                 f.start_run(self.opts.long, self.opts.asc, false, Some(seed.unwrap_or(7)));
+                if let Ok(v) = std::env::var("DREAMSCAPE_NEAR_NPC") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let k: usize = v.parse().unwrap_or(0);
+                        if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
+                            sim.p.pos = n.pos + dust_engine::glam::Vec3::new(2.0, 0.0, 3.0);
+                        }
+                    }
+                }
                 if let Some(k) = std::env::var("DREAMSCAPE_PLANE").ok().and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(sim) = f.sim.as_mut() {
                         sim.debug_plane(k);

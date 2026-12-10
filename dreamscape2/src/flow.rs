@@ -459,6 +459,32 @@ impl Flow {
                     };
                     self.toast(name, sub, 1.8);
                 }
+                Ev::Gift(k) => {
+                    use crate::beings::NpcKind;
+                    let pay = self.sim.as_ref().unwrap().dream.size.pay();
+                    let (title, sub) = match k {
+                        NpcKind::Keeper => ("THE PIECES ARE MARKED", "look for them on your map".to_string()),
+                        NpcKind::Cartographer => ("A MAP, STILL WET", "unseen districts drawn in".to_string()),
+                        NpcKind::LostOne => {
+                            run.dust_bonus += 8 * pay;
+                            ("A KEEPSAKE RETURNED", format!("the lost one can wake now · +{} dust", 8 * pay))
+                        }
+                        NpcKind::Sleeper => ("A MOMENT'S REST", "+1 nerve".to_string()),
+                        NpcKind::Ferryman => ("WHAT WAITS OVER THERE", "the other planes' treasures are on your map".to_string()),
+                    };
+                    self.toast(title, sub, 3.0);
+                }
+                Ev::Keepsake => {
+                    let d = &self.sim.as_ref().unwrap().dream;
+                    let name = crate::beings::keepsake_name(d).to_uppercase();
+                    self.toast(format!("A {name}"), "someone in this dream lost this", 3.0);
+                }
+                Ev::Befriend => {
+                    let n = self.sim.as_ref().unwrap().befriended;
+                    if n <= 12 {
+                        run.dust_bonus += 1;
+                    }
+                }
                 Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
                 Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
                 Ev::Mapped => {

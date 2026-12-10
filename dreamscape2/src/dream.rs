@@ -1638,6 +1638,11 @@ pub struct Dream {
     /// Which plane each cache and wish token sits on.
     pub cache_plane: Vec<u8>,
     pub token_plane: Vec<u8>,
+    /// People to talk to, and wildlife.
+    pub npcs: Vec<crate::beings::NpcSpawn>,
+    pub critters: Vec<crate::beings::CritterSpawn>,
+    /// The lost one's keepsake: where it lies, and on which plane.
+    pub keepsake: Option<(Pos, u8)>,
 }
 
 impl Dream {
@@ -2135,6 +2140,7 @@ pub fn generate(theme: Theme, depth: u32, seed: u64, swarm: bool, nightmare: boo
             d.cache_plane = vec![0; d.caches.len()];
             d.token_plane = vec![0; d.tokens.len()];
             crate::planes::add_planes(&mut d, &mut rng);
+            crate::beings::add_beings(&mut d, &mut rng);
             return d;
         }
         attempt += 1;
@@ -2723,7 +2729,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     }
     Some(Dream {
         theme, depth, seed, grid, start, portal, shard, sigils: vec![], spawns, props, veins, fog, gates, pads, route, nightmare: false, name, line,
-        size, districts, hub, pieces, caches, tokens, exits, springs, belts, lanterns, planes: vec![], cache_plane: vec![], token_plane: vec![],
+        size, districts, hub, pieces, caches, tokens, exits, springs, belts, lanterns, planes: vec![], cache_plane: vec![], token_plane: vec![], npcs: vec![], critters: vec![], keepsake: None,
     })
 }
 
@@ -2746,7 +2752,7 @@ fn build_nightmare(theme: Theme, depth: u32, seed: u64, rng: &mut Rng) -> Option
         veins, fog: vec![false; n * n], gates: vec![], pads: vec![], route: vec![start, portal], nightmare: true,
         name: "THE HUNTER'S ROOM".into(), line: "something that knows your name is waiting.".into(),
         size: Size::Small, districts: vec![], hub: None, pieces: vec![], caches: vec![], tokens: vec![],
-        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng) }], springs: vec![], belts: vec![0; n * n], lanterns: vec![], planes: vec![], cache_plane: vec![], token_plane: vec![],
+        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng) }], springs: vec![], belts: vec![0; n * n], lanterns: vec![], planes: vec![], cache_plane: vec![], token_plane: vec![], npcs: vec![], critters: vec![], keepsake: None,
     })
 }
 
