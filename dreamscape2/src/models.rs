@@ -132,3 +132,17 @@ impl<'a> Kit<'a> {
         self.d(Mesh::Spiky, at + Vec3::Y * s * 0.25, Vec3::splat(s * 0.45), t, 0.0, 0.0, &Look::glow(heart, 1.4));
     }
 }
+
+impl<'a> Kit<'a> {
+    /// A limb from `a` to `b`: a stretched shape (cylinder, cone...) whose y axis runs a to b.
+    pub fn limb(&self, m: Mesh, a: Vec3, b: Vec3, r: f32, look: &Look) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1e-4 {
+            return;
+        }
+        let q = dust_engine::glam::Quat::from_rotation_arc(Vec3::Y, d / len);
+        let mat = dust_engine::glam::Mat4::from_scale_rotation_translation(Vec3::new(r * 2.0, len, r * 2.0), q, (a + b) * 0.5);
+        self.g.draw(self.gl, m, &mat, look);
+    }
+}

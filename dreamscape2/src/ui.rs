@@ -185,10 +185,30 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let hint = if sim.lift_here().is_some() { " · JUMP to ride the lift" } else if sim.shift_target().is_some() { " · Q to shift" } else { "" };
             rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
         }
+        if let Some(tn) = &sim.turn {
+            let c = match tn.kind.kind_word() { "gift" => GOLD, "shift" => rgb(sim.look_spec().accent), _ => RED };
+            let left = if tn.kind == crate::turns::TurnKind::Flight { format!(" · runs {} more", tn.hops) } else { format!(" · {:.0}s", tn.left.max(0.0)) };
+            rows.push((format!("{}{}", tn.title.to_lowercase(), left), c));
+        }
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
         }
         minimap(p, m, sim, t, ink);
+    }
+    // Talking.
+    if let Some(tk) = &sim.talk {
+        let n = &sim.npcs[tk.npc];
+        let pw = 640.0 * u;
+        let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 300.0 * u), Vec2::new(pw, 112.0 * u));
+        panel(p, r, a(rgb(sim.look_spec().accent), 0.8), u);
+        text(p, r.min + Vec2::new(18.0 * u, 12.0 * u), Align2::LEFT_TOP, n.kind.name(), 16.0 * u, rgb(sim.look_spec().accent));
+        let line = tk.lines.get(tk.line).map(|s| s.as_str()).unwrap_or("");
+        wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
+        let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
+        text(p, r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{more} · {}/{}", tk.line + 1, tk.lines.len()), 14.0 * u, a(ink, 0.6 + 0.3 * (t * 3.0).sin().abs()));
+    } else if let Some(i) = sim.npc_near() {
+        let n = &sim.npcs[i];
+        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · talk to {}", n.kind.name().to_lowercase()), 18.0 * u, a(ink, 0.85));
     }
     // The lucid chain: quick pickups multiply dust.
     if sim.chain_t > 0.0 && sim.chain_n >= 2 {
@@ -601,6 +621,32 @@ fn tally(v: &[Boon]) -> Vec<(Boon, usize)> {
         }
     }
     out
+}
+
+pub fn draw_moth(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(run) = f.run.as_ref() else { return };
+    let u = m.u;
+    let ink = ink(f);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(10, 6, 20), 0.82));
+    star_field(p, m, t);
+    text(p, Pos2::new(m.w * 0.5, 40.0 * u), Align2::CENTER_TOP, "THE MOTH'S ROOM", 40.0 * u, ink);
+    text(p, Pos2::new(m.w * 0.5, 90.0 * u), Align2::CENTER_TOP, &format!("{} dust to spend", run.dust_bonus), 26.0 * u, GOLD);
+    // The moth, drawn from a few soft shapes, with a speech line.
+    let c = Pos2::new(m.w * 0.5, 190.0 * u + 4.0 * u * (t * 2.0).sin());
+    for s in [-1.0f32, 1.0] {
+        p.add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(s * 70.0 * u, -34.0 * u), c + Vec2::new(s * 58.0 * u, 26.0 * u)], a(Color32::from_rgb(190, 170, 230), 0.8), Stroke::NONE));
+    }
+    p.rect_filled(Rect::from_center_size(c, Vec2::new(12.0 * u, 46.0 * u)), 5.0, PAPER);
+    text(p, Pos2::new(m.w * 0.5, 232.0 * u), Align2::CENTER_TOP, &format!("\"{}\"", crate::moth::LINES[f.moth_line % 4]), 22.0 * u, a(PAPER, 0.85));
+    let n = f.moth_stock.len();
+    let mut r: Vec<Row> = f.moth_stock.iter().map(|(pk, cost)| Row { label: name_of(pk), value: format!("{cost} dust"), enabled: run.dust_bonus >= *cost }).collect();
+    r.push(Row { label: "REROLL THE SHELF".into(), value: format!("{} dust", crate::moth::reroll_cost(f.moth_rerolls)), enabled: run.dust_bonus >= crate::moth::reroll_cost(f.moth_rerolls) });
+    r.push(Row { label: if n == 0 { "THE MOTH HAS NOTHING LEFT. LEAVE".into() } else { "LEAVE".into() }, value: String::new(), enabled: true });
+    rows(p, Pos2::new(m.w * 0.5 - 320.0 * u, 285.0 * u), 640.0 * u, &r, f.cursor, 28.0 * u, ink, t);
+    if let Some((pk, _)) = f.moth_stock.get(f.cursor) {
+        wrap_center(p, Pos2::new(m.w * 0.5, m.h - 120.0 * u), m.w * 0.6, &pk.text(), 22.0 * u, a(PAPER, 0.9));
+    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, "up/down choose   ENTER buy", 20.0 * u, a(DIM, 0.8));
 }
 
 pub fn draw_event(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
@@ -1324,6 +1370,16 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32, ink: Color32
             } else {
                 ring(*c, 2.4, a(acc, 0.6));
             }
+        }
+    }
+    for n in &sim.npcs {
+        if n.plane as usize == sim.plane && seen(n.cell) {
+            dot(n.cell, 2.6, if n.stage == 2 { a(PAPER, 0.5) } else { Color32::WHITE });
+        }
+    }
+    if let (Some((k, pl)), false) = (sim.dream.keepsake, sim.keepsake_taken) {
+        if seen(k) && sim.npcs.iter().any(|n| n.stage == 1) {
+            if pl as usize == sim.plane { dot(k, 3.0, Color32::from_rgb(190, 225, 255)) } else { ring(k, 3.0, Color32::from_rgb(190, 225, 255)) }
         }
     }
     for (i, c) in sim.dream.lanterns.iter().enumerate() {
