@@ -400,6 +400,8 @@ pub struct SaveFile {
     pub scraps: Vec<crate::run::Ability>,
     /// The story: dreamers, notes, companion.
     pub lore: crate::lore::Lore,
+    /// The eye's tutorial has been walked through once.
+    pub tutorial_done: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

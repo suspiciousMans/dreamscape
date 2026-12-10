@@ -251,7 +251,13 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         "You can always jump. You can't always land.",
         "Every dream forgets you a little.",
     ];
-    if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
+    if let Some(tut) = f.tutorial.as_ref() {
+        // The tutorial's step stays up until it is done.
+        let line = crate::tutorial::prompt(tut.step, sim.mods.abilities.iter().any(|a| a.is_some()));
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
+        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82));
+        text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, PAPER);
+    } else if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
         let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
         let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));

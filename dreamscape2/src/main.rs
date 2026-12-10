@@ -7,6 +7,7 @@ mod cards;
 mod deck;
 mod dream;
 mod eye;
+mod tutorial;
 mod flow;
 mod gfx;
 mod ground;

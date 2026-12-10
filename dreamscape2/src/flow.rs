@@ -91,6 +91,8 @@ pub struct Flow {
     /// The deck and its hand, when this run is a deck run.
     pub deck: Option<crate::deck::Deck>,
     pub hand_rank: crate::cards::HandRank,
+    /// The eye's tutorial, until a new dreamer has done every step once.
+    pub tutorial: Option<crate::tutorial::Tutorial>,
     pub loadout_cursor: usize,
     pub store_tab: usize,
     pub store_theme: usize,
@@ -118,7 +120,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
             chosen_next: None, last_rating: None,
         }
     }
@@ -157,6 +159,9 @@ impl Flow {
         let seed = seed.unwrap_or_else(|| if daily { daily_seed(&self.date) } else { self.rng.next_u64() });
         let perks = self.save.booklet.perks_for_run();
         let mut run = Run::new(seed, long, asc.min(self.save.booklet.ascension_unlocked), daily, perks);
+        if !self.save.tutorial_done && self.save.settings.hints && self.tutorial.is_none() {
+            self.tutorial = Some(crate::tutorial::Tutorial::default());
+        }
         if run.perks.iter().any(|p| p == "first_light") {
             let mut r = Rng::new(seed);
             run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
@@ -356,7 +361,12 @@ impl Flow {
         }
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
+        let was = sim.p.pos;
         sim.step(input, dt);
+        if let Some(t) = self.tutorial.as_mut() {
+            t.moved(((sim.p.pos.x - was.x).hypot(sim.p.pos.z - was.z)).min(1.0));
+            t.looked(input.view);
+        }
         if let Some(d) = self.deck.as_mut() {
             d.tick(dt);
         }
@@ -364,6 +374,15 @@ impl Flow {
         let mut reached = false;
         for ev in evs {
             self.sfx.push(Sfx::Sim(ev));
+            if let Some(t) = self.tutorial.as_mut() {
+                t.on(&ev);
+                if t.done() {
+                    self.tutorial = None;
+                    self.save.tutorial_done = true;
+                    self.persist();
+                    self.toast("YOU KNOW THE WAY NOW", "The eye will keep watching.", 3.0);
+                }
+            }
             let run = self.run.as_mut().unwrap();
             match ev {
                 Ev::Shard => {
