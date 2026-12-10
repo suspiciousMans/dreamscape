@@ -6,6 +6,7 @@ mod bot;
 mod cards;
 mod deck;
 mod dream;
+mod eye;
 mod flow;
 mod gfx;
 mod ground;

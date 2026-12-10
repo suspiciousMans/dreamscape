@@ -236,7 +236,13 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         }
     }
     // The eye watches from the top, and says something in the first moments.
-    pixel_eye(p, Pos2::new(m.w * 0.5, 30.0 * u), 3.4 * u, t, Color32::from_rgb(130, 20, 255));
+    // It looks toward what you are after (the shard, then the way out), as seen from the camera.
+    let goal = if sim.shard_taken { sim.portal_pos() } else { sim.shard_pos };
+    let d = dust_engine::glam::Vec2::new(goal.x - sim.p.pos.x, goal.z - sim.p.pos.z);
+    let fw = sim.last_view;
+    let rt = dust_engine::glam::Vec2::new(-fw.y, fw.x);
+    let gaze = (d.length() > 0.5).then(|| dust_engine::glam::Vec2::new(d.dot(rt), -d.dot(fw)).normalize()).map(|g| [g.x, g.y]);
+    pixel_eye(p, Pos2::new(m.w * 0.5, 46.0 * u), 6.0 * u, t, gaze, sim.shard_taken, ink);
     const EYE_LINES: [&str; 6] = [
         "Don't be afraid. I'm only watching.",
         "Touch the shard. The portal waits for it.",
@@ -253,8 +259,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
     }
     // Dream name and twists, top centre.
-    text(p, Pos2::new(m.w * 0.5, 54.0 * u), Align2::CENTER_TOP, &sim.dream.name, 22.0 * u, a(rgb(spec.accent), 0.9));
-    let mut y = 80.0 * u;
+    text(p, Pos2::new(m.w * 0.5, 84.0 * u), Align2::CENTER_TOP, &sim.dream.name, 22.0 * u, a(rgb(spec.accent), 0.9));
+    let mut y = 108.0 * u;
 
     for tw in &sim.mods.twists {
         text(p, Pos2::new(m.w * 0.5, y), Align2::CENTER_TOP, tw.name(), 20.0 * u, GOLD);
@@ -438,36 +444,50 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v
 }
 
-/// The eye of the first game, drawn in square pixels: a white almond, a violet iris, a slit.
-pub fn pixel_eye(p: &Painter, c: Pos2, px: f32, t: f32, iris: Color32) {
-    let (gw, gh) = (25i32, 11i32);
-    let blink = {
-        let ph = (t * 0.33).fract();
-        if ph > 0.94 { ((ph - 0.94) / 0.03 - 1.0).abs().min(1.0) } else { 1.0 }
+/// The eye of the first game, exactly: its pixel cells (see `eye.rs`), breathing and
+/// blinking, looking along `gaze` (screen x right, y down), round-pupilled and ringed
+/// by a flickering rainbow sunburst once `lucid`.
+pub fn pixel_eye(p: &Painter, c: Pos2, px: f32, t: f32, gaze: Option<[f32; 2]>, lucid: bool, ink: Color32) {
+    use crate::eye::{blink, eye_pixels, hue, EyePx};
+    let open = (1.0 + 0.05 * (t * 1.7).sin()).min(1.0) * blink(t);
+    let cells = eye_pixels(open, gaze, lucid);
+    let iris = if lucid { hue(t * 0.15) } else { hue(0.75) };
+    let o = Pos2::new(c.x.round(), c.y.round());
+    let cell = |x: i32, y: i32, dy: f32, col: Color32| {
+        let at = Pos2::new(o.x + x as f32 * px - px * 0.5, o.y + y as f32 * px - px * 0.5 + dy);
+        p.rect_filled(Rect::from_min_size(at, Vec2::splat(px)), 0.0, col);
     };
-    let look = (t * 0.7).sin() * 0.18;
-    for iy in 0..gh {
-        for ix in 0..gw {
-            let x = (ix as f32 + 0.5) / gw as f32 * 2.0 - 1.0;
-            let y = ((iy as f32 + 0.5) / gh as f32 * 2.0 - 1.0) / blink.max(0.08);
-            let lid = 0.95 * (1.0 - x * x);
-            let inside = y.abs() < lid;
-            if !inside {
-                continue;
+    let rgb8 = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    // Pixel drop shadow, one cell down.
+    for &(x, y, k) in &cells {
+        if k != EyePx::Lash {
+            cell(x, y, px, Color32::from_rgba_unmultiplied(0, 0, 0, 115));
+        }
+    }
+    let rim = [iris[0] / 2, iris[1] / 2, iris[2] / 2];
+    for &(x, y, k) in &cells {
+        let col = match k {
+            EyePx::Lid => a(ink, 0.95),
+            EyePx::Lash => a(ink, 0.75),
+            EyePx::Sclera => Color32::from_rgba_unmultiplied(30, 18, 52, 235),
+            EyePx::Iris => rgb8(iris),
+            EyePx::IrisRim => rgb8(rim),
+            EyePx::Pupil => Color32::from_rgb(6, 0, 12),
+            EyePx::Glint => Color32::from_rgba_unmultiplied(255, 255, 255, 242),
+        };
+        cell(x, y, 0.0, col);
+    }
+    if lucid {
+        // Pixel sunburst: 8 flickering rays.
+        for i in 0..8 {
+            let ang = std::f32::consts::TAU * i as f32 / 8.0 + std::f32::consts::PI / 8.0;
+            for k in 0..3 {
+                if ((t * 6.0) as i32 + i + k) % 3 == 0 {
+                    continue;
+                }
+                let rad = 15.0 + k as f32 * 1.5;
+                cell((ang.cos() * rad).round() as i32, (ang.sin() * rad * 0.62).round() as i32, 0.0, a(rgb8(hue(t * 0.2 + i as f32 / 8.0)), 0.85));
             }
-            let rim = y.abs() > lid - 0.3 || x.abs() > 0.88;
-            let d = ((x - look) * 0.9).hypot(y * 1.1);
-            let col = if rim {
-                Color32::from_rgb(238, 232, 255)
-            } else if (x - look).abs() < 0.04 && d < 0.5 {
-                Color32::from_rgb(8, 4, 16)
-            } else if d < 0.42 {
-                if x - look < -0.18 && y < -0.1 { Color32::WHITE } else if d > 0.32 { a(iris, 0.7) } else { iris }
-            } else {
-                Color32::from_rgb(26, 14, 48)
-            };
-            let pos = Pos2::new(c.x + (ix as f32 - gw as f32 * 0.5) * px, c.y + (iy as f32 - gh as f32 * 0.5) * px);
-            p.rect_filled(Rect::from_min_size(pos, Vec2::splat(px + 0.5)), 0.0, col);
         }
     }
 }
@@ -510,7 +530,7 @@ pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         x += widths[i];
     }
     text(p, Pos2::new(m.w * 0.5, 158.0 * u), Align2::CENTER_TOP, "you are asleep. you know you are asleep. find a way out.", 24.0 * u, a(Color32::from_rgb(190, 180, 220), k));
-    pixel_eye(p, Pos2::new(m.w * 0.5, 212.0 * u), 6.0 * u, t, Color32::from_rgb(130, 20, 255));
+    pixel_eye(p, Pos2::new(m.w * 0.5, 226.0 * u), 6.0 * u, t, None, false, ink);
     // The boxed menu.
     let r = title_rows(f);
     let line = 21.0 * u;
