@@ -13,6 +13,7 @@ pub enum Screen {
     Title,
     Playing,
     Pick,
+    Moth,
     Event,
     WakeDoor,
     Summary,
@@ -59,6 +60,9 @@ pub struct Flow {
     pub run: Option<Run>,
     pub sim: Option<Sim>,
     pub picks: Vec<Pick>,
+    pub moth_stock: Vec<(Pick, i32)>,
+    pub moth_rerolls: u32,
+    pub moth_line: usize,
     pub picks_after_nightmare: bool,
     pub cursor: usize,
     pub event: Option<usize>,
@@ -111,7 +115,7 @@ impl Flow {
         }
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         Flow {
-            title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], picks_after_nightmare: false, cursor: 0,
+            title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
@@ -486,6 +490,26 @@ impl Flow {
                         run.dust_bonus += 1;
                     }
                 }
+                Ev::Turn(k) => {
+                    let sim = self.sim.as_mut().unwrap();
+                    let (title, line) = sim.turn.as_ref().map(|t| (t.title.clone(), t.line.clone())).unwrap_or_default();
+                    if k == crate::turns::TurnKind::Reshuffle {
+                        // Every door leads somewhere new; one of them somewhere you have never been.
+                        let n = sim.dream.exits.len();
+                        let fresh = crate::dream::exit_themes(sim.dream.theme, n, &mut self.rng);
+                        let unseen: Vec<_> = crate::dream::ALL_THEMES.iter().copied().filter(|t| !self.save.booklet.atlas.contains_key(&format!("{t:?}")) && *t != sim.dream.theme).collect();
+                        for (e, t) in sim.dream.exits.iter_mut().zip(fresh) {
+                            e.theme = t;
+                        }
+                        if !unseen.is_empty() && n > 0 {
+                            let pick = unseen[self.rng.below(unseen.len())];
+                            let last = n - 1;
+                            sim.dream.exits[last].theme = pick;
+                        }
+                    }
+                    self.toast(title, line, 4.0);
+                }
+                Ev::Flee => self.toast("IT RUNS", "follow the glow", 1.2),
                 Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
                 Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
                 Ev::Mapped => {
@@ -809,6 +833,55 @@ impl Flow {
         if run.can_wake() {
             self.set_screen(Screen::WakeDoor);
         } else {
+            self.after_pick_shop();
+        }
+    }
+
+    fn after_pick_shop(&mut self) {
+        let run = self.run.as_ref().unwrap();
+        if crate::moth::due(run.depth, self.picks_after_nightmare) && run.dust_bonus >= 4 {
+            self.moth_rerolls = 0;
+            self.moth_line = (run.dream_seed() % 4) as usize;
+            self.moth_stock = crate::moth::roll_stock(run, run.dream_seed());
+            self.cursor = 0;
+            self.set_screen(Screen::Moth);
+        } else {
+            self.advance();
+        }
+    }
+
+    /// Row `i` of the moth's shelf; the rows after the stock are reroll and leave.
+    pub fn moth_choose(&mut self, i: usize) {
+        if self.screen != Screen::Moth {
+            return;
+        }
+        let n = self.moth_stock.len();
+        if i < n {
+            let (p, cost) = self.moth_stock[i];
+            let run = self.run.as_mut().unwrap();
+            if run.dust_bonus < cost {
+                self.sfx.push(Sfx::Deny);
+                return;
+            }
+            run.dust_bonus -= cost;
+            run.take(p);
+            run.nerve = run.nerve.min(run.nerve_max());
+            self.moth_stock.remove(i);
+            self.cursor = self.cursor.min(self.moth_stock.len());
+            self.sfx.push(Sfx::Pick);
+        } else if i == n {
+            let cost = crate::moth::reroll_cost(self.moth_rerolls);
+            let run = self.run.as_mut().unwrap();
+            if run.dust_bonus < cost {
+                self.sfx.push(Sfx::Deny);
+                return;
+            }
+            run.dust_bonus -= cost;
+            self.moth_rerolls += 1;
+            let seed = run.dream_seed() ^ (self.moth_rerolls as u64).wrapping_mul(0x9E37_79B9);
+            self.moth_stock = crate::moth::roll_stock(self.run.as_ref().unwrap(), seed);
+            self.sfx.push(Sfx::Select);
+        } else {
             self.advance();
         }
     }
@@ -968,6 +1041,7 @@ impl Flow {
                 let i = self.picks.iter().position(|p| matches!(p, Pick::Boon(_) | Pick::Ability(_))).unwrap_or(0);
                 self.choose_pick(i)
             }
+            Screen::Moth => { let n = self.moth_stock.len(); self.moth_choose(n + 1) }
             Screen::Event => self.choose_event(false),
             Screen::WakeDoor => self.wake_door(false),
             Screen::Summary | Screen::Cards => self.to_title(),

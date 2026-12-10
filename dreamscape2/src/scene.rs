@@ -147,6 +147,8 @@ impl Scene {
             Ev::Keepsake => self.burst(p, [0.75, 0.9, 1.0], 26, 4.5, 35),
             Ev::Gift(_) => self.burst(p + Vec3::Y, [1.0, 0.95, 0.7], 30, 4.0, 36),
             Ev::Shift => self.burst(p + Vec3::Y, acc, 36, 6.0, 31),
+            Ev::Turn(_) => self.burst(p + Vec3::Y, acc, 60, 9.0, 37),
+            Ev::Flee => self.burst(sim.shard_pos, [0.6, 1.0, 1.0], 26, 6.0, 38),
             Ev::Rise => self.burst(p, [0.8, 0.95, 1.0], 30, 5.0, 32),
             Ev::Sink => self.burst(p + Vec3::Y * 2.0, [0.5, 0.4, 0.8], 24, 4.0, 33),
             Ev::Quest(crate::quests::QuestEv::Done(..)) => self.burst(p + Vec3::Y, QUEST_COL, 40, 6.0, 34),

@@ -11,6 +11,7 @@ mod gfx;
 mod ground;
 mod forms;
 mod lore;
+mod moth;
 mod meta;
 mod models;
 mod pacts;
@@ -25,6 +26,7 @@ mod shapes;
 mod shop;
 mod scene;
 mod sim;
+mod turns;
 mod ui;
 
 use anyhow::Result;
@@ -488,6 +490,12 @@ impl Dreamscape {
                     f.skip_pick();
                 }
             }
+            Screen::Moth => {
+                let rows = f.moth_stock.len() + 2;
+                if n.up { f.cursor = (f.cursor + rows - 1) % rows; f.sfx.push(Sfx::Select); }
+                if n.down { f.cursor = (f.cursor + 1) % rows; f.sfx.push(Sfx::Select); }
+                if n.ok && f.screen_t > 0.3 { let c = f.cursor; f.moth_choose(c); }
+            }
             Screen::Event => {
                 if n.up || n.down {
                     f.cursor = 1 - f.cursor.min(1);
@@ -718,7 +726,7 @@ impl Dreamscape {
         let seed = self.opts.seed;
         match which {
             "title" => {}
-            "play" | "pick" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
+            "play" | "pick" | "moth" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
                 f.start_run(self.opts.long, self.opts.asc, false, Some(seed.unwrap_or(7)));
                 if let Ok(v) = std::env::var("DREAMSCAPE_NEAR_NPC") {
                     if let Some(sim) = f.sim.as_mut() {
@@ -754,12 +762,25 @@ impl Dreamscape {
                         }
                     }
                 }
+                // Debug: turn the dream at once.
+                if std::env::var("DREAMSCAPE_TURN").is_ok() {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.debug_turn();
+                    }
+                }
                 if let Some(k) = std::env::var("DREAMSCAPE_PLANE").ok().and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(sim) = f.sim.as_mut() {
                         sim.debug_plane(k);
                     }
                 }
                 match which {
+                    "moth" => {
+                        let r = f.run.as_mut().unwrap();
+                        r.dust_bonus = 40;
+                        r.depth = 3;
+                        f.moth_stock = moth::roll_stock(f.run.as_ref().unwrap(), 5);
+                        f.set_screen(Screen::Moth);
+                    }
                     "pick" => {
                         f.run.as_mut().unwrap().banes.push(run::Bane::Dim);
                         f.on_reached();
@@ -1086,7 +1107,7 @@ impl Game for Dreamscape {
         let settings = self.flow.save.settings.clone();
         let res = settings.res_scale;
         let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
-        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings);
+        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings);
         let mut renderer = self.renderer.take().unwrap();
         renderer.resize_if_needed(gl, size)?;
         renderer.set_time(self.wall);
@@ -1174,6 +1195,7 @@ impl Game for Dreamscape {
                     ui::draw_hud(&p, &m, flow, wall);
                     ui::draw_pick(&p, &m, flow, wall);
                 }
+                Screen::Moth => ui::draw_moth(&p, &m, flow, wall),
                 Screen::Event => ui::draw_event(&p, &m, flow, wall),
                 Screen::WakeDoor => ui::draw_wake_door(&p, &m, flow, wall),
                 Screen::Summary => ui::draw_summary(&p, &m, flow, wall),

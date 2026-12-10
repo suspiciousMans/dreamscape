@@ -188,6 +188,11 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         for l in sim.quests.log_lines(&sim.dream.planes) {
             rows.push((format!("> {}", l.to_lowercase()), Color32::from_rgb(195, 140, 255)));
         }
+        if let Some(tn) = &sim.turn {
+            let c = match tn.kind.kind_word() { "gift" => GOLD, "shift" => rgb(sim.look_spec().accent), _ => RED };
+            let left = if tn.kind == crate::turns::TurnKind::Flight { format!(" · runs {} more", tn.hops) } else { format!(" · {:.0}s", tn.left.max(0.0)) };
+            rows.push((format!("{}{}", tn.title.to_lowercase(), left), c));
+        }
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
         }
@@ -619,6 +624,32 @@ fn tally(v: &[Boon]) -> Vec<(Boon, usize)> {
         }
     }
     out
+}
+
+pub fn draw_moth(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(run) = f.run.as_ref() else { return };
+    let u = m.u;
+    let ink = ink(f);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(10, 6, 20), 0.82));
+    star_field(p, m, t);
+    text(p, Pos2::new(m.w * 0.5, 40.0 * u), Align2::CENTER_TOP, "THE MOTH'S ROOM", 40.0 * u, ink);
+    text(p, Pos2::new(m.w * 0.5, 90.0 * u), Align2::CENTER_TOP, &format!("{} dust to spend", run.dust_bonus), 26.0 * u, GOLD);
+    // The moth, drawn from a few soft shapes, with a speech line.
+    let c = Pos2::new(m.w * 0.5, 190.0 * u + 4.0 * u * (t * 2.0).sin());
+    for s in [-1.0f32, 1.0] {
+        p.add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(s * 70.0 * u, -34.0 * u), c + Vec2::new(s * 58.0 * u, 26.0 * u)], a(Color32::from_rgb(190, 170, 230), 0.8), Stroke::NONE));
+    }
+    p.rect_filled(Rect::from_center_size(c, Vec2::new(12.0 * u, 46.0 * u)), 5.0, PAPER);
+    text(p, Pos2::new(m.w * 0.5, 232.0 * u), Align2::CENTER_TOP, &format!("\"{}\"", crate::moth::LINES[f.moth_line % 4]), 22.0 * u, a(PAPER, 0.85));
+    let n = f.moth_stock.len();
+    let mut r: Vec<Row> = f.moth_stock.iter().map(|(pk, cost)| Row { label: name_of(pk), value: format!("{cost} dust"), enabled: run.dust_bonus >= *cost }).collect();
+    r.push(Row { label: "REROLL THE SHELF".into(), value: format!("{} dust", crate::moth::reroll_cost(f.moth_rerolls)), enabled: run.dust_bonus >= crate::moth::reroll_cost(f.moth_rerolls) });
+    r.push(Row { label: if n == 0 { "THE MOTH HAS NOTHING LEFT. LEAVE".into() } else { "LEAVE".into() }, value: String::new(), enabled: true });
+    rows(p, Pos2::new(m.w * 0.5 - 320.0 * u, 285.0 * u), 640.0 * u, &r, f.cursor, 28.0 * u, ink, t);
+    if let Some((pk, _)) = f.moth_stock.get(f.cursor) {
+        wrap_center(p, Pos2::new(m.w * 0.5, m.h - 120.0 * u), m.w * 0.6, &pk.text(), 22.0 * u, a(PAPER, 0.9));
+    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, "up/down choose   ENTER buy", 20.0 * u, a(DIM, 0.8));
 }
 
 pub fn draw_event(p: &Painter, m: &Metrics, f: &Flow, t: f32) {

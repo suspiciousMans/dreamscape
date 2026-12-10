@@ -137,3 +137,24 @@ Every open dream (Medium and up, not the tile-crumbling or loop dreams) is sever
 - **The underworld** under everything: fall off the dream and you land there instead of being thrown back. Climb out by jumping on a root.
 - Each other plane holds its own memory cache, some of the wish and its own foes. Things on the side beside you show as faint outlines; the minimap shows them as rings.
 - Shard pieces, the shard and the exits stay on the dream's own level, so every dream can still be finished without leaving it. A (plane, cell) reachability check proves everything else can be reached.
+
+## 10. Turns: every dream twists
+
+Partway through, every dream changes (`src/turns.rs`). Each of the 55 dream types has its own turn with its own words
+("CLOSING TIME" in the Endless Mall, "SOMEONE SHAKES THE GLOBE" in the Snow Globe) and a rarer second one.
+
+| Turn | What happens |
+|---|---|
+| Blackout | the lights go out: you see about half as far for 30 s |
+| Flight | the next shard piece (or a small dream's shard) runs when you come close, up to 3 times, always over walkable ground |
+| Hush | every foe freezes for 10 s, then something wakes up hunting |
+| Hunt | new stalkers come for you from out of sight |
+| Bloom | a gift: caches, wish tokens and pieces show on the map, and calm rains down |
+| Bleed | you are pulled to the dream's other side |
+| Reshuffle | every exit leads somewhere new (one to a dream you have never seen) and a hidden memory cache appears near the beacon |
+| Starfall | meteors fall for 24 s in any dream |
+
+Timing by size: small dreams turn once you have seen 30% of them or after 30 s; medium and large dreams turn on the first piece;
+vast dreams turn twice (the first and the third piece). Small and medium dreams take their rarer turn one time in four, so
+a dream you know can still surprise you (variable reward and anticipation). Nightmares keep their boss instead.
+Debug: `DREAMSCAPE_TURN=1` starts the turn at once.
