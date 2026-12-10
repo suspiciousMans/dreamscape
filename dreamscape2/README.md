@@ -1,8 +1,17 @@
 # Dreamscape 2
 
-A rebuild of Dreamscape on the Dust engine. You fall into dreams (small procedural 3D mazes, halls and
-floating islands), collect lucidity shards, avoid or strike the dream's inhabitants, and either wake up
-(keeping cards and dust) or go deeper. Every fifth depth is a nightmare with a hunter.
+A rebuild of Dreamscape on the Dust engine. You fall into dreams, collect lucidity shards, avoid or strike
+the dream's inhabitants, and either wake up (keeping cards and dust) or go deeper. Every fifth depth is a
+nightmare with a hunter.
+
+## Open dreams
+Dreams are small open worlds, sized by kind: a glimpse (one area), a dream (2x2 districts), a deep dream
+(3x3) or an odyssey (4x3), around a beacon you can see from anywhere. In the bigger ones the shard is sealed
+at the beacon until you find its pieces; memory caches roll random rewards; every dream has its own wish
+(gather its pearls, umbrellas, lost shopping bags...); a fog-of-war map fills in as you look; quick pickups
+build a lucid chain that multiplies dust; each dream ends with a rating. Several exits each lead to a named
+next dream, so you choose where to fall. 55 dream types, six new mechanics (springs, ice, walkways, lanterns,
+meteors, amber). Plan and research: `docs/OPEN_WORLD_PLAN.md`.
 
 ## Run
 ```
@@ -15,7 +24,7 @@ WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float
 Shift/E and X/Y abilities, F2 overhead camera, Esc/P pause, 1-3 / arrows / Enter to pick, R reroll, X skip.
 
 ## Features
-14 dream themes, 6 foe kinds, 9 dream mechanics, 12 twists, 8 abilities, 15 boons, 5 banes, combos,
+55 dream themes in four sizes, 6 foe kinds, 9 dream mechanics, 12 twists, 8 abilities, 15 boons, 5 banes, combos,
 nightmares with a boss, 11 ascension levels, daily dream, lucid store, 100-card booklet, codex,
 24 achievements, settings, atomic saves with continue, procedural music and sound.
 

@@ -60,6 +60,12 @@ pub struct Prims {
     pub cone: GpuMesh,
     pub octa: GpuMesh,
     pub torus: GpuMesh,
+    pub gem: GpuMesh,
+    pub spiky: GpuMesh,
+    pub knot: GpuMesh,
+    pub helix: GpuMesh,
+    pub mobius: GpuMesh,
+    pub frame: GpuMesh,
 }
 
 /// A cone of base radius 0.5 at y = -0.5 and apex at y = 0.5.
@@ -156,6 +162,18 @@ pub enum Mesh {
     Octahedron,
     /// A flat ring (major radius 0.5).
     Torus,
+    /// A faceted icosahedron, radius 0.5.
+    Gem,
+    /// A star of twenty spikes, radius 0.5.
+    Spiky,
+    /// A (2,3) torus knot.
+    Knot,
+    /// A rising spiral, three turns.
+    Helix,
+    /// A twisted ribbon.
+    Mobius,
+    /// The wire edges of a unit cube.
+    Frame,
 }
 
 /// Per-draw options.
@@ -188,6 +206,8 @@ pub struct Gfx {
     pub prims: Prims,
     loc: std::collections::HashMap<&'static str, Option<glow::UniformLocation>>,
     breathe: std::cell::Cell<f32>,
+    /// The current dream's ground: one soft mesh per plane.
+    ground: Vec<Option<GpuMesh>>,
 }
 
 const UNIFORMS: [&str; 35] = [
@@ -211,9 +231,15 @@ impl Gfx {
             cone: GpuMesh::upload(gl, &cone_mesh(12))?,
             octa: GpuMesh::upload(gl, &octahedron_mesh())?,
             torus: GpuMesh::upload(gl, &torus_mesh(28, 10, 0.5, 0.12))?,
+            gem: GpuMesh::upload(gl, &crate::shapes::gem_mesh())?,
+            spiky: GpuMesh::upload(gl, &crate::shapes::spiky_mesh())?,
+            knot: GpuMesh::upload(gl, &crate::shapes::knot_mesh())?,
+            helix: GpuMesh::upload(gl, &crate::shapes::helix_mesh())?,
+            mobius: GpuMesh::upload(gl, &crate::shapes::mobius_mesh())?,
+            frame: GpuMesh::upload(gl, &crate::shapes::frame_mesh())?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
-        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0) })
+        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: vec![] })
     }
 
     fn l(&self, n: &'static str) -> Option<&glow::UniformLocation> {
@@ -312,7 +338,37 @@ impl Gfx {
             Mesh::Cone => &self.prims.cone,
             Mesh::Octahedron => &self.prims.octa,
             Mesh::Torus => &self.prims.torus,
+            Mesh::Gem => &self.prims.gem,
+            Mesh::Spiky => &self.prims.spiky,
+            Mesh::Knot => &self.prims.knot,
+            Mesh::Helix => &self.prims.helix,
+            Mesh::Mobius => &self.prims.mobius,
+            Mesh::Frame => &self.prims.frame,
         }
+    }
+
+    /// Replace the dream's ground meshes, one per plane.
+    pub fn set_grounds(&mut self, gl: &glow::Context, data: Vec<Option<MeshData>>) {
+        for old in self.ground.drain(..).flatten() {
+            unsafe { old.destroy(gl) };
+        }
+        self.ground = data.iter().map(|d| d.as_ref().and_then(|d| GpuMesh::upload(gl, d).ok())).collect();
+    }
+    pub fn has_ground(&self, i: usize) -> bool {
+        self.ground.get(i).map_or(false, |g| g.is_some())
+    }
+    pub fn draw_ground(&self, gl: &glow::Context, i: usize, offset: Vec3, look: &Look) {
+        let Some(Some(m)) = self.ground.get(i) else { return };
+        unsafe {
+            gl.uniform_matrix_4_f32_slice(self.l("uModel"), false, &Mat4::from_translation(offset).to_cols_array());
+            gl.uniform_4_f32(self.l("uColor"), look.color[0], look.color[1], look.color[2], look.color[3]);
+            gl.uniform_1_f32(self.l("uEmissive"), look.emissive);
+            gl.uniform_1_f32(self.l("uPatternAmt"), look.pattern);
+            gl.uniform_1_f32(self.l("uBreathe"), 0.0);
+            gl.disable(glow::CULL_FACE);
+        }
+        m.draw(gl);
+        unsafe { gl.enable(glow::CULL_FACE) };
     }
 
     pub fn draw(&self, gl: &glow::Context, m: Mesh, model: &Mat4, look: &Look) {

@@ -91,6 +91,9 @@ pub struct Booklet {
     /// Who the dreamer is this run.
     #[serde(default)]
     pub form: crate::forms::Form,
+    /// The atlas: the most of each dream you have seen, in percent.
+    #[serde(default)]
+    pub atlas: BTreeMap<String, u32>,
 }
 
 impl Booklet {
