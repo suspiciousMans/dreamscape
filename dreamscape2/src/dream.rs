@@ -1579,6 +1579,8 @@ impl Twist {
 #[derive(Clone, Copy, Debug)]
 pub struct Spawn {
     pub kind: FoeKind,
+    /// Which plane of the dream it lives on (0 is the dream itself).
+    pub plane: u8,
     pub cell: Pos,
     /// Pacers and drifters: the other end of the patrol.
     pub to: Pos,
@@ -1630,6 +1632,12 @@ pub struct Dream {
     pub belts: Vec<u8>,
     /// Lanterns (Lanterns).
     pub lanterns: Vec<Pos>,
+    /// Other planes of an open dream: parallel sides, the sky above and the underworld below.
+    /// Empty for dreams with only the one plane; otherwise plane 0 is a copy of the dream's own grid.
+    pub planes: Vec<crate::planes::Plane>,
+    /// Which plane each cache and wish token sits on.
+    pub cache_plane: Vec<u8>,
+    pub token_plane: Vec<u8>,
 }
 
 impl Dream {
@@ -2106,7 +2114,7 @@ fn pick_foe_kind(own: &[FoeKind], depth: u32, theme: Theme, rng: &mut Rng, spawn
     *rng.pick(own)
 }
 
-fn open_cell(g: &Grid, c: Pos) -> bool {
+pub(crate) fn open_cell(g: &Grid, c: Pos) -> bool {
     let mut n = 0;
     for dz in -2i32..=2 {
         for dx in -2i32..=2 {
@@ -2123,7 +2131,10 @@ pub fn generate(theme: Theme, depth: u32, seed: u64, swarm: bool, nightmare: boo
     loop {
         let mut rng = Rng::new(seed.wrapping_add(attempt.wrapping_mul(7919)));
         let d = if nightmare { build_nightmare(theme, depth, seed, &mut rng) } else { build(theme, depth, seed, swarm, &mut rng) };
-        if let Some(d) = d {
+        if let Some(mut d) = d {
+            d.cache_plane = vec![0; d.caches.len()];
+            d.token_plane = vec![0; d.tokens.len()];
+            crate::planes::add_planes(&mut d, &mut rng);
             return d;
         }
         attempt += 1;
@@ -2182,7 +2193,7 @@ fn district_grid(kind: LayoutKind, d: usize, rng: &mut Rng) -> Grid {
 const DISTRICT: usize = 23;
 
 /// Carve a curving road from `a` to `b`: a bent line, about `wide` cells across.
-fn carve_curve(g: &mut Grid, a: Pos, b: Pos, wide: usize, rng: &mut Rng) {
+pub(crate) fn carve_curve(g: &mut Grid, a: Pos, b: Pos, wide: usize, rng: &mut Rng) {
     let (ax, az, bx, bz) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5, b.0 as f32 + 0.5, b.1 as f32 + 0.5);
     let (mx, mz) = ((ax + bx) * 0.5, (az + bz) * 0.5);
     let (dx, dz) = (bx - ax, bz - az);
@@ -2355,7 +2366,7 @@ fn make_world(theme: Theme, size: Size, rng: &mut Rng) -> (Grid, Pos, Vec<Distri
 }
 
 /// Spread `n` cells over `cands`, preferring the first ones, at least `gap` apart from each other and from `taken`.
-fn spread(cands: &[Pos], n: usize, gap: i32, taken: &mut Vec<Pos>) -> Vec<Pos> {
+pub(crate) fn spread(cands: &[Pos], n: usize, gap: i32, taken: &mut Vec<Pos>) -> Vec<Pos> {
     let far = |a: Pos, b: Pos| (a.0 as i32 - b.0 as i32).abs() + (a.1 as i32 - b.1 as i32).abs();
     let mut out = Vec::new();
     for g in [gap, gap / 2, 2] {
@@ -2372,7 +2383,7 @@ fn spread(cands: &[Pos], n: usize, gap: i32, taken: &mut Vec<Pos>) -> Vec<Pos> {
     out
 }
 
-fn shuffle<T>(v: &mut [T], rng: &mut Rng) {
+pub(crate) fn shuffle<T>(v: &mut [T], rng: &mut Rng) {
     for i in (1..v.len()).rev() {
         let j = rng.below(i + 1);
         v.swap(i, j);
@@ -2611,7 +2622,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
                 if a.0 < 0 || a.1 < 0 || b.0 < 0 || b.1 < 0 || grid.at(a.0, a.1) == Cell::Wall || grid.at(b.0, b.1) == Cell::Wall {
                     continue;
                 }
-                spawns.push(Spawn { kind, cell: (a.0 as usize, a.1 as usize), to: (b.0 as usize, b.1 as usize), phase: rng.f() * 6.28 });
+                spawns.push(Spawn { kind, plane: 0, cell: (a.0 as usize, a.1 as usize), to: (b.0 as usize, b.1 as usize), phase: rng.f() * 6.28 });
                 taken.push((gx as usize, gz as usize));
                 continue;
             }
@@ -2623,7 +2634,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
             _ => {}
         }
         taken.push(c);
-        spawns.push(Spawn { kind, cell: c, to, phase: rng.f() * 6.28 });
+        spawns.push(Spawn { kind, plane: 0, cell: c, to, phase: rng.f() * 6.28 });
     }
     // Props.
     let mut props = Vec::new();
@@ -2712,7 +2723,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     }
     Some(Dream {
         theme, depth, seed, grid, start, portal, shard, sigils: vec![], spawns, props, veins, fog, gates, pads, route, nightmare: false, name, line,
-        size, districts, hub, pieces, caches, tokens, exits, springs, belts, lanterns,
+        size, districts, hub, pieces, caches, tokens, exits, springs, belts, lanterns, planes: vec![], cache_plane: vec![], token_plane: vec![],
     })
 }
 
@@ -2735,7 +2746,7 @@ fn build_nightmare(theme: Theme, depth: u32, seed: u64, rng: &mut Rng) -> Option
         veins, fog: vec![false; n * n], gates: vec![], pads: vec![], route: vec![start, portal], nightmare: true,
         name: "THE HUNTER'S ROOM".into(), line: "something that knows your name is waiting.".into(),
         size: Size::Small, districts: vec![], hub: None, pieces: vec![], caches: vec![], tokens: vec![],
-        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng) }], springs: vec![], belts: vec![0; n * n], lanterns: vec![],
+        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng) }], springs: vec![], belts: vec![0; n * n], lanterns: vec![], planes: vec![], cache_plane: vec![], token_plane: vec![],
     })
 }
 
@@ -2755,10 +2766,13 @@ mod tests {
                     assert!(dist[g.idx(d.shard.0, d.shard.1)] > 0, "{t:?} d{depth} s{seed}: shard unreachable");
                     assert!(g.floor(d.start.0 as i32, d.start.1 as i32));
                     assert!(!d.name.is_empty());
-                    for s in &d.spawns {
+                    for s in d.spawns.iter().filter(|s| s.plane == 0) {
                         assert!(g.at(s.cell.0 as i32, s.cell.1 as i32) != Cell::Wall, "{t:?} foe in wall");
                     }
-                    for p in d.pieces.iter().chain(d.caches.iter()).chain(d.tokens.iter()).chain(d.exits.iter().map(|e| &e.pos)).chain(d.lanterns.iter()) {
+                    // Things on the other planes are checked by the planes tests.
+                    let home_caches = d.caches.iter().enumerate().filter(|(i, _)| d.cache_plane[*i] == 0).map(|c| c.1);
+                    let home_tokens = d.tokens.iter().enumerate().filter(|(i, _)| d.token_plane[*i] == 0).map(|c| c.1);
+                    for p in d.pieces.iter().chain(home_caches).chain(home_tokens).chain(d.exits.iter().map(|e| &e.pos)).chain(d.lanterns.iter()) {
                         assert!(dist[g.idx(p.0, p.1)] >= 0, "{t:?} d{depth} s{seed}: something unreachable at {p:?}");
                     }
                     assert_eq!(d.pieces.len(), d.size.pieces(), "{t:?} d{depth} s{seed}: pieces");

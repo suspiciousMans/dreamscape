@@ -296,8 +296,16 @@ impl Flow {
             } else {
                 format!("{} · {} districts · {} shard pieces · wish: {n_tok} {wish}", theme.spec().name, d.districts.len(), d.pieces.len())
             };
+            let layers = if d.planes.is_empty() { None } else {
+                let sides = d.planes.iter().filter(|p| p.level == 0).count();
+                let sky = d.planes.iter().any(|p| p.level == 1);
+                Some(format!("{sides} sides (Q to shift){} · the underworld below", if sky { " · sky islands above" } else { "" }))
+            };
             if !d.nightmare {
                 self.toast(size.name(), what, 4.5);
+                if let Some(l) = layers {
+                    self.toast("THIS DREAM HAS MORE THAN ONE PLACE", l, 5.0);
+                }
             }
         }
         if discovered && !nightmare {
@@ -440,6 +448,18 @@ impl Flow {
                         self.toast(name, format!("district {seen} / {n} · your dreamstone is here now"), 2.5);
                     }
                 }
+                Ev::Shift | Ev::Rise | Ev::Sink => {
+                    let sim = self.sim.as_ref().unwrap();
+                    let name = sim.plane_name().unwrap_or("").to_string();
+                    let sub = match sim.level() {
+                        1 => "sky islands · jump on an updraft to sink back down",
+                        -1 => "the underworld · jump on a root to climb out",
+                        _ if sim.plane == 0 => "the dream itself · Q to shift sides",
+                        _ => "another side · new paths, new things · Q to shift",
+                    };
+                    self.toast(name, sub, 1.8);
+                }
+                Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
                 Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
                 Ev::Mapped => {
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();

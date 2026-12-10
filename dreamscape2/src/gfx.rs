@@ -206,8 +206,8 @@ pub struct Gfx {
     pub prims: Prims,
     loc: std::collections::HashMap<&'static str, Option<glow::UniformLocation>>,
     breathe: std::cell::Cell<f32>,
-    /// The current dream's ground, one soft mesh.
-    ground: Option<GpuMesh>,
+    /// The current dream's ground: one soft mesh per plane.
+    ground: Vec<Option<GpuMesh>>,
 }
 
 const UNIFORMS: [&str; 35] = [
@@ -239,7 +239,7 @@ impl Gfx {
             frame: GpuMesh::upload(gl, &crate::shapes::frame_mesh())?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
-        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: None })
+        Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: vec![] })
     }
 
     fn l(&self, n: &'static str) -> Option<&glow::UniformLocation> {
@@ -347,22 +347,20 @@ impl Gfx {
         }
     }
 
-    /// Replace the dream's ground mesh.
-    pub fn set_ground(&mut self, gl: &glow::Context, data: Option<&MeshData>) {
-        if let Some(old) = self.ground.take() {
+    /// Replace the dream's ground meshes, one per plane.
+    pub fn set_grounds(&mut self, gl: &glow::Context, data: Vec<Option<MeshData>>) {
+        for old in self.ground.drain(..).flatten() {
             unsafe { old.destroy(gl) };
         }
-        if let Some(d) = data {
-            self.ground = GpuMesh::upload(gl, d).ok();
-        }
+        self.ground = data.iter().map(|d| d.as_ref().and_then(|d| GpuMesh::upload(gl, d).ok())).collect();
     }
-    pub fn has_ground(&self) -> bool {
-        self.ground.is_some()
+    pub fn has_ground(&self, i: usize) -> bool {
+        self.ground.get(i).map_or(false, |g| g.is_some())
     }
-    pub fn draw_ground(&self, gl: &glow::Context, look: &Look) {
-        let Some(m) = self.ground.as_ref() else { return };
+    pub fn draw_ground(&self, gl: &glow::Context, i: usize, offset: Vec3, look: &Look) {
+        let Some(Some(m)) = self.ground.get(i) else { return };
         unsafe {
-            gl.uniform_matrix_4_f32_slice(self.l("uModel"), false, &Mat4::IDENTITY.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(self.l("uModel"), false, &Mat4::from_translation(offset).to_cols_array());
             gl.uniform_4_f32(self.l("uColor"), look.color[0], look.color[1], look.color[2], look.color[3]);
             gl.uniform_1_f32(self.l("uEmissive"), look.emissive);
             gl.uniform_1_f32(self.l("uPatternAmt"), look.pattern);

@@ -13,6 +13,7 @@ mod lore;
 mod meta;
 mod models;
 mod pacts;
+mod planes;
 mod rng;
 mod relics;
 mod retention;
@@ -167,6 +168,7 @@ impl Dreamscape {
             view: Vec2::new(0.0, -1.0),
             jump: i.just_pressed(K::Space) || pad(Pad::A),
             strike: i.just_pressed(K::F) || pad(Pad::B),
+            shift: i.just_pressed(K::Q) || i.just_pressed(K::Tab) || pad(Pad::RightStick),
             ability: [
                 i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || i.just_pressed(K::Num1) || pad(Pad::X) || pad(Pad::LeftShoulder),
                 i.just_pressed(K::E) || i.just_pressed(K::Num2) || pad(Pad::Y) || pad(Pad::RightShoulder),
@@ -715,6 +717,11 @@ impl Dreamscape {
             "title" => {}
             "play" | "pick" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
                 f.start_run(self.opts.long, self.opts.asc, false, Some(seed.unwrap_or(7)));
+                if let Some(k) = std::env::var("DREAMSCAPE_PLANE").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.debug_plane(k);
+                    }
+                }
                 match which {
                     "pick" => {
                         f.run.as_mut().unwrap().banes.push(run::Bane::Dim);

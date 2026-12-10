@@ -21,6 +21,15 @@ impl Bot {
     }
 
     fn target(&self, s: &Sim) -> Pos {
+        // Off on another level: head for the nearest lift home.
+        if s.plane != 0 {
+            if let Some(pl) = s.dream.planes.get(s.plane) {
+                let (cx, cz) = cell_of(s.p.pos.x, s.p.pos.z);
+                if let Some(l) = pl.lifts.iter().min_by_key(|l| (l.0 as i32 - cx).abs() + (l.1 as i32 - cz).abs()) {
+                    return *l;
+                }
+            }
+        }
         if s.dream.nightmare {
             for (i, taken) in s.sigils_taken.iter().enumerate() {
                 if !taken {
@@ -53,8 +62,17 @@ impl Bot {
             here = l;
         }
         let airborne = !s.p.grounded;
+        // On another side of the dream: shift back.
+        if s.plane != 0 && s.level() == 0 {
+            inp.shift = (s.t * 4.0) as i32 % 2 == 0;
+        }
+        // On a lift away from home: ride it.
+        if s.plane != 0 && s.p.grounded && s.lift_here().is_some() {
+            inp.jump = true;
+            return inp;
+        }
         let target = self.target(s);
-        let key = s.dream.seed ^ s.dream.depth as u64;
+        let key = (s.dream.seed ^ s.dream.depth as u64).wrapping_add(s.plane as u64 * 7_777);
         if self.calm.as_ref().map_or(true, |(k, _)| *k != key) {
             let mut g = s.dream.grid.clone();
             for &(a, b) in &s.dream.pads {
@@ -63,6 +81,11 @@ impl Bot {
             }
             for c in &s.dream.springs {
                 g.set(c.0, c.1, Cell::Wall);
+            }
+            if s.plane == 0 {
+                for c in s.dream.planes.first().map_or(&[][..], |p| &p.lifts[..]) {
+                    g.set(c.0, c.1, Cell::Wall);
+                }
             }
             self.calm = Some((key, g));
         }

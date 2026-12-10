@@ -131,6 +131,8 @@ pub struct Input {
     pub view: Vec2,
     pub jump: bool,
     pub strike: bool,
+    /// Shift to the dream's next parallel side.
+    pub shift: bool,
     pub ability: [bool; SLOTS],
 }
 
@@ -188,6 +190,14 @@ pub enum Ev {
     Meteor,
     /// Nearly all of the dream seen.
     Mapped,
+    /// You crossed to another side of the dream.
+    Shift,
+    /// Nothing to stand on over there.
+    ShiftFail,
+    /// Carried up a level (updraft or roots).
+    Rise,
+    /// Dropped down a level.
+    Sink,
 }
 
 /// Something falling out of a meteor sky.
@@ -406,6 +416,14 @@ pub struct Sim {
     spring_cd: f32,
     /// Which exit you left by.
     pub reached_exit: usize,
+    /// Which plane of the dream you are on (an index into dream.planes; 0 when it has none).
+    pub plane: usize,
+    /// Foes on the other planes, waiting.
+    pub parked: Vec<Foe>,
+    shift_cd: f32,
+    safe_plane: usize,
+    /// Seconds since the last plane change (for the ripple).
+    pub plane_t: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -485,8 +503,10 @@ impl Sim {
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
             chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
+            plane: 0, parked: vec![], shift_cd: 0.0, safe_plane: 0, plane_t: 9.0,
             dream,
         };
+        s.sort_foes();
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
             s.shard_taken = false;
@@ -551,7 +571,125 @@ impl Sim {
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
         self.dream.exits.iter().enumerate().map(|(i, e)| (i, (v3(Dream::center(e.pos), 0.0) - self.p.pos).truncate_xz().length())).min_by(|a, b| a.1.total_cmp(&b.1))
     }
+    /// The level you are on: 1 sky, 0 the dream (any side), -1 the underworld.
+    pub fn level(&self) -> i8 {
+        self.dream.planes.get(self.plane).map_or(0, |p| p.level)
+    }
+    /// Whose look the plane you are on wears.
+    pub fn look(&self) -> Theme {
+        self.dream.planes.get(self.plane).map_or(self.dream.theme, |p| p.look)
+    }
+    /// The dream's spec, dressed in the current plane's colours.
+    pub fn look_spec(&self) -> Spec {
+        let real = self.dream.theme.spec();
+        if self.plane == 0 {
+            return real;
+        }
+        let l = self.look().spec();
+        let dark = if self.level() < 0 { 0.6 } else { 1.0 };
+        let sc = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
+        Spec { floor: sc(l.floor, dark), wall: sc(l.wall, dark), accent: l.accent, fog: sc(l.fog, dark), sky_top: sc(l.sky_top, dark), pattern: l.pattern, mood: l.mood, ..real }
+    }
+    pub fn plane_name(&self) -> Option<&str> {
+        if self.dream.planes.is_empty() { None } else { Some(&self.dream.planes[self.plane].name) }
+    }
+    /// Can the dreamer shift right now, and to which side?
+    pub fn shift_target(&self) -> Option<usize> {
+        if self.dream.planes.is_empty() || self.level() != 0 {
+            return None;
+        }
+        let sides = crate::planes::sides(&self.dream.planes);
+        let i = sides.iter().position(|&s| s == self.plane)?;
+        Some(sides[(i + 1) % sides.len()]).filter(|&s| s != self.plane)
+    }
+    /// The lift under you, if you stand on one.
+    pub fn lift_here(&self) -> Option<usize> {
+        let pl = self.dream.planes.get(self.plane)?;
+        let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
+        if cx < 0 || cz < 0 {
+            return None;
+        }
+        let here = (cx as usize, cz as usize);
+        if !pl.lifts.contains(&here) {
+            return None;
+        }
+        crate::planes::lift_to(&self.dream.planes, self.plane)
+    }
+    /// Debug: stand on plane `k`, on the floor nearest to where you are.
+    pub fn debug_plane(&mut self, k: usize) {
+        if k >= self.dream.planes.len() {
+            return;
+        }
+        self.set_plane(k);
+        let g = &self.dream.grid;
+        let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
+        let best = (0..g.cells.len()).filter(|&i| g.cells[i] == Cell::Floor).min_by_key(|&i| ((i % g.w) as i32 - cx).abs() + ((i / g.w) as i32 - cz).abs());
+        if let Some(i) = best {
+            self.p.pos = v3(Dream::center((i % g.w, i / g.w)), 0.0);
+            self.p.last_safe = self.p.pos;
+            self.safe_plane = k;
+        }
+    }
+    fn set_plane(&mut self, k: usize) {
+        if k == self.plane || k >= self.dream.planes.len() {
+            return;
+        }
+        self.plane = k;
+        self.dream.grid = self.dream.planes[k].grid.clone();
+        self.plane_t = 0.0;
+        self.p.leech = None;
+        self.field_age = 9.0;
+        self.sort_foes();
+    }
+    /// Only the foes of your plane are awake.
+    fn sort_foes(&mut self) {
+        let mut all = std::mem::take(&mut self.foes);
+        all.append(&mut self.parked);
+        let plane = self.plane as u8;
+        for f in all {
+            if f.spawn.plane == plane || self.dream.planes.is_empty() {
+                self.foes.push(f);
+            } else {
+                self.parked.push(f);
+            }
+        }
+    }
+    fn planes_step(&mut self, inp: &Input, dt: f32) -> bool {
+        self.shift_cd = (self.shift_cd - dt).max(0.0);
+        self.plane_t += dt;
+        if self.dream.planes.is_empty() {
+            return false;
+        }
+        if inp.shift && self.shift_cd <= 0.0 {
+            self.shift_cd = 0.5;
+            match self.shift_target() {
+                Some(to) if self.dream.planes[to].grid.floor(cell_of(self.p.pos.x, self.p.pos.z).0, cell_of(self.p.pos.x, self.p.pos.z).1) => {
+                    self.set_plane(to);
+                    self.p.iframes = self.p.iframes.max(0.6);
+                    self.events.push(Ev::Shift);
+                }
+                _ => self.events.push(Ev::ShiftFail),
+            }
+        }
+        // Jumping on an updraft or a root carries you to the next level.
+        if inp.jump && self.p.grounded {
+            if let Some(to) = self.lift_here() {
+                let up = self.dream.planes[to].level > self.level();
+                self.set_plane(to);
+                self.p.pos.y = if up { 0.0 } else { crate::planes::LEVEL_H * 0.5 };
+                self.p.vy = if up { JUMP_V * 1.1 } else { 0.0 };
+                self.p.grounded = false;
+                self.p.iframes = self.p.iframes.max(1.0);
+                self.events.push(if up { Ev::Rise } else { Ev::Sink });
+                return true;
+            }
+        }
+        false
+    }
     pub fn belt_at(&self, cx: i32, cz: i32) -> u8 {
+        if self.level() != 0 {
+            return 0;
+        }
         self.cell_idx(cx, cz).map_or(0, |i| self.dream.belts.get(i).copied().unwrap_or(0))
     }
     fn cell_idx(&self, cx: i32, cz: i32) -> Option<usize> {
@@ -585,7 +723,7 @@ impl Sim {
             Cell::Wall => return true,
             _ => {}
         }
-        if (cx, cz) != cur {
+        if (cx, cz) != cur && self.level() == 0 {
             for g in &self.dream.gates {
                 if self.gate_closed(g) && g.cells.contains(&(cx as usize, cz as usize)) {
                     return true;
@@ -689,8 +827,13 @@ impl Sim {
             }
         }
 
-        // ---- movement
-        self.move_player(inp, dt, feature);
+        // ---- planes, then movement
+        if self.planes_step(inp, dt) {
+            let calm = Input { jump: false, ..*inp };
+            self.move_player(&calm, dt, feature);
+        } else {
+            self.move_player(inp, dt, feature);
+        }
 
         // ---- tiles
         match feature {
@@ -719,7 +862,7 @@ impl Sim {
 
         // ---- warp pads
         self.pad_cd = (self.pad_cd - dt).max(0.0);
-        if self.pad_cd <= 0.0 && self.p.grounded {
+        if self.pad_cd <= 0.0 && self.p.grounded && self.plane == 0 {
             let here = self.p.pos;
             let mut to = None;
             for &(a, b) in &self.dream.pads {
@@ -780,6 +923,9 @@ impl Sim {
         if self.dream.exits.is_empty() && (self.p.pos - self.portal_pos()).truncate_xz().length() < 1.2 && self.p.pos.y < 1.2 {
             at_exit = Some(0);
         }
+        if self.level() != 0 {
+            at_exit = None;
+        }
         if open {
             if let Some(i) = at_exit {
                 self.reached_exit = i;
@@ -803,8 +949,11 @@ impl Sim {
         self.p.vy = 0.0;
         self.p.last_safe = s;
         self.p.iframes = 1.2;
-        let spawns: Vec<_> = self.foes.iter().filter(|f| !f.dead).map(|f| (f.spawn, f.elite, f.hp, f.aim)).collect();
+        self.set_plane(0);
+        self.safe_plane = 0;
+        let spawns: Vec<_> = self.foes.iter().chain(self.parked.iter()).filter(|f| !f.dead).map(|f| (f.spawn, f.elite, f.hp, f.aim)).collect();
         self.foes.retain(|f| f.dead);
+        self.parked.clear();
         for (s, e, hp, idx) in spawns {
             let mut f = make_foe(s, e);
             f.hp = hp;
@@ -820,6 +969,7 @@ impl Sim {
             *t = -1.0;
         }
         self.trail.clear();
+        self.sort_foes();
         if let Some(b) = self.boss.as_mut() {
             if !b.dead {
                 b.pos = v3(Dream::center((9, 8)), 0.0);
@@ -988,8 +1138,10 @@ impl Sim {
             g *= 0.3;
         }
         self.p.vy -= g * dt;
+        let prev_y = self.p.pos.y;
         self.p.pos.y += self.p.vy * dt;
-        if supported && self.p.pos.y <= 0.0 && self.p.vy <= 0.0 && self.p.pos.y > -0.45 {
+        // Landing: at the floor, or crossing it this frame (a long fall is fast).
+        if supported && self.p.pos.y <= 0.0 && self.p.vy <= 0.0 && (self.p.pos.y > -0.45 || prev_y >= 0.0) {
             if !was_grounded && self.p.vy < -6.0 {
                 self.events.push(Ev::Land);
             }
@@ -1007,12 +1159,25 @@ impl Sim {
             let safe_cell = DIRS.iter().all(|(dx, dz)| self.dream.grid.at(cx + dx, cz + dz) != Cell::Void) && !self.gone(cx, cz);
             if self.p.safe_t > 0.3 && safe_cell {
                 self.p.last_safe = self.p.pos;
+                self.safe_plane = self.plane;
                 self.p.safe_t = 0.0;
+            }
+        }
+        if self.p.pos.y < -2.5 && !self.dream.planes.is_empty() {
+            let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
+            if let Some(lo) = crate::planes::below(&self.dream.planes, self.plane) {
+                if self.dream.planes[lo].grid.floor(cx, cz) {
+                    self.set_plane(lo);
+                    self.p.pos.y += crate::planes::LEVEL_H;
+                    self.events.push(Ev::Sink);
+                }
             }
         }
         if self.p.pos.y < -10.0 {
             self.stats.falls += 1;
             self.events.push(Ev::Fell);
+            let sp = self.safe_plane;
+            self.set_plane(sp);
             self.p.pos = self.p.last_safe;
             self.p.vy = 0.0;
             self.p.iframes = 1.2;
@@ -1987,7 +2152,8 @@ impl Sim {
                 }
             }
         }
-        if !self.shard_taken && !self.dream.nightmare && !self.shard_sealed() && (self.p.pos + Vec3::Y * 0.9 - self.shard_pos).length() < 1.25 {
+        let ground = self.level() == 0;
+        if ground && !self.shard_taken && !self.dream.nightmare && !self.shard_sealed() && (self.p.pos + Vec3::Y * 0.9 - self.shard_pos).length() < 1.25 {
             self.shard_taken = true;
             self.chain();
             self.events.push(Ev::Shard);
@@ -1995,7 +2161,7 @@ impl Sim {
         let here = self.p.pos;
         let near = |c: Pos, r: f32| (here - v3(Dream::center(c), 0.0)).truncate_xz().length() < r && here.y < 2.5;
         for i in 0..self.pieces_taken.len() {
-            if !self.pieces_taken[i] && near(self.dream.pieces[i], 1.25) {
+            if ground && !self.pieces_taken[i] && near(self.dream.pieces[i], 1.25) {
                 self.pieces_taken[i] = true;
                 self.chain();
                 self.events.push(Ev::Piece);
@@ -2005,14 +2171,14 @@ impl Sim {
             }
         }
         for i in 0..self.caches_open.len() {
-            if !self.caches_open[i] && near(self.dream.caches[i], 1.3) {
+            if !self.caches_open[i] && self.dream.cache_plane.get(i).map_or(0, |p| *p as usize) == self.plane && near(self.dream.caches[i], 1.3) {
                 self.caches_open[i] = true;
                 self.chain();
                 self.events.push(Ev::Cache(i));
             }
         }
         for i in 0..self.tokens_taken.len() {
-            if !self.tokens_taken[i] && near(self.dream.tokens[i], 1.2) {
+            if !self.tokens_taken[i] && self.dream.token_plane.get(i).map_or(0, |p| *p as usize) == self.plane && near(self.dream.tokens[i], 1.2) {
                 self.tokens_taken[i] = true;
                 self.chain();
                 self.events.push(Ev::Token);
@@ -2023,7 +2189,7 @@ impl Sim {
             }
         }
         for i in 0..self.lit.len() {
-            if !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
+            if ground && !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
                 self.lit[i] = true;
                 self.checkpoint = v3(Dream::center(self.dream.lanterns[i]), 0.0);
                 self.events.push(Ev::Lantern);
@@ -2061,7 +2227,7 @@ impl Sim {
         let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
         // Districts: entering one names it and sets your dreamstone.
         let now = self.dream.districts.iter().position(|d| d.contains((cx, cz)));
-        if now != self.district && self.p.grounded {
+        if now != self.district && self.p.grounded && self.plane == 0 {
             if let Some(i) = now {
                 if !self.visited[i] {
                     self.visited[i] = true;
@@ -2105,7 +2271,7 @@ impl Sim {
             }
         }
         // Springs throw you up.
-        if feature == Feature::Bounce && self.p.grounded && self.spring_cd <= 0.0 {
+        if feature == Feature::Bounce && self.p.grounded && self.spring_cd <= 0.0 && self.level() == 0 {
             let here = self.p.pos;
             if self.dream.springs.iter().any(|c| (here - v3(Dream::center(*c), 0.0)).truncate_xz().length() < 0.9) {
                 self.p.vy = JUMP_V * 1.75 * self.mods.jump;
@@ -2201,7 +2367,7 @@ mod foe_tests {
         let c = Dream::center(sim.dream.start);
         sim.p.pos = Vec3::new(c.0, 0.0, c.1);
         sim.p.iframes = 0.0;
-        let sp = Spawn { kind, cell: sim.dream.start, to: sim.dream.start, phase: 0.0 };
+        let sp = Spawn { kind, plane: 0, cell: sim.dream.start, to: sim.dream.start, phase: 0.0 };
         let mut f = make_foe(sp, Elite::None);
         f.pos = Vec3::new(c.0 + off, 0.0, c.1);
         f.home = f.pos;
@@ -2216,7 +2382,7 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, ability: [false; SLOTS] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, ability: [false; SLOTS] }
     }
 
     #[test]
@@ -2262,7 +2428,7 @@ mod foe_tests {
 
     #[test]
     fn moths_come_four_at_a_time() {
-        let sp = Spawn { kind: FoeKind::Moths, cell: (3, 3), to: (3, 3), phase: 0.0 };
+        let sp = Spawn { kind: FoeKind::Moths, plane: 0, cell: (3, 3), to: (3, 3), phase: 0.0 };
         assert_eq!(make_foes(sp, Elite::None).len(), 4);
     }
 
@@ -2322,5 +2488,80 @@ mod foe_tests {
             return;
         }
         panic!("no hall of doors had a pad in 40 seeds");
+    }
+}
+
+#[cfg(test)]
+mod plane_tests {
+    use super::*;
+
+    fn open_sim() -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        for seed in 0..40 {
+            let d = generate(Theme::Observatory, 4, seed, false, false);
+            if d.planes.iter().any(|p| p.level == 1) && d.planes.iter().any(|p| p.level == -1) {
+                let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+                s.foes.clear();
+                s.parked.clear();
+                return s;
+            }
+        }
+        panic!("no dream with every plane");
+    }
+    fn tick(s: &mut Sim, inp: Input, n: usize) {
+        for _ in 0..n {
+            s.step(&inp, 1.0 / 60.0);
+        }
+    }
+    fn stand(s: &mut Sim, c: Pos) {
+        s.p.pos = v3(Dream::center(c), 0.0);
+        s.p.vy = 0.0;
+        s.p.grounded = true;
+    }
+    fn idle() -> Input {
+        Input { view: Vec2::new(0.0, -1.0), ..Input::default() }
+    }
+
+    #[test]
+    fn shift_rides_and_falls_between_planes() {
+        let mut s = open_sim();
+        // Shift to the other side where both sides have ground, and back.
+        let side = crate::planes::sides(&s.dream.planes)[1];
+        let start = s.dream.start;
+        assert!(s.dream.planes[side].grid.floor(start.0 as i32, start.1 as i32));
+        stand(&mut s, start);
+        tick(&mut s, Input { shift: true, ..idle() }, 1);
+        assert_eq!(s.plane, side);
+        assert_eq!(s.dream.grid.cells, s.dream.planes[side].grid.cells);
+        tick(&mut s, idle(), 40);
+        tick(&mut s, Input { shift: true, ..idle() }, 1);
+        assert_eq!(s.plane, 0);
+        // The updraft carries you up to the sky.
+        let lift = s.dream.planes[0].lifts[0];
+        stand(&mut s, lift);
+        tick(&mut s, Input { jump: true, ..idle() }, 1);
+        assert_eq!(s.level(), 1, "updraft");
+        tick(&mut s, idle(), 90);
+        assert!(s.p.grounded, "landed on the sky island");
+        // Off the edge of a sky island you fall back to the dream (or the underworld).
+        let g = s.dream.grid.clone();
+        let w = g.w;
+        let edge = (0..g.cells.len()).map(|i| (i % w, i / w)).find(|&(x, z)| {
+            g.cells[z * w + x] == Cell::Floor && g.at(x as i32 + 1, z as i32) == Cell::Void && g.at(x as i32 + 2, z as i32) == Cell::Void && s.dream.planes[0].grid.floor(x as i32 + 1, z as i32)
+        });
+        if let Some(e) = edge {
+            stand(&mut s, e);
+            s.p.pos.x += CELL * 0.9;
+            s.p.grounded = false;
+            tick(&mut s, idle(), 240);
+            assert_eq!(s.level(), 0, "fell to the dream");
+        }
+        // And from the underworld, the roots take you home.
+        let under = s.dream.planes.iter().position(|p| p.level == -1).unwrap();
+        let root = s.dream.planes[under].lifts[0];
+        s.debug_plane(under);
+        stand(&mut s, root);
+        tick(&mut s, Input { jump: true, ..idle() }, 1);
+        assert_eq!(s.plane, 0, "roots");
     }
 }

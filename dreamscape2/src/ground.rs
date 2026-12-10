@@ -2,7 +2,9 @@
 //! cut at a wobbly contour (marching squares) and given a gentle roll, so islands
 //! have curved, uneven edges instead of tile steps. Collision still uses the cells.
 
-use crate::dream::{Cell, Dream, CELL};
+use crate::dream::{Cell, Grid, CELL};
+#[cfg(test)]
+use crate::dream::Dream;
 use dust_engine::mesh::{MeshData, Vertex};
 use std::collections::HashMap;
 
@@ -22,10 +24,9 @@ pub struct Field {
 }
 
 impl Field {
-    pub fn new(d: &Dream, wobble: f32, roll: f32) -> Field {
-        let g = &d.grid;
+    pub fn new(g: &Grid, seed: u64, wobble: f32, roll: f32) -> Field {
         let occ = g.cells.iter().map(|c| if *c == Cell::Floor { 1.0 } else { 0.0 }).collect();
-        Field { w: g.w, h: g.h, occ, seed: (d.seed % 1000) as f32 * 0.37, wobble, roll }
+        Field { w: g.w, h: g.h, occ, seed: (seed % 1000) as f32 * 0.37, wobble, roll }
     }
     fn cell(&self, x: i32, z: i32) -> f32 {
         if x < 0 || z < 0 || x >= self.w as i32 || z >= self.h as i32 {
@@ -58,11 +59,11 @@ impl Field {
 
 const THR: f32 = 0.38;
 
-pub fn build(d: &Dream, wobble: f32, roll: f32) -> MeshData {
-    let f = Field::new(d, wobble, roll);
+pub fn build(g: &Grid, seed: u64, wobble: f32, roll: f32) -> MeshData {
+    let f = Field::new(g, seed, wobble, roll);
     let s = CELL / SUB as f32;
-    let nx = d.grid.w * SUB;
-    let nz = d.grid.h * SUB;
+    let nx = g.w * SUB;
+    let nz = g.h * SUB;
     // Sample values on the lattice.
     let mut val = vec![0.0f32; (nx + 1) * (nz + 1)];
     for j in 0..=nz {
@@ -163,7 +164,7 @@ mod tests {
     #[test]
     fn every_floor_cell_is_mostly_covered() {
         let d = generate(Theme::Garden, 6, 3, false, false);
-        let f = Field::new(&d, 0.18, 0.12);
+        let f = Field::new(&d.grid, d.seed, 0.18, 0.12);
         let mut miss = 0;
         let mut n = 0;
         for z in 0..d.grid.h {
@@ -178,7 +179,7 @@ mod tests {
             }
         }
         assert!(miss * 50 < n, "{miss} of {n} floor centres fall outside the ground");
-        let m = build(&d, 0.18, 0.12);
+        let m = build(&d.grid, d.seed, 0.18, 0.12);
         assert!(!m.indices.is_empty() && m.vertices.len() < 200_000, "{} vertices", m.vertices.len());
     }
 }

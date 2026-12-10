@@ -127,3 +127,13 @@ The cube-block look is replaced by floating surreal worlds, each dream in one of
 
 Districts are separate islands over the void, joined by bridges; every island edge hangs rock, roots or foundations.
 Indoor, eerie dreams are first person. Scenery stays light enough for the web build.
+
+## 9. Planes: parallel sides and levels
+
+Every open dream (Medium and up, not the tile-crumbling or loop dreams) is several places at once (`src/planes.rs`):
+
+- **Parallel sides** (1 for Medium, 2 for Large and Vast): the same land in another dream's colours. Walls go soft, stones and holes appear, bridges cross the void as shortcuts, and pockets float out where the dream has nothing. Press **Q** (Tab, right stick) to shift where you stand; it fails if the other side has no ground there.
+- **Sky islands** above about half the districts, reached by jumping on an updraft; jump on it again to sink back.
+- **The underworld** under everything: fall off the dream and you land there instead of being thrown back. Climb out by jumping on a root.
+- Each other plane holds its own memory cache, some of the wish and its own foes. Things on the side beside you show as faint outlines; the minimap shows them as rings.
+- Shard pieces, the shard and the exits stay on the dream's own level, so every dream can still be finished without leaving it. A (plane, cell) reachability check proves everything else can be reached.

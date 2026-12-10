@@ -116,7 +116,7 @@ impl Scene {
 
     pub fn react(&mut self, sim: &Sim, ev: Ev) {
         let p = sim.p.pos + Vec3::Y * 0.8;
-        let acc = sim.dream.theme.spec().accent;
+        let acc = sim.look_spec().accent;
         match ev {
             Ev::Hit => self.burst(p, [1.0, 0.3, 0.3], 14, 4.0, 1),
             Ev::Jump => self.burst(sim.p.pos + Vec3::Y * 0.1, [0.9, 0.9, 1.0], 5, 1.5, 2),
@@ -140,6 +140,9 @@ impl Scene {
             Ev::Ability(_) => self.burst(p, acc, 16, 3.5, 8),
             Ev::Calm => self.burst(p, [0.6, 0.9, 1.0], 12, 3.0, 9),
             Ev::Teleported => self.burst(p, [1.0, 0.6, 1.0], 20, 4.0, 10),
+            Ev::Shift => self.burst(p + Vec3::Y, acc, 36, 6.0, 31),
+            Ev::Rise => self.burst(p, [0.8, 0.95, 1.0], 30, 5.0, 32),
+            Ev::Sink => self.burst(p + Vec3::Y * 2.0, [0.5, 0.4, 0.8], 24, 4.0, 33),
             Ev::Reached => self.burst(sim.portal_pos() + Vec3::Y, [1.0, 1.0, 1.0], 30, 6.0, 11),
             Ev::Fell | Ev::Caught => self.burst(p, [0.7, 0.3, 0.9], 20, 4.0, 12),
             Ev::BossHurt | Ev::BossDown => {
@@ -152,23 +155,32 @@ impl Scene {
     }
 
     pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
-        let spec = sim.dream.theme.spec();
+        let spec = sim.look_spec();
         let id = sim.dream.seed ^ sim.dream.depth as u64;
         if id != self.last_dream {
             self.last_dream = id;
             let tiled = matches!(spec.feature, Feature::Crumble | Feature::Dissolve | Feature::Sinking);
             if tiled {
-                self.gfx.set_ground(gl, None);
+                self.gfx.set_grounds(gl, vec![]);
             } else {
-                let (wob, roll) = match sim.dream.theme.style() {
+                let wr = |st: Style| match st {
                     Style::Uncanny => (0.1, 0.04),
                     Style::Vast => (0.2, 0.16),
                     Style::Playful => (0.16, 0.12),
                     Style::Spirit => (0.18, 0.1),
                     Style::Trippy => (0.22, 0.14),
                 };
-                let data = crate::ground::build(&sim.dream, wob, roll);
-                self.gfx.set_ground(gl, Some(&data));
+                let seed = sim.dream.seed;
+                let data = if sim.dream.planes.is_empty() {
+                    let (wob, roll) = wr(sim.look().style());
+                    vec![Some(crate::ground::build(&sim.dream.grid, seed, wob, roll))]
+                } else {
+                    sim.dream.planes.iter().enumerate().map(|(i, p)| {
+                        let (wob, roll) = wr(p.look.style());
+                        Some(crate::ground::build(&p.grid, seed + i as u64 * 31, wob, roll))
+                    }).collect()
+                };
+                self.gfx.set_grounds(gl, data);
             }
             self.rise = if settings_motion { 1.0 } else { 0.0 };
             self.fx.clear();
@@ -188,7 +200,7 @@ impl Scene {
         let fog_start = fog_end * if blackout { 0.2 } else { 0.35 };
         let fog = mix(spec.fog, [0.0, 0.0, 0.0], self.dark * 0.9);
         // Beyond your sight the dream is dark, as in the first one.
-        let style = sim.dream.theme.style();
+        let style = sim.look().style();
         // The pool of sight in the dark is the uncanny dreams' own; open skies stay open.
         let spot_k = self.spot_k * match style {
             Style::Uncanny | Style::Trippy => 1.0,
@@ -290,7 +302,7 @@ impl Scene {
         }
         // The sea, the wind and the doors.
         {
-            let spec = sim.dream.theme.spec();
+            let spec = sim.look_spec();
             let w = sim.dream.grid.w as f32 * CELL;
             let h = sim.dream.grid.h as f32 * CELL;
             if spec.feature == Feature::Tide {
@@ -371,17 +383,18 @@ impl Scene {
         let rad = ((sight * 1.2) / CELL).ceil() as i32 + 2;
         let breathing = true;
         let feature = spec.feature;
-        let style = sim.dream.theme.style();
+        let style = sim.look().style();
         // Seamless ground, except where the tiles are the point.
         let tile = if style == Style::Trippy { 0.985 } else { 1.004 };
-        let soft = g.has_ground();
+        let soft = g.has_ground(sim.plane);
         if soft {
             let mut col = spec.floor;
             if feature == Feature::Ice {
                 col = mix(col, [0.9, 0.97, 1.0], 0.35);
             }
             let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
-            g.draw_ground(gl, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
+            g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
+            self.draw_other_levels(gl, sim, t);
         }
         for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
             for cx in (pc.0 - rad).max(0)..=(pc.0 + rad).min(grid.w as i32 - 1) {
@@ -613,7 +626,7 @@ impl Scene {
     fn draw_fragments(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
-        let style = sim.dream.theme.style();
+        let style = sim.look().style();
         let p = sim.p.pos;
         let cell = 14.0;
         let half = std::f32::consts::FRAC_PI_2;
@@ -710,7 +723,7 @@ impl Scene {
     fn draw_sky_pieces(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
-        let style = sim.dream.theme.style();
+        let style = sim.look().style();
         let c = sim.p.pos;
         let mut r = crate::rng::Rng::new(sim.dream.seed ^ 0x5C1E5);
         g.set_fog_cap(gl, 0.55);
@@ -832,10 +845,10 @@ impl Scene {
     fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, sight: f32) {
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
-        let style = sim.dream.theme.style();
+        let style = sim.look().style();
         let p = sim.p.pos;
         let half = std::f32::consts::FRAC_PI_2;
-        for (cell, kind) in &sim.dream.props {
+        for (cell, kind) in sim.dream.props.iter().filter(|_| sim.level() == 0) {
             let (wx, wz) = Dream::center(*cell);
             if (wx - p.x).abs() > sight * 1.2 || (wz - p.z).abs() > sight * 1.2 {
                 continue;
@@ -1059,10 +1072,106 @@ impl Scene {
         }
     }
 
+    /// How a thing on plane `pl` shows from where you are: (drawn at all, height offset, as a ghost from the side beside you).
+    fn place(&self, sim: &Sim, pl: usize) -> (bool, f32, bool) {
+        let planes = &sim.dream.planes;
+        if planes.is_empty() || pl == sim.plane {
+            return (true, 0.0, false);
+        }
+        let lv = planes[pl].level;
+        let cur = sim.level();
+        if lv == cur {
+            return (true, 0.0, true);
+        }
+        // From above or below you see the dream itself, not its other sides.
+        if lv == 0 && pl != 0 {
+            return (false, 0.0, false);
+        }
+        (true, (lv - cur) as f32 * crate::planes::LEVEL_H, false)
+    }
+
+    /// A thing that waits on the other side: a faint outline you can see through the veil.
+    fn ghost_marker(&self, gl: &glow::Context, p: Vec3, col: [f32; 3], t: f32, m: Mesh) {
+        let g = &self.gfx;
+        g.set_blend(gl, true);
+        let flick = 0.25 + 0.12 * (t * 3.0).sin();
+        g.draw(gl, m, &xform_rot(p + Vec3::Y * 0.6, Vec3::splat(1.0), t * 0.7, 0.3, 0.0), &Look::glow(col, 0.9).alpha(flick));
+        g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.05, Vec3::new(1.8, 1.8, 0.15), t, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 0.8).alpha(flick));
+        g.set_blend(gl, false);
+    }
+
+    /// The levels above and below, and the lifts between them.
+    fn draw_other_levels(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        let planes = &sim.dream.planes;
+        if planes.is_empty() {
+            return;
+        }
+        let g = &self.gfx;
+        let kit = crate::models::Kit { g, gl };
+        let cur = sim.level();
+        let lh = crate::planes::LEVEL_H;
+        let half = std::f32::consts::FRAC_PI_2;
+        g.set_fog_cap(gl, 0.7);
+        for (i, p) in planes.iter().enumerate() {
+            if p.level == cur || (p.level == 0 && i != 0) {
+                continue;
+            }
+            let off = Vec3::Y * (p.level - cur) as f32 * lh;
+            let l = p.look.spec();
+            let k = if p.level < 0 { 0.45 } else { 0.95 };
+            g.draw_ground(gl, i, off, &Look { color: [l.floor[0] * k, l.floor[1] * k, l.floor[2] * k, 1.0], emissive: 0.06, pattern: p.look.style().pattern() * 0.6, breathe: false });
+            if p.level == 1 {
+                // Sky islands hang on rock roots you can see from below.
+                for c in &p.lifts {
+                    let (x, z) = Dream::center(*c);
+                    let ip = Vec3::new(x, 0.0, z) + off;
+                    g.draw(gl, Mesh::Cone, &xform_rot(ip - Vec3::Y * 4.0, Vec3::new(9.0, 7.0, 9.0), 0.4, std::f32::consts::PI, 0.0), &Look::flat(scale3(l.floor, 0.55)));
+                    g.draw(gl, Mesh::Gem, &xform_rot(ip - Vec3::Y * 8.5, Vec3::new(2.0, 3.0, 2.0), t * 0.2, 0.0, 0.0), &Look::glow(l.accent, 0.7));
+                }
+            }
+        }
+        g.set_fog_cap(gl, 1.0);
+        // Lifts on the plane you stand on.
+        let me = &planes[sim.plane];
+        let up = crate::planes::lift_to(planes, sim.plane).map_or(0, |to| (planes[to].level - me.level) as i32);
+        if up == 0 {
+            return;
+        }
+        let col = if me.level < 0 { [0.55, 1.0, 0.6] } else if up > 0 { [0.75, 0.95, 1.0] } else { [1.0, 0.85, 0.6] };
+        for (k, c) in me.lifts.iter().enumerate() {
+            let (x, z) = Dream::center(*c);
+            let base = Vec3::new(x, 0.0, z);
+            let dir = up as f32;
+            g.set_fog_cap(gl, 0.3);
+            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.05, Vec3::new(2.4, 0.1, 2.4)), &Look::glow(col, 1.3));
+            g.draw(gl, Mesh::Spiky, &xform_rot(base + Vec3::Y * (1.2 + 0.2 * (t * 2.0).sin()), Vec3::splat(0.6), t, 0.0, 0.0), &Look::glow(col, 1.5));
+            if me.level < 0 {
+                // Roots: spiral up out of the dark.
+                for s in 0..2 {
+                    g.draw(gl, Mesh::Helix, &xform_rot(base + Vec3::Y * lh * 0.5, Vec3::new(1.6 + s as f32 * 0.5, lh, 1.6 + s as f32 * 0.5), s as f32 * 2.0 + t * 0.1, 0.0, 0.0), &Look::flat([0.3, 0.24, 0.16]));
+                }
+            }
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * dir * lh * 0.5, Vec3::new(1.2, lh, 1.2)), &Look::glow(col, 1.0).alpha(0.22));
+            g.set_blend(gl, false);
+            // Rings riding the draft.
+            for r in 0..4 {
+                let f = ((t * 0.35 + r as f32 * 0.25 + k as f32 * 0.13) % 1.0) * dir;
+                let f = if dir < 0.0 { 1.0 + f } else { f };
+                let y = if dir > 0.0 { f * lh } else { -(1.0 - f) * lh };
+                g.draw(gl, Mesh::Torus, &xform_rot(base + Vec3::Y * y, Vec3::new(2.0, 2.0, 0.25), t, half, 0.0), &Look::glow(col, 1.2));
+            }
+            kit.orbit(base + Vec3::Y * 1.2, 1.3, 4, t * 1.5, 0.2, Mesh::Gem, 0.18, &Look::glow(col, 1.4));
+            g.set_fog_cap(gl, 1.0);
+        }
+    }
+
     fn draw_objects(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, dream_t: f32) {
         let g = &self.gfx;
+        let ground = sim.level() == 0;
         // Shard: seen through the dark from afar.
-        if !sim.shard_taken && !sim.dream.nightmare && sim.shard_sealed() {
+        if !ground {
+        } else if !sim.shard_taken && !sim.dream.nightmare && sim.shard_sealed() {
             // The sealed shard: dim, caged in turning rings.
             let p = sim.shard_pos + Vec3::Y * (1.2 + 0.15 * (t * 2.0).sin());
             g.set_fog_cap(gl, 0.35);
@@ -1101,7 +1210,7 @@ impl Scene {
         // Portals: one for every exit.
         let open = sim.portal_open();
         let n_exits = sim.dream.exits.len().max(1);
-        for ei in 0..n_exits {
+        for ei in 0..if ground { n_exits } else { 0 } {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
         let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
@@ -1149,7 +1258,7 @@ impl Scene {
         let far = sim.sight() * 1.4 + 6.0;
         // The beacon: seen from anywhere in the dream.
         if let Some(h) = sim.dream.hub {
-            let c = at(h, 0.0);
+            let c = at(h, -(sim.level() as f32) * crate::planes::LEVEL_H);
             let col = if sim.shard_taken { [0.6, 0.6, 0.7] } else if sim.shard_sealed() { [0.85, 0.6, 1.0] } else { [0.5, 1.0, 1.0] };
             g.set_fog_cap(gl, 0.2);
             for k in 0..4 {
@@ -1173,7 +1282,7 @@ impl Scene {
         }
         // Shard pieces: small, bright, each with a thread of light.
         for (i, c) in sim.dream.pieces.iter().enumerate() {
-            if sim.pieces_taken[i] {
+            if sim.pieces_taken[i] || sim.level() != 0 {
                 continue;
             }
             let p = at(*c, 1.0 + 0.2 * (t * 2.5 + i as f32).sin());
@@ -1190,7 +1299,15 @@ impl Scene {
             if !near(*c, far) {
                 continue;
             }
-            let p = at(*c, 0.0);
+            let (show, dy, ghost) = self.place(sim, sim.dream.cache_plane.get(i).copied().unwrap_or(0) as usize);
+            if !show || (ghost && sim.caches_open[i]) {
+                continue;
+            }
+            let p = at(*c, dy);
+            if ghost {
+                self.ghost_marker(gl, p, [1.0, 0.8, 0.35], t + i as f32, Mesh::Frame);
+                continue;
+            }
             if sim.caches_open[i] {
                 g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * 0.25, Vec3::new(0.9, 0.5, 0.7)), &Look::flat([0.35, 0.3, 0.25]));
                 continue;
@@ -1210,7 +1327,15 @@ impl Scene {
             if sim.tokens_taken[i] || !near(*c, far) {
                 continue;
             }
-            let p = at(*c, 1.0 + 0.25 * (t * 2.0 + i as f32 * 1.3).sin());
+            let (show, dy, ghost) = self.place(sim, sim.dream.token_plane.get(i).copied().unwrap_or(0) as usize);
+            if !show {
+                continue;
+            }
+            let p = at(*c, dy + 1.0 + 0.25 * (t * 2.0 + i as f32 * 1.3).sin());
+            if ghost {
+                self.ghost_marker(gl, p, spec.accent, t + i as f32, Mesh::Knot);
+                continue;
+            }
             g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(1.1), t * 1.6 + i as f32, 0.3 + 0.3 * (t + i as f32).sin(), 0.0), &Look::glow(spec.accent, 1.4));
             g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(0.3)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 1.6));
         }

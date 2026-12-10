@@ -175,11 +175,16 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // What this dream holds: the wish, the caches, how much is seen.
     if !sim.dream.nightmare {
         let y0 = shards_y + 48.0 * u;
-        let rows = [
+        let mut rows = vec![
             (format!("wish · {} {}/{}", spec_wish(sim), sim.tokens_got(), sim.dream.tokens.len()), if sim.wish_done { GOLD } else { rgb(spec.accent) }),
             (format!("memory caches {}/{}", sim.caches_got(), sim.dream.caches.len()), a(GOLD, 0.85)),
             (format!("explored {:.0}%{}", sim.explored() * 100.0, if sim.dream.districts.is_empty() { String::new() } else { format!(" · districts {}/{}", sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len()) }), a(ink, 0.75)),
         ];
+        if let Some(name) = sim.plane_name() {
+            let lv = match sim.level() { 1 => "above", -1 => "below", _ => "" };
+            let hint = if sim.lift_here().is_some() { " · JUMP to ride the lift" } else if sim.shift_target().is_some() { " · Q to shift" } else { "" };
+            rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
+        }
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
         }
@@ -1292,15 +1297,33 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32, ink: Color32
             dot(*c, 3.5, a(CYAN, blink));
         }
     }
+    let here = |pl: Option<&u8>| pl.map_or(0, |p| *p as usize) == sim.plane;
+    let ring = |c: crate::dream::Pos, r: f32, col: Color32| {
+        let pc = origin + Vec2::new((c.0 as f32 + 0.5) * cs, (c.1 as f32 + 0.5) * cs);
+        p.circle_stroke(pc, r * u, Stroke::new(1.2 * u, col));
+    };
     for (i, c) in sim.dream.caches.iter().enumerate() {
         if !sim.caches_open[i] && seen(*c) {
-            dot(*c, 3.0, GOLD);
+            if here(sim.dream.cache_plane.get(i)) {
+                dot(*c, 3.0, GOLD);
+            } else {
+                ring(*c, 3.0, a(GOLD, 0.6));
+            }
+        }
+    }
+    if let Some(pl) = sim.dream.planes.get(sim.plane) {
+        for c in &pl.lifts {
+            ring(*c, 4.0, a(Color32::from_rgb(190, 240, 255), blink));
         }
     }
     let acc = rgb(sim.dream.theme.spec().accent);
     for (i, c) in sim.dream.tokens.iter().enumerate() {
         if !sim.tokens_taken[i] && seen(*c) {
-            dot(*c, 2.2, acc);
+            if here(sim.dream.token_plane.get(i)) {
+                dot(*c, 2.2, acc);
+            } else {
+                ring(*c, 2.4, a(acc, 0.6));
+            }
         }
     }
     for (i, c) in sim.dream.lanterns.iter().enumerate() {
