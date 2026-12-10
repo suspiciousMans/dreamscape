@@ -185,6 +185,11 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let hint = if sim.lift_here().is_some() { " · JUMP to ride the lift" } else if sim.shift_target().is_some() { " · Q to shift" } else { "" };
             rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
         }
+        if let Some(tn) = &sim.turn {
+            let c = match tn.kind.kind_word() { "gift" => GOLD, "shift" => rgb(sim.look_spec().accent), _ => RED };
+            let left = if tn.kind == crate::turns::TurnKind::Flight { format!(" · runs {} more", tn.hops) } else { format!(" · {:.0}s", tn.left.max(0.0)) };
+            rows.push((format!("{}{}", tn.title.to_lowercase(), left), c));
+        }
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, y0 + i as f32 * 21.0 * u), Align2::LEFT_TOP, s, 18.0 * u, *c);
         }

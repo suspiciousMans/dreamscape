@@ -485,6 +485,26 @@ impl Flow {
                         run.dust_bonus += 1;
                     }
                 }
+                Ev::Turn(k) => {
+                    let sim = self.sim.as_mut().unwrap();
+                    let (title, line) = sim.turn.as_ref().map(|t| (t.title.clone(), t.line.clone())).unwrap_or_default();
+                    if k == crate::turns::TurnKind::Reshuffle {
+                        // Every door leads somewhere new; one of them somewhere you have never been.
+                        let n = sim.dream.exits.len();
+                        let fresh = crate::dream::exit_themes(sim.dream.theme, n, &mut self.rng);
+                        let unseen: Vec<_> = crate::dream::ALL_THEMES.iter().copied().filter(|t| !self.save.booklet.atlas.contains_key(&format!("{t:?}")) && *t != sim.dream.theme).collect();
+                        for (e, t) in sim.dream.exits.iter_mut().zip(fresh) {
+                            e.theme = t;
+                        }
+                        if !unseen.is_empty() && n > 0 {
+                            let pick = unseen[self.rng.below(unseen.len())];
+                            let last = n - 1;
+                            sim.dream.exits[last].theme = pick;
+                        }
+                    }
+                    self.toast(title, line, 4.0);
+                }
+                Ev::Flee => self.toast("IT RUNS", "follow the glow", 1.2),
                 Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
                 Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
                 Ev::Mapped => {

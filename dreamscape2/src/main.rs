@@ -24,6 +24,7 @@ mod shapes;
 mod shop;
 mod scene;
 mod sim;
+mod turns;
 mod ui;
 
 use anyhow::Result;
@@ -725,6 +726,12 @@ impl Dreamscape {
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
                             sim.p.pos = n.pos + dust_engine::glam::Vec3::new(2.0, 0.0, 3.0);
                         }
+                    }
+                }
+                // Debug: turn the dream at once.
+                if std::env::var("DREAMSCAPE_TURN").is_ok() {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.debug_turn();
                     }
                 }
                 if let Some(k) = std::env::var("DREAMSCAPE_PLANE").ok().and_then(|v| v.parse::<usize>().ok()) {
