@@ -14,6 +14,7 @@ mod meta;
 mod models;
 mod pacts;
 mod planes;
+mod quests;
 mod rng;
 mod relics;
 mod retention;
