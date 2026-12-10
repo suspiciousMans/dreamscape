@@ -185,6 +185,9 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let hint = if sim.lift_here().is_some() { " · JUMP to ride the lift" } else if sim.shift_target().is_some() { " · Q to shift" } else { "" };
             rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
         }
+        for l in sim.quests.log_lines(&sim.dream.planes) {
+            rows.push((format!("> {}", l.to_lowercase()), Color32::from_rgb(195, 140, 255)));
+        }
         if let Some(tn) = &sim.turn {
             let c = match tn.kind.kind_word() { "gift" => GOLD, "shift" => rgb(sim.look_spec().accent), _ => RED };
             let left = if tn.kind == crate::turns::TurnKind::Flight { format!(" · runs {} more", tn.hops) } else { format!(" · {:.0}s", tn.left.max(0.0)) };
@@ -1392,6 +1395,16 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32, ink: Color32
             let c = crate::scene::EXIT_COLORS[i % 3];
             let pc = origin + Vec2::new((e.pos.0 as f32 + 0.5) * cs, (e.pos.1 as f32 + 0.5) * cs);
             p.circle_stroke(pc, 4.5 * u, Stroke::new(2.0 * u, rgb(c)));
+        }
+    }
+    // Errands: where each wants you next, always shown.
+    for (_, pl, c) in sim.quests.targets(&sim.givers) {
+        let col = Color32::from_rgb(195, 140, 255);
+        let pc = origin + Vec2::new((c.0 as f32 + 0.5) * cs, (c.1 as f32 + 0.5) * cs);
+        if pl as usize == sim.plane || sim.dream.planes.is_empty() {
+            diamond(p, pc, 5.0 * u, a(col, blink), None);
+        } else {
+            diamond(p, pc, 5.0 * u, Color32::TRANSPARENT, Some(a(col, 0.8)));
         }
     }
     // You.

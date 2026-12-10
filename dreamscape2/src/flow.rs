@@ -463,6 +463,7 @@ impl Flow {
                     };
                     self.toast(name, sub, 1.8);
                 }
+                Ev::Quest(qe) => self.quest_event(qe),
                 Ev::Gift(k) => {
                     use crate::beings::NpcKind;
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
@@ -626,6 +627,45 @@ impl Flow {
     }
 
     /// A memory cache: a roll of the dice, read out loud.
+    /// An errand moved on: say so, and pay when it is handed in.
+    fn quest_event(&mut self, qe: crate::quests::QuestEv) {
+        use crate::quests::QuestEv;
+        let Some(sim) = self.sim.as_ref() else { return };
+        let title = |q: usize| sim.quests.quests.get(q).map_or(String::new(), |x| x.title.clone());
+        let giver = |q: usize| sim.quests.quests.get(q).and_then(|x| sim.givers.get(x.giver)).map_or("them".to_string(), |g| g.name.clone());
+        match qe {
+            QuestEv::Accepted(q) => {
+                let t = title(q);
+                self.toast(format!("ERRAND: {t}"), "its mark glows violet on the map", 3.0);
+            }
+            QuestEv::Progress(q, k, n) => {
+                let t = title(q);
+                self.toast(format!("{t}  {k} / {n}"), "the next one is somewhere else", 2.4);
+            }
+            QuestEv::Ready(q) => {
+                let (t, g) = (title(q), giver(q));
+                self.toast(t, format!("done · go back to {g}"), 2.8);
+            }
+            QuestEv::Done(q, r) => {
+                let t = title(q);
+                let mult = sim.chain_mult();
+                let dust = r.dust * mult;
+                if let Some(run) = self.run.as_mut() {
+                    run.dust_bonus += dust;
+                }
+                let mut sub = format!("+{dust} dust");
+                if r.tickets > 0 {
+                    self.save.tickets.earn(r.tickets);
+                    sub.push_str(" and a ticket");
+                }
+                if r.nerve > 0 {
+                    sub.push_str(" · a breath of nerve");
+                }
+                self.toast(format!("ERRAND DONE: {t}"), sub, 3.2);
+            }
+        }
+    }
+
     fn open_cache(&mut self, i: usize) {
         let (mult, seed) = {
             let sim = self.sim.as_ref().unwrap();

@@ -16,6 +16,7 @@ mod meta;
 mod models;
 mod pacts;
 mod planes;
+mod quests;
 mod rng;
 mod relics;
 mod retention;
@@ -732,6 +733,32 @@ impl Dreamscape {
                         let k: usize = v.parse().unwrap_or(0);
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
                             sim.p.pos = n.pos + dust_engine::glam::Vec3::new(2.0, 0.0, 3.0);
+                        }
+                    }
+                }
+                // Debug: take every errand, and stand a little way from the first one's mark.
+                if std::env::var("DREAMSCAPE_ERRAND").is_ok() {
+                    if let Some(sim) = f.sim.as_mut() {
+                        for gi in 0..sim.givers.len() {
+                            sim.talk_errand(gi);
+                        }
+                        sim.take_events();
+                        if let Some((_, pl, c)) = sim.quests.targets(&sim.givers).first().copied() {
+                            sim.debug_plane(pl as usize);
+                            let g = &sim.dream.grid;
+                            let mut best = c;
+                            'find: for r in [3i32, 2, 4] {
+                                for (dx, dz) in [(0, r), (r, r), (-r, r), (r, 0), (-r, 0), (0, -r)] {
+                                    if g.floor(c.0 as i32 + dx, c.1 as i32 + dz) {
+                                        best = ((c.0 as i32 + dx) as usize, (c.1 as i32 + dz) as usize);
+                                        break 'find;
+                                    }
+                                }
+                            }
+                            let (x, z) = Dream::center(best);
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                            let (mx, mz) = Dream::center(c);
+                            sim.p.dir = dust_engine::glam::Vec2::new(mx - x, mz - z).normalize_or_zero();
                         }
                     }
                 }

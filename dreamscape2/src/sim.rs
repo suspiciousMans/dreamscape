@@ -206,6 +206,8 @@ pub enum Ev {
     Rise,
     /// Dropped down a level.
     Sink,
+    /// An errand moved on.
+    Quest(crate::quests::QuestEv),
     /// A conversation began, or went on a line.
     Talk,
     /// A character kept their word.
@@ -477,6 +479,9 @@ pub struct Sim {
     safe_plane: usize,
     /// Seconds since the last plane change (for the ripple).
     pub plane_t: f32,
+    /// Characters who give errands, and the errands themselves.
+    pub givers: Vec<crate::quests::Giver>,
+    pub quests: crate::quests::QuestLog,
     pub npcs: Vec<Npc>,
     pub critters: Vec<Critter>,
     pub talk: Option<Talk>,
@@ -578,6 +583,7 @@ impl Sim {
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
             chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
             plane: 0, parked: vec![], shift_cd: 0.0, safe_plane: 0, plane_t: 9.0,
+            givers: vec![], quests: Default::default(),
             npcs: dream.npcs.iter().map(|n| Npc { kind: n.kind, pos: v3(Dream::center(n.cell), 0.0), cell: n.cell, plane: n.plane, face: 0.0, stage: 0 }).collect(),
             critters: dream.critters.iter().enumerate().map(|(i, c)| {
                 let p = v3(Dream::center(c.cell), 0.0);
@@ -588,6 +594,8 @@ impl Sim {
             dream,
         };
         s.sort_foes();
+        let givers = s.npcs.iter().map(|n| crate::quests::Giver { plane: n.plane, cell: n.cell, name: n.kind.name().to_string(), errand: n.kind != crate::beings::NpcKind::LostOne }).collect();
+        s.set_givers(givers);
         // Gilded dreams hand you the shard.
         if s.mods.has_twist(Twist::Gilded) {
             s.shard_taken = false;
@@ -969,13 +977,18 @@ impl Sim {
                     let i = tk.npc;
                     self.talk = None;
                     self.finish_talk(i);
+                    self.talk_errand(i);
                 } else {
                     self.events.push(Ev::Talk);
                 }
             } else if let Some(i) = self.npc_near() {
                 let n = &self.npcs[i];
                 let mut rng = Rng::new(self.dream.seed ^ (i as u64 * 977) ^ (n.stage as u64 * 31) ^ (self.t as u64));
-                let lines = crate::beings::lines(n.kind, &self.dream, n.stage, n.cell, self.keepsake_taken, &mut rng);
+                let mut lines = crate::beings::lines(n.kind, &self.dream, n.stage, n.cell, self.keepsake_taken, &mut rng);
+                // And their errand, if they have one.
+                if let Some(l) = self.quests.peek(i) {
+                    lines.push(l);
+                }
                 self.talk = Some(Talk { npc: i, lines, line: 0 });
                 self.events.push(Ev::Talk);
             }
@@ -1211,6 +1224,26 @@ impl Sim {
     }
 
     // ------------------------------------------------------------ step
+
+    /// Who can give errands here. Their errands are made from the dream's seed,
+    /// so the same dream always asks the same things.
+    pub fn set_givers(&mut self, givers: Vec<crate::quests::Giver>) {
+        let qs = crate::quests::make_quests(&self.dream, &givers, self.dream.seed);
+        self.givers = givers;
+        self.quests = crate::quests::QuestLog::new(qs);
+    }
+
+    /// Talk to giver `i` about their errand: what they say, if they have one.
+    pub fn talk_errand(&mut self, i: usize) -> Option<String> {
+        let t = self.quests.talk(i)?;
+        if let Some(ev) = t.ev {
+            if let crate::quests::QuestEv::Done(_, r) = ev {
+                self.p.nerve = (self.p.nerve + r.nerve).min(self.mods.nerve_max);
+            }
+            self.events.push(Ev::Quest(ev));
+        }
+        Some(t.line)
+    }
 
     pub fn take_events(&mut self) -> Vec<Ev> {
         std::mem::take(&mut self.events)
@@ -2638,6 +2671,12 @@ impl Sim {
                 }
             }
         }
+        if here.y < 2.5 {
+            for ev in self.quests.step(self.plane, here.x, here.z) {
+                self.chain();
+                self.events.push(Ev::Quest(ev));
+            }
+        }
         for i in 0..self.lit.len() {
             if ground && !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
                 self.lit[i] = true;
@@ -2970,6 +3009,40 @@ mod plane_tests {
     }
     fn idle() -> Input {
         Input { view: Vec2::new(0.0, -1.0), ..Input::default() }
+    }
+
+    #[test]
+    fn an_errand_from_a_character_sends_you_across_planes_and_pays() {
+        let mut s = open_sim();
+        let q = (0..s.quests.quests.len()).next().expect("characters with errands");
+        let gi = s.quests.quests[q].giver;
+        let talk_to = |s: &mut Sim| {
+            s.p.pos = s.npcs[gi].pos + Vec3::new(1.0, 0.0, 0.0);
+            if s.plane != s.npcs[gi].plane as usize {
+                s.debug_plane(s.npcs[gi].plane as usize);
+                s.p.pos = s.npcs[gi].pos + Vec3::new(1.0, 0.0, 0.0);
+            }
+            let mut evs = vec![];
+            for _ in 0..12 {
+                tick(s, Input { talk: true, ..idle() }, 1);
+                tick(s, idle(), 2);
+                evs.extend(s.take_events());
+                if s.talk.is_none() {
+                    break;
+                }
+            }
+            evs
+        };
+        let ev = talk_to(&mut s);
+        assert!(ev.contains(&Ev::Quest(crate::quests::QuestEv::Accepted(q))), "{ev:?}");
+        for m in s.quests.quests[q].marks.clone() {
+            s.debug_plane(m.plane as usize);
+            stand(&mut s, m.cell);
+            tick(&mut s, idle(), 2);
+        }
+        assert_eq!(s.quests.stage[q], crate::quests::Stage::Return);
+        let ev = talk_to(&mut s);
+        assert!(ev.iter().any(|e| matches!(e, Ev::Quest(crate::quests::QuestEv::Done(qq, _)) if *qq == q)), "{ev:?}");
     }
 
     #[test]
