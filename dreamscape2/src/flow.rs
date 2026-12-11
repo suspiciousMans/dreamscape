@@ -29,6 +29,8 @@ pub enum Screen {
     Code,
     Memories,
     Ending,
+    /// Reading a note found in a dream.
+    Note,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,6 +104,13 @@ pub struct Flow {
     pub last_code: Option<String>,
     /// The note just found: (title, body).
     pub note_found: Option<(String, String)>,
+    /// The note on screen, and the chapter title fading across the dream.
+    pub reading: Option<crate::story::Reading>,
+    pub chapter: Option<crate::story::Chapter>,
+    /// Reading your twelfth note means the dream ends in the ending.
+    pub note_ending: bool,
+    /// What the note's reader is told once they put it away.
+    pub after_note: Vec<(String, String)>,
     pub memory_dreamer: u32,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
@@ -120,7 +129,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, note_ending: false, after_note: vec![], memory_dreamer: 0,
             chosen_next: None, last_rating: None,
         }
     }
@@ -288,7 +297,24 @@ impl Flow {
         self.save.booklet.note_dream(theme, depth);
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
+        // A note waits in this dream, if one is due.
+        self.note_ending = false;
+        self.reading = None;
+        self.chapter = None;
+        let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
+        if pending.is_some() {
+            sim.place_note();
+        }
         self.sim = Some(sim);
+        if let Some((0, k)) = pending {
+            if k % crate::lore::ACT_LEN == 0 {
+                let act = crate::lore::act_of(k);
+                if self.save.lore.seen_once(&format!("act{act}")) {
+                    let (num, name) = crate::lore::ACTS[act];
+                    self.chapter = Some(crate::story::Chapter { num, name, line: crate::lore::ACT_LINES[act], left: crate::story::CHAPTER_SECS + crate::story::CHAPTER_DELAY });
+                }
+            }
+        }
         self.sync_hand();
         self.dream_clock = 0.0;
         self.set_screen(Screen::Playing);
@@ -332,12 +358,58 @@ impl Flow {
                 self.toast(k.name(), k.blurb(), 5.0);
             }
         }
+        if self.sim.as_ref().map_or(false, |s| s.note_at.is_some()) && self.chapter.is_none() {
+            self.toast("SOMETHING IS WRITTEN DOWN HERE", "The marker leads to it.", 4.0);
+        }
         if nightmare {
             self.toast("A NIGHTMARE", "Collect three sigils, or make the hunter come undone while it rests.", 5.0);
         }
         let achieved = self.save.booklet.check_achievements(None);
         self.announce(achieved);
         let _ = theme;
+    }
+
+    /// You touched the dream's note: the game holds still and the page opens.
+    fn read_note(&mut self) {
+        let Some(run) = self.run.as_ref() else { return };
+        let (dseed, depth, theme) = (run.dream_seed(), run.depth, run.theme);
+        let Some(found) = self.save.lore.collect(dseed, depth) else { return };
+        let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
+        let n = crate::lore::note(&d, found.k, theme);
+        let own = (found.id == 0).then(|| crate::lore::act_of(found.k));
+        self.reading = Some(crate::story::Reading {
+            title: n.title.clone(),
+            body: n.body.clone(),
+            from: if found.id == 0 { "you".into() } else { d.name.clone() },
+            object: n.object.to_string(),
+            count: n.count.clone(),
+            act: n.act.clone(),
+            eye: crate::story::eye_line(own).to_string(),
+        });
+        self.note_found = Some((n.title, n.body));
+        if found.collected {
+            self.after_note.push((format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label())));
+        }
+        if found.ending {
+            self.note_ending = true;
+        }
+        self.chapter = None;
+        self.sfx.push(Sfx::Confirm);
+        self.persist();
+        self.set_screen(Screen::Note);
+    }
+
+    /// Put the page away and go on dreaming.
+    pub fn close_note(&mut self) {
+        self.reading = None;
+        self.sfx.push(Sfx::Back);
+        for (t, sub) in std::mem::take(&mut self.after_note) {
+            self.toast(t, sub, 4.0);
+        }
+        if self.note_ending {
+            self.toast("THE DREAM LISTENS", "Something at the bottom is almost ready to speak.", 4.0);
+        }
+        self.set_screen(Screen::Playing);
     }
 
     fn announce(&mut self, ids: Vec<&'static str>) {
@@ -355,6 +427,12 @@ impl Flow {
             t.left -= dt;
         }
         self.toasts.retain(|t| t.left > 0.0);
+        if let Some(c) = self.chapter.as_mut() {
+            c.left -= dt;
+            if c.left <= 0.0 {
+                self.chapter = None;
+            }
+        }
         self.screen_t += dt;
         if self.screen != Screen::Playing {
             return;
@@ -439,6 +517,7 @@ impl Flow {
                     let sub = if got < n { "The seal at the beacon weakens." } else { "" };
                     self.toast(format!("A SHARD PIECE  {got} / {n}"), sub, 2.8);
                 }
+                Ev::Note => self.read_note(),
                 Ev::Unsealed => self.toast("THE SEAL BREAKS", "The shard at the beacon is free. Go and take it.", 3.5),
                 Ev::Cache(i) => self.open_cache(i),
                 Ev::Token => {
@@ -618,21 +697,15 @@ impl Flow {
             }
         }
         // The dream may have left a note.
-        let (dseed, depth) = {
+        let (dseed, _depth) = {
             let run = self.run.as_ref().unwrap();
             (run.dream_seed(), run.depth)
         };
         let mut ending = false;
-        if let Some(found) = self.save.lore.collect(dseed, depth) {
-            let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
-            let theme = self.run.as_ref().map_or(crate::dream::Theme::Lobby, |r| r.theme);
-            let n = crate::lore::note(&d, found.k, theme);
-            self.toast(format!("A NOTE: {}", n.object.to_uppercase()), n.title.clone(), 3.0);
-            self.note_found = Some((n.title, n.body));
-            if found.collected {
-                self.toast(format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label()), 4.0);
-            }
-            ending = found.ending;
+        // Notes are found in the dream itself; an unread one makes the next come sooner.
+        self.save.lore.end_dream(dseed);
+        if std::mem::take(&mut self.note_ending) {
+            ending = true;
         }
         let run = self.run.as_ref().unwrap();
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
@@ -1064,6 +1137,7 @@ impl Flow {
             Screen::Event => self.choose_event(false),
             Screen::WakeDoor => self.wake_door(false),
             Screen::Summary | Screen::Cards => self.to_title(),
+            Screen::Note => self.close_note(),
             _ => {}
         }
     }

@@ -189,6 +189,10 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub object: &'static str,
+    /// "3 of 12".
+    pub count: String,
+    /// Your own notes: "ACT II  ·  UNDERTOW".
+    pub act: Option<String>,
 }
 
 /// One story per weight, six beats: a hint, it growing, the worst of it,
@@ -264,15 +268,59 @@ fn arc(w: Weight) -> [&'static str; 6] {
     }
 }
 
-/// Your own story also has six notes about the eye and the dream.
+/// Your own story: twelve notes, four acts, a descent toward the part of you
+/// that has been writing them. Act I worries, act II buried memories, act III
+/// the nightmares and the others, act IV the subconscious speaking back.
+/// The last note leads straight into `ENDING_LINES`.
+pub const ACTS: [(&str, &str); 4] = [
+    ("I", "SURFACE"),
+    ("II", "UNDERTOW"),
+    ("III", "THE DEEP"),
+    ("IV", "WHAT LISTENS"),
+];
+
+/// Notes per act.
+pub const ACT_LEN: u32 = 3;
+
+/// Which act your k-th note belongs to.
+pub fn act_of(k: u32) -> usize {
+    ((k / ACT_LEN) as usize).min(ACTS.len() - 1)
+}
+
+/// A line under the chapter title, the first time an act begins.
+pub const ACT_LINES: [&str; 4] = [
+    "the worries come first. they are the easy ones to find.",
+    "something is pulling, gently, from below.",
+    "the nightmares are not monsters. keep walking.",
+    "someone has been waiting at the bottom. it is not a stranger.",
+];
+
 #[rustfmt::skip]
-const SELF: [&str; 6] = [
-    "There's an eye behind my eyes. It's been watching this whole time. I think it's mine.",
-    "The nightmares aren't monsters. They're the things I haven't said.",
-    "The eye opens when I stop running. I keep forgetting that.",
-    "Other people's dreams leak into mine down here. Everyone is carrying something.",
-    "I don't know how long I've been asleep. These notes help me remember who I was.",
-    "The bottom isn't the end of the dream. It's where I keep the thing I'm afraid of.",
+const SELF: [(&str, &str); 12] = [
+    ("Static",
+     "I can't switch my head off. {place}, the {job} thing, what I said to {p}. They line up behind my eyes every night and wait their turn."),
+    ("Inventory",
+     "I'm good at counting what might go wrong tomorrow. It keeps me from looking at what's already wrong today."),
+    ("A quieter place",
+     "The dream is quieter than my head. I keep walking in it anyway. Something down here seems to want me to."),
+    ("The door",
+     "There's a door in me I walk past without turning my head. Behind it is an afternoon at {place} that I've never told anyone about."),
+    ("What I kept",
+     "Found the {obj} by the stairs and knew the smell of it at once. I didn't know I still had that. How much else is down here?"),
+    ("The arrangement",
+     "When I was small I decided that feeling nothing was the same as being safe. It worked for a long time. It's the reason I'm tired."),
+    ("The nightmares",
+     "The nightmares aren't monsters. They're the things I haven't said, dressed as something easy to run from."),
+    ("Leaks",
+     "Other people's dreams get in here. {p} is not the only one carrying something and calling it normal. Nobody says it out loud."),
+    ("The patient one",
+     "Something here knows me better than I do. It isn't cruel. It's patient. It has been waiting for me to stop running."),
+    ("Behind the eyes",
+     "i have been the eye behind your eyes. i wrote the worries in the dark so that you would eventually read them."),
+    ("Look",
+     "i never wanted you afraid. i wanted you to look. it took you all this way, and that is all right. it takes everyone this way."),
+    ("Put it down",
+     "you can set {p} down for a minute. all of it. i will hold it. i am the part of you that kept every note."),
 ];
 
 fn fill(t: &str, d: &Dreamer, theme: DreamTheme, k: u32) -> String {
@@ -284,25 +332,24 @@ fn fill(t: &str, d: &Dreamer, theme: DreamTheme, k: u32) -> String {
 
 /// The k-th note of dreamer `d`, as found in a `theme` dream.
 pub fn note(d: &Dreamer, k: u32, theme: DreamTheme) -> Note {
-    let body = if d.id == 0 {
-        // Yours alternate: something about the dream, then something about your life.
-        if k % 2 == 0 {
-            SELF[(k / 2) as usize % 6].to_string()
-        } else {
-            arc(d.weight)[(k / 2) as usize % 6].to_string()
-        }
-    } else {
-        arc(d.weight)[k as usize % 6].to_string()
-    };
-    let who = if d.id == 0 {
-        "you".to_string()
-    } else {
-        d.name.clone()
-    };
+    if d.id == 0 {
+        let (title, body) = SELF[k as usize % SELF.len()];
+        let (num, name) = ACTS[act_of(k)];
+        return Note {
+            title: title.to_string(),
+            body: fill(body, d, theme, k),
+            object: object(theme, k),
+            count: format!("{} of {}", k + 1, notes_for(0)),
+            act: Some(format!("ACT {num}  ·  {name}")),
+        };
+    }
+    let body = arc(d.weight)[k as usize % 6];
     Note {
-        title: format!("{} · {} of {}", who, k + 1, notes_for(d.id)),
-        body: fill(&body, d, theme, k),
+        title: format!("{} · {} of {}", d.name, k + 1, notes_for(d.id)),
+        body: fill(body, d, theme, k),
         object: object(theme, k),
+        count: format!("{} of {}", k + 1, notes_for(d.id)),
+        act: None,
     }
 }
 
@@ -329,6 +376,10 @@ pub struct Lore {
     /// Fusion recipes discovered (sorted theme pairs, as indices into ALL_THEMES).
     pub recipes: Vec<(usize, usize)>,
     pub ending_seen: bool,
+    /// Dreams in a row that ended without one of your own notes read.
+    pub dry: u32,
+    /// The dream seed whose note was already read (a reload will not hand out another).
+    pub last_read: u64,
 }
 
 impl Lore {
@@ -466,14 +517,29 @@ pub fn openness(age: f32) -> f32 {
 }
 
 impl Lore {
-    /// What a finished dream turns up: the owner's next note, if any.
-    pub fn collect(&mut self, dream_seed: u64, depth: u32) -> Option<Found> {
-        if self.save_seed == 0 {
+    /// The note waiting in this dream, if any: (dreamer, note). Yours roughly
+    /// every one or two dreams (never three dry dreams running); another
+    /// dreamer's note interleaves when it is their turn and the depth allows.
+    pub fn pending(&self, dream_seed: u64, depth: u32) -> Option<(u32, u32)> {
+        if self.save_seed == 0 || self.last_read == dream_seed {
             return None;
         }
-        let id = owner(self.save_seed, dream_seed);
-        let k = self.next_note(id, depth)?;
+        let mut id = owner(self.save_seed, dream_seed);
+        if self.dry >= 2 {
+            id = 0;
+        }
+        if let Some(k) = self.next_note(id, depth) {
+            return Some((id, k));
+        }
+        self.next_note(0, depth).map(|k| (0, k))
+    }
+
+    /// The note is read: it is yours now.
+    pub fn collect(&mut self, dream_seed: u64, depth: u32) -> Option<Found> {
+        let (id, k) = self.pending(dream_seed, depth)?;
         self.found(id, k);
+        self.last_read = dream_seed;
+        self.dry = 0;
         let complete = self.dreamer_complete(id);
         let mut collected = false;
         if complete && id != 0 && !self.dreamers.contains(&id) {
@@ -482,6 +548,13 @@ impl Lore {
         }
         let ending = complete && id == 0 && !self.ending_seen;
         Some(Found { id, k, collected, ending })
+    }
+
+    /// A dream is over. If its note went unread, the next one comes sooner.
+    pub fn end_dream(&mut self, dream_seed: u64) {
+        if self.last_read != dream_seed {
+            self.dry += 1;
+        }
     }
 }
 
@@ -634,5 +707,66 @@ mod tests {
         assert_eq!(line_at(SPOKEN - 0.1).unwrap().0, 5);
         assert!(line_at(SPOKEN).is_none());
         assert_eq!(openness(CREDITS_AT), 0.0);
+    }
+
+    #[test]
+    fn your_notes_form_a_four_act_descent_that_ends_in_the_ending() {
+        assert_eq!(SELF.len() as u32, notes_for(0));
+        assert_eq!(ACTS.len() as u32 * ACT_LEN, notes_for(0));
+        let d = dreamer(11, 0);
+        let mut seen = HashSet::new();
+        for k in 0..12 {
+            let n = note(&d, k, DreamTheme::Garden);
+            assert!(!n.body.contains('{'), "unfilled: {}", n.body);
+            assert!(n.act.as_deref().unwrap().contains(ACTS[act_of(k)].1));
+            assert!(seen.insert(n.body));
+        }
+        assert_eq!(act_of(0), 0);
+        assert_eq!(act_of(3), 1);
+        assert_eq!(act_of(6), 2);
+        assert_eq!(act_of(11), 3);
+        // The subconscious speaks in the eye's own voice.
+        assert!(note(&d, 11, DreamTheme::Garden).body.starts_with("you can"));
+    }
+
+    #[test]
+    fn one_of_yours_turns_up_every_one_or_two_dreams() {
+        // Walk a save through 40 dreams, reading every note on offer.
+        for save in [3u64, 99, 12345] {
+            let mut l = Lore::new(save);
+            let (mut gap, mut worst) = (0, 0);
+            for dream in 0..40u64 {
+                let seed = dream * 7919 + save;
+                match l.pending(seed, 1 + dream as u32) {
+                    Some((0, _)) => {
+                        l.collect(seed, 1 + dream as u32);
+                        gap = 0;
+                    }
+                    Some(_) => {
+                        l.collect(seed, 1 + dream as u32);
+                        gap += 1;
+                    }
+                    None => {
+                        l.end_dream(seed);
+                        gap += 1;
+                    }
+                }
+                worst = worst.max(gap);
+                if l.dreamer_complete(0) {
+                    break;
+                }
+            }
+            assert!(l.dreamer_complete(0), "save {save}: all 12 within 40 dreams");
+            assert!(worst <= 3, "save {save}: {worst} dreams without one of yours");
+        }
+    }
+
+    #[test]
+    fn a_note_is_only_handed_out_once_per_dream() {
+        let mut l = Lore::new(5);
+        assert!(l.pending(77, 1).is_some());
+        l.collect(77, 1).unwrap();
+        assert!(l.pending(77, 1).is_none(), "a reload must not hand out a second note");
+        assert!(l.collect(77, 1).is_none());
     }
 }

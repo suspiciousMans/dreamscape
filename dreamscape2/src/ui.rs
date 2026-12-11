@@ -396,7 +396,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
 /// The way to the objective as seen from the camera (screen x right, y down), and how far.
 fn goal_dir(sim: &Sim) -> Option<([f32; 2], f32)> {
     use dust_engine::glam::Vec2 as V;
-    let goal = sim.objective()?;
+    let goal = sim.story_target().or_else(|| sim.objective())?;
     let d = V::new(goal.x - sim.p.pos.x, goal.z - sim.p.pos.z);
     let fw = if sim.last_view.length() > 0.01 { sim.last_view.normalize() } else { V::new(0.0, -1.0) };
     let rt = V::new(-fw.y, fw.x);

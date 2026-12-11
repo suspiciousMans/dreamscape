@@ -179,6 +179,8 @@ pub enum Ev {
     MulliganNow,
     WagerWon,
     WagerLost,
+    /// You touched the dream's note.
+    Note,
     /// A shard piece; the last one breaks the seal.
     Piece,
     /// The dream turns.
@@ -488,6 +490,9 @@ pub struct Sim {
     pub critters: Vec<Critter>,
     pub talk: Option<Talk>,
     pub keepsake_taken: bool,
+    /// The note this dream holds, and whether you have read it.
+    pub note_at: Option<Pos>,
+    pub note_taken: bool,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -591,7 +596,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             dream,
         };
@@ -675,6 +680,16 @@ impl Sim {
             return Some(self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i)));
         }
         None
+    }
+    /// Put a note in the dream, at a landmark away from the start.
+    pub fn place_note(&mut self) {
+        self.note_at = crate::story::spot(&self.dream);
+        self.note_taken = false;
+    }
+    /// Where the unread note lies, for the direction marker to lead to.
+    pub fn story_target(&self) -> Option<Vec3> {
+        let c = self.note_at.filter(|_| !self.note_taken)?;
+        Some(v3(Dream::center(c), 0.0))
     }
     /// The exit nearest to you.
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
@@ -2707,6 +2722,12 @@ impl Sim {
                 }
             }
         }
+        if let (Some(c), false) = (self.note_at, self.note_taken) {
+            if ground && self.plane == 0 && near(c, 1.5) {
+                self.note_taken = true;
+                self.events.push(Ev::Note);
+            }
+        }
         for i in 0..self.caches_open.len() {
             if !self.caches_open[i] && self.dream.cache_plane.get(i).map_or(0, |p| *p as usize) == self.plane && near(self.dream.caches[i], 1.3) {
                 self.caches_open[i] = true;
@@ -3369,5 +3390,45 @@ mod sweep_tests {
             }
         }
         assert!(trouble.is_empty(), "{}", trouble.join("\n"));
+    }
+
+    #[test]
+    fn touching_the_note_reads_it_once_and_the_marker_leads_there() {
+        let d = crate::dream::generate(crate::dream::Theme::Garden, 3, 41, false, false);
+        let run = crate::run::Run::new(1, false, 0, false, vec![]);
+        let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        assert!(s.story_target().is_none(), "no note until one is placed");
+        s.place_note();
+        let at = s.story_target().expect("a note is placed");
+        assert!(s.note_at.is_some() && !s.note_taken);
+        assert!((at - s.p.pos).truncate_xz().length() > 8.0, "not at the start");
+        s.take_events();
+        s.p.pos = at;
+        s.step(&Input::default(), 0.05);
+        let evs = s.take_events();
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Note)).count(), 1);
+        assert!(s.story_target().is_none(), "read: the marker moves on");
+        s.step(&Input::default(), 0.05);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::Note)));
+    }
+
+    #[test]
+    fn calm_dreams_are_nearly_foe_free_and_the_rest_are_lighter() {
+        use crate::dream::{generate, Theme, ALL_THEMES};
+        let mut calm = 0;
+        let mut calm_n = 0;
+        for t in ALL_THEMES.iter().filter(|t| t.is_gentle()) {
+            for seed in 0..3u64 {
+                calm_n += 1;
+                let d = generate(*t, 4, seed + 100, false, false);
+                calm += d.spawns.len();
+            }
+        }
+        assert!(calm as f32 / (calm_n as f32) < 0.8, "gentle dreams average {calm} foes over {calm_n}");
+        for t in [Theme::CursedForest, Theme::NightmareFactory] {
+            let d = generate(t, 8, 5, false, false);
+            assert!(d.spawns.iter().filter(|s| s.plane == 0).count() <= 9, "{t:?}: {}", d.spawns.len());
+            assert!(d.spawns.len() <= 14, "{t:?}: {}", d.spawns.len());
+        }
     }
 }
