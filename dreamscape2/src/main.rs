@@ -21,6 +21,8 @@ mod forms;
 mod lore;
 mod moth;
 mod meta;
+mod packs;
+mod pack_ui;
 mod moments;
 mod models;
 mod pacts;
@@ -549,16 +551,47 @@ impl Dreamscape {
             Screen::Summary => {
                 if n.ok && f.screen_t > 0.4 {
                     f.sfx.push(Sfx::Confirm);
-                    f.set_screen(Screen::Cards);
+                    if f.offers.is_empty() {
+                        f.to_title();
+                    } else {
+                        f.cursor = 0;
+                        f.set_screen(Screen::Packs);
+                    }
+                }
+            }
+            Screen::Packs => {
+                let n_offers = f.offers.len().max(1);
+                if n.right || n.down {
+                    f.cursor = (f.cursor + 1) % n_offers;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left || n.up {
+                    f.cursor = (f.cursor + n_offers - 1) % n_offers;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.ok && f.screen_t > 0.4 {
+                    let i = f.cursor.min(n_offers - 1);
+                    f.open_pack(i);
                 }
             }
             Screen::Cards => {
+                // The opening plays by itself: a rip, then a flip at each beat.
+                let times = crate::pack_ui::reveal_times(&f.opened);
+                let t = f.opening_t();
+                if !f.opening_skip && t >= crate::pack_ui::TEAR_TIME * crate::pack_ui::RIP_AT && f.reveal == 0 {
+                    f.sfx.push(Sfx::Confirm);
+                    f.reveal = 1;
+                }
+                let flipped = crate::pack_ui::flips_done(&times, t);
+                while !f.opening_skip && f.reveal >= 1 && f.reveal - 1 < flipped {
+                    f.sfx.push(Sfx::CardFlip);
+                    f.reveal += 1;
+                }
                 if n.ok {
-                    let total = f.report.as_ref().map_or(0, |r| r.flips.len());
-                    if f.reveal < total {
-                        f.reveal += 1;
+                    if flipped < f.opened.len() {
+                        f.opening_skip = true;
                         f.sfx.push(Sfx::CardFlip);
-                    } else {
+                    } else if f.screen_t > 0.3 {
                         f.sfx.push(Sfx::Confirm);
                         f.to_title();
                     }
@@ -896,7 +929,7 @@ impl Dreamscape {
         let seed = self.opts.seed;
         match which {
             "title" => {}
-            "play" | "pick" | "moth" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" | "journal" => {
+            "play" | "pick" | "moth" | "event" | "wake" | "summary" | "cards" | "packs" | "pause" | "nightmare" | "journal" => {
                 // Debug: you have already read this many of your own notes (so the next is yours).
                 if let Some(n) = std::env::var("DREAMSCAPE_OWN").ok().and_then(|v| v.parse::<u32>().ok()) {
                     for k in 0..n.min(12) {
@@ -1129,7 +1162,7 @@ impl Dreamscape {
                         r.shards = r.need;
                         f.set_screen(Screen::WakeDoor);
                     }
-                    "summary" | "cards" | "journal" => {
+                    "summary" | "cards" | "packs" | "journal" => {
                         let mut r = f.run.take().unwrap();
                         if which == "journal" {
                             r.log.notes = vec!["Seed packet".into(), "a receipt for nothing".into()];
@@ -1149,10 +1182,23 @@ impl Dreamscape {
                         r.depth = 7;
                         r.stats.shards_total = 3;
                         f.run = Some(r);
+                        if let Ok(k) = std::env::var("DREAMSCAPE_PACKETS") {
+                            r = f.run.take().unwrap();
+                            r.packets = k.split(',').filter_map(parse_theme).collect();
+                            f.run = Some(r);
+                        }
                         f.do_wake();
+                        if which == "packs" || which == "cards" {
+                            f.cursor = std::env::var("DREAMSCAPE_PICK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                            f.set_screen(Screen::Packs);
+                        }
                         if which == "cards" {
-                            f.set_screen(Screen::Cards);
-                            f.reveal = 3;
+                            f.open_pack(f.cursor);
+                            // DREAMSCAPE_T=seconds holds the opening there; without it, skip to the end.
+                            match std::env::var("DREAMSCAPE_T").ok().and_then(|v| v.parse().ok()) {
+                                Some(t) => f.debug_open_t = Some(t),
+                                None => f.opening_skip = true,
+                            }
                         }
                     }
                     "pause" => f.set_screen(Screen::Pause),
@@ -1532,7 +1578,7 @@ impl Game for Dreamscape {
         }
         // Music follows the dream.
         let theme = match (self.flow.screen, self.flow.sim.as_ref()) {
-            (Screen::Title | Screen::Store | Screen::Booklet | Screen::Codex | Screen::Achievements | Screen::Cards | Screen::Summary, _) => Some(self.menu_background(self.wall).dream.theme),
+            (Screen::Title | Screen::Store | Screen::Booklet | Screen::Codex | Screen::Achievements | Screen::Cards | Screen::Packs | Screen::Summary, _) => Some(self.menu_background(self.wall).dream.theme),
             (_, Some(s)) => Some(s.dream.theme),
             _ => None,
         };
@@ -1748,6 +1794,7 @@ impl Game for Dreamscape {
                 Screen::WakeDoor => ui::draw_wake_door(&p, &m, flow, wall),
                 Screen::Summary => ui::draw_summary(&p, &m, flow, wall),
                 Screen::Cards => ui::draw_cards(&p, &m, flow, wall),
+                Screen::Packs => ui::draw_packs(&p, &m, flow, wall),
                 Screen::Store => ui::draw_store(&p, &m, flow, wall),
                 Screen::Codex => ui::draw_codex(&p, &m, flow, wall),
                 Screen::Booklet => ui::draw_booklet(&p, &m, flow, wall),

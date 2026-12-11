@@ -2241,6 +2241,27 @@ impl Scene {
                 g.set_fog_cap(gl, 1.0);
             }
         }
+        // A sealed card packet: a foil wrapper turning slowly, the dream's colour, with a thin beam.
+        if let (Some(c), false) = (sim.packet_at, sim.packet_taken) {
+            if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
+                let foil = mix(spec.accent, [1.0, 1.0, 1.0], 0.35);
+                let bob = 0.1 * (t * 1.8).sin();
+                let p = at(c, 1.05 + bob);
+                let yaw = t * 0.9;
+                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.62, 0.9, 0.07), yaw, 0.0, 0.08), &Look::glow(foil, 0.9));
+                // The crimped ends, a shade darker.
+                for dy in [-0.47f32, 0.47] {
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * dy, Vec3::new(0.66, 0.06, 0.09), yaw, 0.0, 0.08), &Look::glow(mix(spec.accent, [0.2, 0.2, 0.3], 0.3), 1.0));
+                }
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.75 + 0.08 * (t * 3.0).sin()), Vec3::splat(0.11)), &Look::glow(foil, 1.8));
+                g.set_fog_cap(gl, 0.3);
+                g.set_blend(gl, true);
+                g.draw(gl, Mesh::Cylinder, &xform(at(c, 9.0), Vec3::new(0.22, 18.0, 0.22)), &Look::glow(foil, 1.0).alpha(0.3));
+                g.draw(gl, Mesh::Torus, &xform_rot(at(c, 0.06), Vec3::new(1.3 + 0.12 * (t * 2.0).sin(), 1.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(foil, 1.1).alpha(0.6));
+                g.set_blend(gl, false);
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
         // Errands: the next mark of each, and a sign over anyone with something to say.
         for (q, pl, c) in sim.quests.targets(&sim.givers) {
             let (show, dy, ghost) = self.place(sim, pl as usize);
