@@ -1,18 +1,23 @@
-//! Drawing the packs and their cards: foil wrappers with crimped ends, and card
-//! faces whose art is made from the dream's own colours and pattern, seeded per
-//! card so no two look alike. Painter only; nothing here changes game state.
+//! Drawing the packs and their cards in the original game's pixel look: every
+//! panel, wrapper, sprite and piece of art is built from whole cells on one
+//! grid, with chipped corners, hard borders, chromatic-split titles and
+//! scanlines. Card art is the dream's own colours and pattern, quantised to a
+//! four-colour palette and seeded per card. Painter only.
 
 use crate::dream::{Theme, ALL_THEMES};
 use crate::flow::Flow;
 use crate::meta::CardRarity;
 use crate::packs::{CardKind, Pack, PackCard, PackSource, PACK_SIZE};
 use crate::rng::Rng;
-use crate::ui::{text, wrap, Metrics};
-use dust_engine::ui::egui::{epaint, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use crate::ui::Metrics;
+use dust_engine::ui::egui::{epaint, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
 
 const PAPER: Color32 = Color32::from_rgb(240, 234, 220);
 const DIM: Color32 = Color32::from_rgb(150, 146, 160);
 const GOLD: Color32 = Color32::from_rgb(255, 215, 110);
+const CHIP: Color32 = Color32::from_rgb(8, 4, 20);
+const GHOST_A: Color32 = Color32::from_rgb(90, 255, 255);
+const GHOST_B: Color32 = Color32::from_rgb(255, 70, 200);
 
 fn rgb(c: [f32; 3]) -> Color32 {
     Color32::from_rgb((c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8)
@@ -23,6 +28,11 @@ fn a(c: Color32, alpha: f32) -> Color32 {
 }
 fn mix(x: [f32; 3], y: [f32; 3], t: f32) -> [f32; 3] {
     [x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t]
+}
+
+/// One cell, in pixels, at UI scale `u` (the original game's grid).
+pub fn cell(u: f32) -> f32 {
+    (3.0 * u).round().max(2.0)
 }
 
 pub fn rarity_color(r: CardRarity) -> Color32 {
@@ -37,318 +47,430 @@ pub fn rarity_color(r: CardRarity) -> Color32 {
     }
 }
 
-/// A four-corner gradient quad (top colours, bottom colours).
-fn quad(p: &Painter, pts: [Pos2; 4], cols: [Color32; 4]) {
-    let mut m = epaint::Mesh::default();
-    for i in 0..4 {
-        m.colored_vertex(pts[i], cols[i]);
+/// Solid cells batched into one mesh: hard edges, nothing smoothed.
+struct Cells {
+    mesh: epaint::Mesh,
+    origin: Pos2,
+    c: f32,
+}
+
+impl Cells {
+    fn new(origin: Pos2, c: f32) -> Self {
+        Cells { mesh: epaint::Mesh::default(), origin: Pos2::new(origin.x.round(), origin.y.round()), c }
     }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(m));
+    fn set(&mut self, x: i32, y: i32, col: Color32) {
+        self.fill(x, y, 1, 1, col);
+    }
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, col: Color32) {
+        if col.a() == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let r = Rect::from_min_size(self.origin + Vec2::new(x as f32 * self.c, y as f32 * self.c), Vec2::new(w as f32 * self.c, h as f32 * self.c));
+        self.mesh.add_colored_rect(r, col);
+    }
+    fn paint(self, p: &Painter) {
+        if !self.mesh.is_empty() {
+            p.add(Shape::mesh(self.mesh));
+        }
+    }
 }
 
-fn vgrad(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
-    quad(p, [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], [top, top, bottom, bottom]);
+/// A panel with a hard border and chipped corners, `w` x `h` cells.
+fn chip_panel(q: &mut Cells, x: i32, y: i32, w: i32, h: i32, edge: Color32, fill: Color32) {
+    q.fill(x + 1, y, w - 2, h, fill);
+    q.fill(x, y + 1, 1, h - 2, fill);
+    q.fill(x + w - 1, y + 1, 1, h - 2, fill);
+    q.fill(x + 1, y, w - 2, 1, edge);
+    q.fill(x + 1, y + h - 1, w - 2, 1, edge);
+    q.fill(x, y + 1, 1, h - 2, edge);
+    q.fill(x + w - 1, y + 1, 1, h - 2, edge);
+    // The faint inner line.
+    let inner = a(edge, 0.3);
+    q.fill(x + 2, y + 2, w - 4, 1, inner);
+    q.fill(x + 2, y + h - 3, w - 4, 1, inner);
+    q.fill(x + 2, y + 3, 1, h - 6, inner);
+    q.fill(x + w - 3, y + 3, 1, h - 6, inner);
 }
 
-/// The theme's procedural pattern, in `ink`, clipped to `r`.
-fn pattern(p: &Painter, r: Rect, theme: Theme, seed: u64, ink: Color32, t: f32) {
-    pattern_n(p, r, theme.spec().pattern, seed, ink, t)
+/// Stepped glow around a panel: rings of cells, fading out.
+fn cell_glow(q: &mut Cells, x: i32, y: i32, w: i32, h: i32, col: Color32, k: f32) {
+    for i in 1..=3 {
+        let c = a(col, k * 0.45 / i as f32);
+        q.fill(x - i + 1, y - i, w + 2 * i - 2, 1, c);
+        q.fill(x - i + 1, y + h + i - 1, w + 2 * i - 2, 1, c);
+        q.fill(x - i, y - i + 1, 1, h + 2 * i - 2, c);
+        q.fill(x + w + i - 1, y - i + 1, 1, h + 2 * i - 2, c);
+    }
 }
 
-/// Pattern `n` (any integer; five kinds), seeded.
-fn pattern_n(p: &Painter, r: Rect, n: i32, seed: u64, ink: Color32, t: f32) {
-    let p = p.with_clip_rect(r);
-    let mut rng = Rng::new(seed ^ 0x7A77E2);
-    let w = r.width();
-    let h = r.height();
-    let s = (w.min(h) / 60.0).max(0.5);
+/// Text with the chromatic split: a cyan and a magenta ghost either side.
+fn split_text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, core: Color32, split: f32) {
+    let font = FontId::monospace(size);
+    for (dx, g) in [(-split, GHOST_A), (split, GHOST_B)] {
+        p.text(at + Vec2::new(dx, 0.0), align, s, font.clone(), a(g, 0.55 * core.a() as f32 / 255.0));
+    }
+    p.text(at, align, s, font, core);
+}
+
+fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, col: Color32) -> Rect {
+    p.text(at, align, s, FontId::monospace(size), col)
+}
+
+fn wrap(p: &Painter, at: Pos2, width: f32, s: &str, size: f32, col: Color32) -> f32 {
+    let g = p.layout(s.to_string(), FontId::monospace(size), col, width);
+    let h = g.size().y;
+    p.galley(at, g, col);
+    h
+}
+
+fn scanlines(p: &Painter, r: Rect, c: f32, alpha: u8) {
+    let mut mesh = epaint::Mesh::default();
+    let mut y = r.top() + c * 0.65;
+    while y < r.bottom() {
+        mesh.add_colored_rect(Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), c * 0.35)), Color32::from_black_alpha(alpha));
+        y += c * 2.0;
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+fn hash(x: i32, y: i32, s: u64) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (s as u32) ^ ((s >> 32) as u32);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h
+}
+
+/// The four-colour palette of a dream: dark, base, light, accent.
+fn palette(theme: Theme, tint: Option<[f32; 3]>) -> [Color32; 4] {
+    let s = theme.spec();
+    let acc = tint.map_or(s.accent, |t| mix(s.accent, t, 0.45));
+    [
+        rgb(mix(s.floor, [0.02, 0.01, 0.06], 0.55)),
+        rgb(mix(s.wall, s.sky_top, 0.4)),
+        rgb(mix(s.sky_top, [1.0, 1.0, 1.0], 0.25)),
+        rgb(mix(acc, [1.0, 1.0, 1.0], 0.2)),
+    ]
+}
+
+/// Pattern `n` at cell (x, y): true where the pattern's ink falls.
+fn pat(n: i32, x: i32, y: i32, seed: u64, t: i32) -> bool {
+    let ph = (seed % 7) as i32;
     match n.rem_euclid(5) {
-        0 => {
-            // Diagonal stripes.
-            let n = 6 + rng.below(6);
-            for i in 0..n * 2 {
-                let x = r.left() + (i as f32 / n as f32) * w - w * 0.5;
-                p.line_segment([Pos2::new(x, r.bottom()), Pos2::new(x + h * 0.7, r.top())], Stroke::new(2.0 * s, ink));
+        0 => (x + y + ph + t).rem_euclid(6) < 2,
+        1 => x.rem_euclid(5) == 2 && y.rem_euclid(5) == 2 || (hash(x / 5, y / 5, seed) % 9 == 0 && (x.rem_euclid(5) - 2).abs() + (y.rem_euclid(5) - 2).abs() <= 1),
+        2 => {
+            let cx = 6 + (seed % 20) as i32;
+            let cy = 4 + ((seed >> 8) % 12) as i32;
+            let d = (((x - cx) * (x - cx) + (y - cy) * (y - cy)) as f32).sqrt() as i32;
+            (d + t).rem_euclid(4) < 1
+        }
+        3 => {
+            let wave = ((x as f32 * 0.55 + ph as f32 + t as f32 * 0.5).sin() * 1.6).round() as i32;
+            (y + wave).rem_euclid(5) == 0
+        }
+        _ => hash(x, y, seed) % 11 == 0 || (hash(x / 3, y / 3, seed ^ 5) % 13 == 0 && (x + y).rem_euclid(2) == 0),
+    }
+}
+
+/// Little sprites, one char a cell: '#' fill, 'o' dark, '+' glint.
+const EYE: [&str; 7] = ["...#####...", ".##.....##.", "#...ooo...#", "#..oo+oo..#", "#...ooo...#", ".##.....##.", "...#####..."];
+const MOTH: [&str; 7] = ["#.........#", "##.#.#.#.##", "###.o#o.###", ".####o####.", "..##.o.##..", "..#..o..#..", "....o.o...."];
+const DOOR: [&str; 9] = ["...###...", "..#ooo#..", ".#ooooo#.", ".#ooooo#.", ".#ooooo#.", ".#oooo+#.", ".#ooooo#.", ".#ooooo#.", "#########"];
+const SHARD: [&str; 9] = ["....#....", "...##o...", "...#oo#..", "..##o##..", "..#oo##..", ".##o###..", "..#o##...", "..##o#...", "...##...."];
+const MOON: [&str; 9] = ["...####..", ".####....", ".###.....", "####.....", "####.....", "####.....", ".###....+", ".#####...", "...####.."];
+
+fn sprite_of(e: usize) -> &'static [&'static str] {
+    match e % 5 {
+        0 => &EYE,
+        1 => &MOTH,
+        2 => &DOOR,
+        3 => &SHARD,
+        _ => &MOON,
+    }
+}
+
+fn emblem_index(theme: Theme) -> usize {
+    ALL_THEMES.iter().position(|x| *x == theme).unwrap_or(0)
+}
+
+fn kind_sprite(k: CardKind) -> usize {
+    match k {
+        CardKind::Being | CardKind::Shadow => 0,
+        CardKind::Turn | CardKind::Look => 1,
+        CardKind::Place | CardKind::PlaneKey => 2,
+        CardKind::Keepsake | CardKind::Echo => 3,
+        _ => 4,
+    }
+}
+
+/// Draw a sprite centred on cell (cx, cy), with a one-cell drop shadow.
+fn sprite(q: &mut Cells, s: &[&str], cx: i32, cy: i32, fill: Color32, dark: Color32) {
+    let h = s.len() as i32;
+    let w = s[0].len() as i32;
+    let (x0, y0) = (cx - w / 2, cy - h / 2);
+    for (pass, dy) in [(0, 1), (1, 0)] {
+        for (j, row) in s.iter().enumerate() {
+            for (i, ch) in row.chars().enumerate() {
+                let col = match (pass, ch) {
+                    (_, '.') => continue,
+                    (0, _) => Color32::from_black_alpha(110),
+                    (_, '#') => fill,
+                    (_, 'o') => dark,
+                    _ => Color32::WHITE,
+                };
+                q.set(x0 + i as i32, y0 + j as i32 + dy, col);
             }
         }
-        1 => {
-            // A grid of dots, some swollen.
-            let n = 5 + rng.below(4);
-            for i in 0..n {
-                for j in 0..(n * 3 / 2) {
-                    let c = Pos2::new(r.left() + (i as f32 + 0.5) * w / n as f32, r.top() + (j as f32 + 0.5) * h / (n * 3 / 2) as f32);
-                    let big = rng.chance(0.18);
-                    p.circle_filled(c, if big { 3.5 * s } else { 1.4 * s }, ink);
+    }
+}
+
+/// Paint a pixel-art window: the pattern in the palette, a seeded horizon and
+/// a few floating shapes. `x, y, w, h` in cells.
+#[allow(clippy::too_many_arguments)]
+fn art(q: &mut Cells, x: i32, y: i32, w: i32, h: i32, pal: [Color32; 4], n: i32, seed: u64, tick: i32) {
+    let mut rng = Rng::new(seed);
+    let horizon = (h as f32 * rng.range(0.6, 0.8)) as i32;
+    for j in 0..h {
+        for i in 0..w {
+            let below = j >= horizon;
+            let on = pat(n, i, j, seed, if below { 0 } else { tick });
+            let col = match (below, on) {
+                (false, false) => {
+                    if j < h / 3 {
+                        pal[2]
+                    } else {
+                        pal[1]
+                    }
+                }
+                (false, true) => a(pal[3], 0.75),
+                // Dithered ground.
+                (true, _) => {
+                    if (i + j).rem_euclid(2) == 0 || j > horizon + 1 {
+                        pal[0]
+                    } else {
+                        pal[1]
+                    }
+                }
+            };
+            q.set(x + i, y + j, col);
+        }
+    }
+    for _ in 0..(2 + rng.below(3)) {
+        let cx = (w as f32 * rng.range(0.15, 0.85)) as i32;
+        let cy = (horizon as f32 * rng.range(0.2, 0.75)) as i32;
+        let r = rng.range(1.5, 3.5) as i32;
+        let shape = rng.below(3);
+        for dj in -r..=r {
+            for di in -r..=r {
+                let inside = match shape {
+                    0 => di * di + dj * dj <= r * r,
+                    1 => true,
+                    _ => di.abs() <= (dj + r) / 2,
+                };
+                let (px, py) = (cx + di, cy + dj);
+                if inside && px >= 0 && py >= 0 && px < w && py < h {
+                    q.set(x + px, y + py, if dj == -r || di == -r { Color32::from_white_alpha(230) } else { pal[3] });
                 }
             }
         }
-        2 => {
-            // Rings from a seeded centre.
-            let c = Pos2::new(r.left() + w * rng.range(0.2, 0.8), r.top() + h * rng.range(0.2, 0.8));
-            for k in 1..14 {
-                p.circle_stroke(c, k as f32 * 6.0 * s + (t * 3.0).sin() * s, Stroke::new(1.3 * s, ink));
-            }
-        }
-        3 => {
-            // Waves.
-            let n = 7 + rng.below(5);
-            let ph = rng.range(0.0, 6.28);
-            for k in 0..n {
-                let y0 = r.top() + (k as f32 + 0.5) * h / n as f32;
-                let pts: Vec<Pos2> = (0..=24).map(|i| {
-                    let x = r.left() + i as f32 / 24.0 * w;
-                    Pos2::new(x, y0 + (i as f32 * 0.6 + ph + k as f32).sin() * 3.0 * s)
-                }).collect();
-                p.add(Shape::line(pts, Stroke::new(1.5 * s, ink)));
-            }
-        }
-        _ => {
-            // Scattered shards.
-            for _ in 0..18 {
-                let c = Pos2::new(r.left() + w * rng.f(), r.top() + h * rng.f());
-                let rr = rng.range(2.0, 7.0) * s;
-                let pts = vec![c + Vec2::new(0.0, -rr), c + Vec2::new(rr * 0.6, 0.0), c + Vec2::new(0.0, rr), c + Vec2::new(-rr * 0.6, 0.0)];
-                p.add(Shape::convex_polygon(pts, ink, Stroke::NONE));
-            }
-        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Emblem {
-    Eye,
-    Moth,
-    Door,
-    Shard,
-    Crescent,
-}
-
-fn emblem_of(theme: Theme) -> Emblem {
-    let i = ALL_THEMES.iter().position(|x| *x == theme).unwrap_or(0);
-    [Emblem::Eye, Emblem::Moth, Emblem::Door, Emblem::Shard, Emblem::Crescent][i % 5]
-}
-
-fn emblem(p: &Painter, c: Pos2, r: f32, e: Emblem, fill: Color32, dark: Color32, t: f32) {
-    match e {
-        Emblem::Eye => {
-            let pts: Vec<Pos2> = (0..32).map(|i| {
-                let a = i as f32 / 32.0 * std::f32::consts::TAU;
-                Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r * 0.48 * a.sin().abs().sqrt())
-            }).collect();
-            p.add(Shape::convex_polygon(pts, fill, Stroke::new(r * 0.06, dark)));
-            let look = Vec2::new((t * 0.7).sin() * r * 0.18, 0.0);
-            p.circle_filled(c + look, r * 0.34, dark);
-            p.circle_filled(c + look, r * 0.14, fill);
-        }
-        Emblem::Moth => {
-            for sx in [-1.0f32, 1.0] {
-                let flap = 1.0 - 0.12 * (t * 3.0).sin().abs();
-                p.add(Shape::convex_polygon(vec![c, c + Vec2::new(sx * r * flap, -r * 0.75), c + Vec2::new(sx * r * 0.9 * flap, r * 0.1)], fill, Stroke::new(r * 0.04, dark)));
-                p.add(Shape::convex_polygon(vec![c, c + Vec2::new(sx * r * 0.7 * flap, r * 0.2), c + Vec2::new(sx * r * 0.35 * flap, r * 0.75)], fill, Stroke::new(r * 0.04, dark)));
-                p.circle_filled(c + Vec2::new(sx * r * 0.55 * flap, -r * 0.32), r * 0.12, dark);
-            }
-            p.add(Shape::convex_polygon(vec![c + Vec2::new(0.0, -r * 0.45), c + Vec2::new(r * 0.08, 0.0), c + Vec2::new(0.0, r * 0.6), c + Vec2::new(-r * 0.08, 0.0)], dark, Stroke::NONE));
-        }
-        Emblem::Door => {
-            let rect = Rect::from_center_size(c + Vec2::new(0.0, r * 0.15), Vec2::new(r * 0.9, r * 1.4));
-            p.rect_filled(rect, r * 0.05, fill);
-            p.circle_filled(Pos2::new(rect.center().x, rect.top()), r * 0.45, fill);
-            let inner = rect.shrink(r * 0.12);
-            let glow = 0.5 + 0.5 * (t * 1.5).sin();
-            p.rect_filled(inner, 0.0, a(dark, 0.7 + 0.3 * glow));
-            p.circle_filled(Pos2::new(inner.right() - r * 0.12, inner.center().y), r * 0.06, fill);
-        }
-        Emblem::Shard => {
-            let s = 1.0 + 0.05 * (t * 2.0).sin();
-            let pts = vec![c + Vec2::new(0.0, -r * s), c + Vec2::new(r * 0.55, -r * 0.1), c + Vec2::new(r * 0.2, r * s), c + Vec2::new(-r * 0.3, r * 0.7), c + Vec2::new(-r * 0.5, -r * 0.2)];
-            p.add(Shape::convex_polygon(pts, fill, Stroke::new(r * 0.05, dark)));
-            p.line_segment([c + Vec2::new(0.0, -r * s), c + Vec2::new(-r * 0.05, r * 0.4)], Stroke::new(r * 0.04, dark));
-        }
-        Emblem::Crescent => {
-            p.circle_filled(c, r * 0.8, fill);
-            p.circle_filled(c + Vec2::new(r * 0.35, -r * 0.2), r * 0.7, dark);
-            for k in 0..3 {
-                let a = t * 0.6 + k as f32 * 2.1;
-                p.circle_filled(c + Vec2::new(a.cos() * r * 1.05, a.sin() * r * 1.05), r * 0.07, fill);
-            }
-        }
-    }
-}
-
-/// A sealed pack: a foil wrapper with crimped ends, the dream's colours and pattern,
-/// an emblem, a sweeping shine, and five pips for five cards.
-pub fn wrapper(p: &Painter, r: Rect, pack_theme: Theme, seed: u64, found: bool, t: f32, still: bool) {
-    let spec = pack_theme.spec();
-    let crimp = r.height() * 0.06;
-    let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + crimp), Pos2::new(r.right(), r.bottom() - crimp));
-    let top = mix(spec.sky_top, spec.accent, 0.35);
-    let bottom = mix(spec.floor, [0.05, 0.04, 0.1], 0.35);
-    vgrad(p, body, rgb(top), rgb(bottom));
-    pattern(p, body, pack_theme, seed, a(rgb(mix(spec.accent, [1.0, 1.0, 1.0], 0.3)), 0.22), if still { 0.0 } else { t });
-    // Crimped ends: a strip of teeth, darker foil.
-    let teeth = 16;
-    let tw = r.width() / teeth as f32;
-    let edge = rgb(mix(spec.accent, [0.15, 0.12, 0.2], 0.45));
-    for (y0, y1) in [(r.top() + crimp, r.top()), (r.bottom() - crimp, r.bottom())] {
-        p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), y0.min(y1 + (y0 - y1) * 0.45)), Pos2::new(r.right(), y0.max(y1 + (y0 - y1) * 0.45))), 0.0, edge);
-        for i in 0..teeth {
-            let x = r.left() + i as f32 * tw;
-            let mid = y1 + (y0 - y1) * 0.45;
-            p.add(Shape::convex_polygon(vec![Pos2::new(x, mid), Pos2::new(x + tw * 0.5, y1), Pos2::new(x + tw, mid)], edge, Stroke::NONE));
-        }
-        for i in 0..teeth {
-            let x = r.left() + (i as f32 + 0.5) * tw;
-            p.line_segment([Pos2::new(x, y0), Pos2::new(x, y0 + (y1 - y0) * 0.5)], Stroke::new(1.0, a(Color32::BLACK, 0.25)));
-        }
-    }
-    // Label band.
-    let band = Rect::from_min_size(Pos2::new(body.left(), body.bottom() - body.height() * 0.22), Vec2::new(body.width(), body.height() * 0.15));
-    p.rect_filled(band, 0.0, a(Color32::from_rgb(10, 8, 20), 0.72));
+/// A sealed pack, in pixels: crimped ends, the dream's pattern, an emblem
+/// sprite, a stepped shine band, and five pips.
+pub fn wrapper(p: &Painter, r: Rect, theme: Theme, seed: u64, found: bool, t: f32, still: bool) {
     let u = r.height() / 330.0;
-    text(p, band.center(), Align2::CENTER_CENTER, &spec.name.to_uppercase(), 21.0 * u, PAPER);
-    text(p, Pos2::new(body.center().x, body.top() + 14.0 * u), Align2::CENTER_TOP, if found { "FOUND IN A DREAM" } else { "DREAMSCAPE" }, 17.0 * u, a(PAPER, 0.85));
-    // Emblem.
-    let ec = Pos2::new(body.center().x, body.top() + body.height() * 0.42);
-    let er = body.width() * 0.3;
-    p.circle_filled(ec, er * 1.25, a(Color32::from_rgb(10, 8, 20), 0.35));
-    emblem(p, ec, er, emblem_of(pack_theme), rgb(mix(spec.accent, [1.0, 1.0, 1.0], 0.5)), rgb(mix(spec.floor, [0.02, 0.02, 0.05], 0.6)), if still { 0.0 } else { t });
-    // Pips: five cards.
-    for i in 0..PACK_SIZE {
-        let x = body.center().x + (i as f32 - 2.0) * 12.0 * u;
-        p.circle_filled(Pos2::new(x, band.bottom() + 12.0 * u), 3.2 * u, a(PAPER, 0.8));
+    let c = cell(u);
+    let w = (r.width() / c) as i32;
+    let h = (r.height() / c) as i32;
+    let mut q = Cells::new(r.min, c);
+    let pal = palette(theme, None);
+    let spec = theme.spec();
+    let tick = if still { 0 } else { (t * 4.0) as i32 };
+    let crimp = 4;
+    let edge = rgb(mix(spec.accent, [0.12, 0.1, 0.18], 0.45));
+    art(&mut q, 0, crimp, w, h - 2 * crimp, pal, spec.pattern, seed, tick);
+    // Crimped ends: stepped teeth, a seam every fourth cell.
+    for (band_y, toward_top) in [(0, true), (h - crimp, false)] {
+        for i in 0..w {
+            let tooth = (i.rem_euclid(4) - 2).abs();
+            let depth = crimp - 1 - tooth.min(crimp - 1);
+            let (y0, hh) = if toward_top { (band_y + crimp - 1 - depth, depth + 1) } else { (band_y, depth + 1) };
+            q.fill(i, y0, 1, hh, if i.rem_euclid(4) == 0 { a(edge, 0.7) } else { edge });
+        }
     }
-    // The shine: a slanted band sweeping across the foil.
-    let sweep = if still { 0.3 } else { ((t * 0.35 + (seed % 97) as f32 * 0.01) % 1.6) - 0.3 };
-    let x0 = body.left() + sweep * body.width();
-    let bw = body.width() * 0.18;
-    let p2 = p.with_clip_rect(r);
-    quad(&p2, [Pos2::new(x0, body.top()), Pos2::new(x0 + bw, body.top()), Pos2::new(x0 + bw - body.height() * 0.35, body.bottom()), Pos2::new(x0 - body.height() * 0.35, body.bottom())], [a(Color32::WHITE, 0.0), a(Color32::WHITE, 0.28), a(Color32::WHITE, 0.0), a(Color32::WHITE, 0.0)]);
-    p.rect_stroke(body, 0.0, Stroke::new(1.5 * u, a(Color32::BLACK, 0.5)));
+    q.fill(0, crimp, 1, h - 2 * crimp, CHIP);
+    q.fill(w - 1, crimp, 1, h - 2 * crimp, CHIP);
+    // A dark disc for the emblem.
+    let (ex, ey) = (w / 2, crimp + (h - 2 * crimp) * 2 / 5);
+    let rr = (w / 4).max(6);
+    for dj in -rr..=rr {
+        for di in -rr..=rr {
+            if di * di + dj * dj <= rr * rr {
+                q.set(ex + di, ey + dj, Color32::from_rgba_unmultiplied(10, 8, 20, 150));
+            }
+        }
+    }
+    // Label band and pips.
+    let by = h - crimp - 16;
+    q.fill(1, by, w - 2, 9, Color32::from_rgba_unmultiplied(10, 8, 20, 200));
+    q.fill(1, by, w - 2, 1, edge);
+    q.fill(1, by + 8, w - 2, 1, edge);
+    for i in 0..PACK_SIZE as i32 {
+        q.fill(w / 2 - 9 + i * 4, by + 11, 2, 2, PAPER);
+    }
+    // The shine: a stepped diagonal band.
+    let sweep = if still { w / 3 } else { ((t * 0.35 + (seed % 97) as f32 * 0.01) % 1.6 * w as f32) as i32 - w / 4 };
+    for j in crimp..h - crimp {
+        let x0 = sweep - (j - crimp) / 3;
+        for i in x0..x0 + 5 {
+            if i > 0 && i < w - 1 {
+                q.set(i, j, Color32::from_white_alpha(if i == x0 + 2 { 60 } else { 34 }));
+            }
+        }
+    }
+    q.paint(p);
+    // The emblem sprite, two cells a pixel.
+    let mut big = Cells::new(r.min, c * 2.0);
+    sprite(&mut big, sprite_of(emblem_index(theme)), ex / 2, ey / 2, rgb(mix(spec.accent, [1.0, 1.0, 1.0], 0.5)), CHIP);
+    big.paint(p);
+    let mid = r.left() + w as f32 * c * 0.5;
+    split_text(p, Pos2::new(mid, r.top() + (by as f32 + 4.5) * c), Align2::CENTER_CENTER, &spec.name.to_uppercase(), 20.0 * u, PAPER, 1.0);
+    text(p, Pos2::new(mid, r.top() + (crimp as f32 + 3.0) * c), Align2::CENTER_TOP, if found { "FOUND IN A DREAM" } else { "DREAMSCAPE" }, 16.0 * u, a(PAPER, 0.9));
 }
 
-/// A card's back: dark, with the eye.
+/// A card's back: a dark chipped panel with the pixel eye.
 pub fn card_back(p: &Painter, r: Rect, ink: Color32, t: f32) {
     let u = r.height() / 230.0;
-    p.rect_filled(r, 6.0 * u, Color32::from_rgb(16, 12, 30));
-    p.rect_stroke(r.shrink(5.0 * u), 4.0 * u, Stroke::new(1.5 * u, a(ink, 0.6)));
-    pattern(p, r.shrink(8.0 * u), Theme::Lobby, 7, a(ink, 0.12), t);
-    emblem(p, r.center(), r.width() * 0.28, Emblem::Eye, a(ink, 0.8), Color32::from_rgb(16, 12, 30), t);
+    let c = cell(u);
+    let (w, h) = ((r.width() / c) as i32, (r.height() / c) as i32);
+    let mut q = Cells::new(r.min, c);
+    chip_panel(&mut q, 0, 0, w, h, a(ink, 0.8), Color32::from_rgb(16, 12, 30));
+    for j in (4..h - 4).step_by(4) {
+        for i in (4..w - 4).step_by(4) {
+            q.set(i + (j / 4) % 2 * 2, j, a(ink, 0.12));
+        }
+    }
+    q.paint(p);
+    let blink = (t * 0.5).fract() > 0.97;
+    let mut big = Cells::new(r.min, c * 2.0);
+    if !blink {
+        sprite(&mut big, &EYE, w / 4, h / 4, a(ink, 0.9), Color32::from_rgb(120, 50, 210));
+    }
+    big.paint(p);
 }
 
-/// A card's face. Its art is the dream's colours and pattern, seeded by the card.
-pub fn card_face(p: &Painter, r: Rect, c: &PackCard, t: f32, glow: f32) {
+/// A card's face: chipped frame in its rarity colour, a pixel-art window, the
+/// kind and rarity, its name and what it does.
+pub fn card_face(p: &Painter, r: Rect, card: &PackCard, t: f32, glow: f32) {
     let u = r.height() / 230.0;
-    let theme = c.theme();
+    let c = cell(u);
+    let (w, h) = ((r.width() / c) as i32, (r.height() / c) as i32);
+    let theme = card.theme();
     let spec = theme.spec();
-    let kind = c.kind();
-    let (name, body, seed): (String, String, u64) = match c {
-        PackCard::Dream(d) => (d.name.clone(), format!("{}  ·  depth {}", spec.name, d.depth), d.name.bytes().fold(d.depth as u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))),
+    let kind = card.kind();
+    let faded = matches!(card, PackCard::Faded { .. });
+    let (name, body, seed): (String, String, u64) = match card {
+        PackCard::Dream(d) => (d.name.clone(), format!("{}  depth {}", spec.name, d.depth), d.name.bytes().fold(d.depth as u64 + 1, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))),
         PackCard::Faded { name, dust, .. } => (name.clone(), format!("faded into dust  +{dust}"), 1),
         PackCard::Extra(e) => (e.name.clone(), e.text.clone(), e.seed),
     };
-    let edge = c.rarity().map_or(a(DIM, 0.5), rarity_color);
+    let edge = card.rarity().map_or(a(DIM, 0.5), rarity_color);
+    let mut q = Cells::new(r.min, c);
     if glow > 0.0 {
-        for k in 1..6 {
-            p.rect_stroke(r.expand(k as f32 * 3.0 * u), 8.0 * u, Stroke::new(2.0 * u, a(edge, glow * 0.22 / k as f32 * 2.0)));
-        }
+        cell_glow(&mut q, 0, 0, w, h, edge, glow);
     }
-    p.rect_filled(r, 6.0 * u, Color32::from_rgb(14, 11, 26));
-    // The art window.
-    let art = Rect::from_min_size(r.left_top() + Vec2::new(8.0 * u, 26.0 * u), Vec2::new(r.width() - 16.0 * u, r.height() * 0.46));
-    if matches!(c, PackCard::Faded { .. }) {
-        vgrad(p, art, a(DIM, 0.15), a(DIM, 0.04));
-    } else {
-        let tint = kind.tint();
-        let top = mix(spec.sky_top, tint, if kind == CardKind::Dream { 0.1 } else { 0.4 });
-        vgrad(p, art, rgb(top), rgb(mix(spec.floor, [0.03, 0.02, 0.06], 0.3)));
-        // Each card picks its own of the five patterns, so a pack is never five of the same.
-        pattern_n(p, art, spec.pattern + (seed % 5) as i32, seed, a(rgb(mix(spec.accent, [1.0, 1.0, 1.0], 0.3)), 0.3), t);
-        let mut rng = Rng::new(seed);
-        // A seeded horizon and a few floating shapes: each card its own small dream.
-        let hy = art.top() + art.height() * rng.range(0.55, 0.8);
-        p.rect_filled(Rect::from_min_max(Pos2::new(art.left(), hy), art.right_bottom()), 0.0, a(rgb(spec.floor), 0.75));
-        for _ in 0..(2 + rng.below(3)) {
-            let cx = art.left() + art.width() * rng.range(0.15, 0.85);
-            let cy = art.top() + art.height() * rng.range(0.15, 0.6);
-            let rr = art.width() * rng.range(0.05, 0.14);
-            let bob = (t * 1.3 + cx).sin() * 2.0 * u;
-            let col = a(rgb(mix(spec.accent, tint, 0.4)), 0.9);
-            match rng.below(3) {
-                0 => {
-                    p.circle_filled(Pos2::new(cx, cy + bob), rr, col);
-                }
-                1 => {
-                    p.rect_filled(Rect::from_center_size(Pos2::new(cx, cy + bob), Vec2::new(rr * 1.6, rr * 1.6)), 0.0, col);
-                }
-                _ => {
-                    p.add(Shape::convex_polygon(vec![Pos2::new(cx, cy - rr + bob), Pos2::new(cx + rr, cy + rr + bob), Pos2::new(cx - rr, cy + rr + bob)], col, Stroke::NONE));
-                }
+    chip_panel(&mut q, 0, 0, w, h, edge, Color32::from_rgb(14, 11, 26));
+    let (ax, ay, aw, ah) = (3, 9, w - 6, (h as f32 * 0.42) as i32);
+    if faded {
+        for j in 0..ah {
+            for i in 0..aw {
+                q.set(ax + i, ay + j, if hash(i, j, 3) % 7 == 0 { a(DIM, 0.25) } else { a(DIM, 0.08) });
             }
         }
-        if kind != CardKind::Dream {
-            emblem(p, art.center(), art.width() * 0.16, match kind {
-                CardKind::Being | CardKind::Shadow => Emblem::Eye,
-                CardKind::Keepsake | CardKind::Echo => Emblem::Shard,
-                CardKind::Place | CardKind::PlaneKey => Emblem::Door,
-                CardKind::Turn | CardKind::Look => Emblem::Moth,
-                _ => Emblem::Crescent,
-            }, a(rgb(tint), 0.95), Color32::from_rgb(14, 11, 26), t);
-        }
+    } else {
+        let tint = if kind == CardKind::Dream { None } else { Some(kind.tint()) };
+        art(&mut q, ax, ay, aw, ah, palette(theme, tint), spec.pattern + (seed % 5) as i32, seed, (t * 3.0) as i32);
     }
-    p.rect_stroke(art, 0.0, Stroke::new(1.0 * u, a(edge, 0.6)));
-    // Kind banner and rarity.
-    text(p, r.left_top() + Vec2::new(10.0 * u, 6.0 * u), Align2::LEFT_TOP, kind.name(), 17.0 * u, rgb(kind.tint()));
-    if let Some(rar) = c.rarity() {
-        text(p, r.right_top() + Vec2::new(-10.0 * u, 6.0 * u), Align2::RIGHT_TOP, rar.name(), 17.0 * u, edge);
+    let fr = a(edge, 0.7);
+    q.fill(ax - 1, ay - 1, aw + 2, 1, fr);
+    q.fill(ax - 1, ay + ah, aw + 2, 1, fr);
+    q.fill(ax - 1, ay, 1, ah, fr);
+    q.fill(ax + aw, ay, 1, ah, fr);
+    q.paint(p);
+    if !faded && kind != CardKind::Dream {
+        let mut big = Cells::new(r.min, c * 2.0);
+        sprite(&mut big, sprite_of(kind_sprite(kind)), (ax + aw / 2) / 2, (ay + ah / 2) / 2, rgb(mix(kind.tint(), [1.0, 1.0, 1.0], 0.2)), CHIP);
+        big.paint(p);
     }
-    let ty = art.bottom() + 6.0 * u;
-    let h = wrap(p, Pos2::new(r.left() + 10.0 * u, ty), r.width() - 20.0 * u, &name, 19.0 * u, if matches!(c, PackCard::Faded { .. }) { a(DIM, 0.8) } else { PAPER });
-    wrap(p, Pos2::new(r.left() + 10.0 * u, ty + h + 2.0 * u), r.width() - 20.0 * u, &body, 16.0 * u, a(DIM, 0.95));
-    if let PackCard::Dream(d) = c {
-        text(p, r.left_bottom() + Vec2::new(10.0 * u, -6.0 * u), Align2::LEFT_BOTTOM, &format!("DREAD {}", d.dread), 16.0 * u, Color32::from_rgb(255, 100, 110));
-        text(p, r.right_bottom() + Vec2::new(-10.0 * u, -6.0 * u), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", d.drift), 16.0 * u, Color32::from_rgb(130, 235, 255));
+    let left = r.left() + 4.0 * c;
+    let right = r.left() + (w as f32 - 4.0) * c;
+    split_text(p, Pos2::new(left, r.top() + 2.5 * c), Align2::LEFT_TOP, kind.name(), 16.0 * u, rgb(kind.tint()), 0.8);
+    if let Some(rar) = card.rarity() {
+        text(p, Pos2::new(right, r.top() + 2.5 * c), Align2::RIGHT_TOP, rar.name(), 16.0 * u, edge);
     }
-    p.rect_stroke(r, 6.0 * u, Stroke::new(2.5 * u, edge));
+    let ty = r.top() + (ay + ah + 2) as f32 * c;
+    let tw = (w - 8) as f32 * c;
+    let nh = wrap(p, Pos2::new(left, ty), tw, &name, 18.0 * u, if faded { a(DIM, 0.8) } else { PAPER });
+    wrap(p, Pos2::new(left, ty + nh + c), tw, &body, 15.0 * u, a(DIM, 0.95));
+    if let PackCard::Dream(d) = card {
+        let by = r.top() + (h as f32 - 3.0) * c;
+        text(p, Pos2::new(left, by), Align2::LEFT_BOTTOM, &format!("DREAD {}", d.dread), 15.0 * u, Color32::from_rgb(255, 100, 110));
+        text(p, Pos2::new(right, by), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", d.drift), 15.0 * u, Color32::from_rgb(130, 235, 255));
+    }
+}
+
+fn backdrop(p: &Painter, m: &Metrics) {
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, Color32::from_rgba_unmultiplied(8, 4, 20, 225));
 }
 
 /// Waking: the night's sealed packs. Pick one; the others fade.
 pub fn draw_packs(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
+    let c = cell(u);
     let still = f.save.settings.reduced_motion;
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.82));
-    text(p, Pos2::new(m.w * 0.5, 34.0 * u), Align2::CENTER_TOP, "THE NIGHT LEFT YOU SOME PACKS", 36.0 * u, crate::ui::ink(f));
+    backdrop(p, m);
+    let ink = crate::ui::ink(f);
+    split_text(p, Pos2::new(m.w * 0.5, 30.0 * u), Align2::CENTER_TOP, "THE NIGHT LEFT YOU SOME PACKS", 38.0 * u, ink, 2.0 * u);
     text(p, Pos2::new(m.w * 0.5, 72.0 * u), Align2::CENTER_TOP, "open one. the others fade with the dark.", 22.0 * u, a(DIM, 0.95));
     let n = f.offers.len().max(1);
-    let pw = 210.0 * u;
-    let ph = 330.0 * u;
+    let pw = (210.0 * u / c).round() * c;
+    let ph = (330.0 * u / c).round() * c;
     let gap = 70.0 * u;
     let total = n as f32 * pw + (n as f32 - 1.0) * gap;
     for (i, pack) in f.offers.iter().enumerate() {
         let on = i == f.cursor.min(n - 1);
-        let lift = if on { 18.0 * u + if still { 0.0 } else { (t * 2.0).sin() * 4.0 * u } } else { 0.0 };
-        let x = m.w * 0.5 - total * 0.5 + i as f32 * (pw + gap);
-        let r = Rect::from_min_size(Pos2::new(x, 130.0 * u - lift), Vec2::new(pw, ph));
+        let bob = if on && !still { ((t * 2.0).sin() * 1.5).round() * c } else { 0.0 };
+        let lift = if on { 6.0 * c + bob } else { 0.0 };
+        let x = ((m.w * 0.5 - total * 0.5 + i as f32 * (pw + gap)) / c).round() * c;
+        let r = Rect::from_min_size(Pos2::new(x, (128.0 * u / c).round() * c - lift), Vec2::new(pw, ph));
         if on {
-            let accent = rgb(pack.theme.spec().accent);
-            for k in 1..7 {
-                p.rect_stroke(r.expand(k as f32 * 4.0 * u), 6.0 * u, Stroke::new(3.0 * u, a(accent, 0.5 / k as f32)));
-            }
+            let mut q = Cells::new(r.min, c);
+            cell_glow(&mut q, 0, 0, (pw / c) as i32, (ph / c) as i32, rgb(pack.theme.spec().accent), 1.0);
+            q.paint(p);
         }
         wrapper(p, r, pack.theme, pack.seed, pack.source == PackSource::Found, t + i as f32 * 0.7, still);
         if !on {
-            p.rect_filled(r, 0.0, a(Color32::BLACK, 0.35));
+            p.rect_filled(r, 0.0, a(Color32::BLACK, 0.4));
+        } else {
+            // The pointer: a pixel arrow over the chosen pack.
+            let mut q = Cells::new(Pos2::new(r.center().x - 3.5 * c, r.top() - 6.0 * c), c);
+            for j in 0..4 {
+                q.fill(j, j, 7 - 2 * j, 1, ink);
+            }
+            q.paint(p);
         }
         info(p, Pos2::new(r.center().x, r.bottom() + 22.0 * u + lift), pack, f, u, on);
     }
     let pity = f.save.lottery.dry_packs;
     text(p, Pos2::new(40.0 * u, m.h - 28.0 * u), Align2::LEFT_BOTTOM, &format!("dry packs in a row: {pity} / {}  (the fifth holds a Lucid dream)", crate::retention::PACK_PITY + 1), 19.0 * u, a(DIM, 0.85));
     text(p, Pos2::new(m.w - 40.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, "LEFT / RIGHT choose    ENTER tear it open", 22.0 * u, a(PAPER, if (t * 2.0) as i32 % 2 == 0 { 0.95 } else { 0.65 }));
+    scanlines(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), c, 26);
 }
 
 fn info(p: &Painter, at: Pos2, pack: &Pack, f: &Flow, u: f32, on: bool) {
-    let alpha = if on { 1.0 } else { 0.6 };
+    let alpha = if on { 1.0 } else { 0.55 };
     let mut y = at.y;
     let mut line = |s: &str, col: Color32, size: f32| {
         text(p, Pos2::new(at.x, y), Align2::CENTER_TOP, s, size * u, a(col, alpha));
@@ -370,44 +492,48 @@ fn info(p: &Painter, at: Pos2, pack: &Pack, f: &Flow, u: f32, on: bool) {
 /// one, the rare slot last.
 pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
+    let c = cell(u);
     let still = f.save.settings.reduced_motion;
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.85));
+    backdrop(p, m);
+    let ink = crate::ui::ink(f);
     let n = f.opened.len();
     let theme = f.opened.first().map_or(Theme::Lobby, |c| c.theme());
-    text(p, Pos2::new(m.w * 0.5, 30.0 * u), Align2::CENTER_TOP, &format!("{} · OPENED", theme.spec().name.to_uppercase()), 32.0 * u, crate::ui::ink(f));
-    let cw = 176.0 * u;
-    let ch = 252.0 * u;
-    let gap = 22.0 * u;
+    split_text(p, Pos2::new(m.w * 0.5, 28.0 * u), Align2::CENTER_TOP, &format!("{} · OPENED", theme.spec().name.to_uppercase()), 34.0 * u, ink, 2.0 * u);
+    let cw = (176.0 * u / c).round() * c;
+    let ch = (252.0 * u / c).round() * c;
+    let gap = (22.0 * u / c).round() * c;
     let total = n as f32 * cw + (n as f32 - 1.0).max(0.0) * gap;
-    // The cards slide out of the torn wrapper in the first moment.
     let out = if still { 1.0 } else { (f.screen_t / 0.8).clamp(0.0, 1.0) };
     let ease = 1.0 - (1.0 - out).powi(3);
-    let home = Pos2::new(m.w * 0.5 - cw * 0.5, 120.0 * u);
-    for (i, c) in f.opened.iter().enumerate() {
+    let top = (116.0 * u / c).round() * c;
+    let home = Pos2::new(m.w * 0.5 - cw * 0.5, top);
+    for (i, card) in f.opened.iter().enumerate() {
         let x = m.w * 0.5 - total * 0.5 + i as f32 * (cw + gap);
-        let pos = home + (Pos2::new(x, 120.0 * u) - home) * ease;
+        let pos = home + (Pos2::new(x, top) - home) * ease;
+        let pos = Pos2::new((pos.x / c).round() * c, (pos.y / c).round() * c);
         let rare = i + 1 == n;
-        let r = Rect::from_min_size(pos + Vec2::new(0.0, if rare && i < f.reveal { -10.0 * u } else { 0.0 }), Vec2::new(cw, ch));
+        let r = Rect::from_min_size(pos - Vec2::new(0.0, if rare && i < f.reveal { 3.0 * c } else { 0.0 }), Vec2::new(cw, ch));
         if i < f.reveal {
-            let glow = match c.rarity() {
-                Some(r) if r >= CardRarity::Lucid => 0.7 + if still { 0.0 } else { 0.3 * (t * 3.0).sin() },
-                Some(r) if r >= CardRarity::Vivid => 0.35,
+            let glow = match card.rarity() {
+                Some(r) if r >= CardRarity::Lucid => 0.8 + if still { 0.0 } else { 0.2 * (t * 3.0).sin() },
+                Some(r) if r >= CardRarity::Vivid => 0.45,
                 _ => 0.0,
             };
-            card_face(p, r, c, if still { 0.0 } else { t }, glow);
+            card_face(p, r, card, if still { 0.0 } else { t }, glow);
         } else {
-            card_back(p, r, crate::ui::ink(f), if still { 0.0 } else { t });
-            if i == f.reveal && f.screen_t > 0.9 {
-                p.rect_stroke(r.expand(4.0 * u), 8.0 * u, Stroke::new(2.0 * u, a(PAPER, 0.5 + 0.4 * (t * 4.0).sin().abs())));
+            card_back(p, r, ink, if still { 0.0 } else { t });
+            if i == f.reveal && f.screen_t > 0.9 && (t * 3.0) as i32 % 2 == 0 {
+                let mut q = Cells::new(r.min, c);
+                cell_glow(&mut q, 0, 0, (cw / c) as i32, (ch / c) as i32, PAPER, 0.8);
+                q.paint(p);
             }
         }
     }
     if out < 1.0 {
-        // The torn wrapper, falling away.
-        let r = Rect::from_min_size(home + Vec2::new(-16.0 * u, 40.0 * u + ease * 300.0 * u), Vec2::new(cw + 32.0 * u, 300.0 * u));
+        let r = Rect::from_min_size(home + Vec2::new(-5.0 * c, 13.0 * c + (ease * 100.0).round() * c), Vec2::new(cw + 10.0 * c, (300.0 * u / c).round() * c));
         wrapper(p, r, theme, 1, false, t, still);
     }
-    let y = 120.0 * u + ch + 40.0 * u;
+    let y = top + ch + 40.0 * u;
     if f.reveal >= n && n > 0 {
         let dreams = f.opened.iter().filter(|c| matches!(c, PackCard::Dream(_))).count();
         let other = f.opened.iter().filter(|c| matches!(c, PackCard::Extra(_))).count();
@@ -423,4 +549,5 @@ pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     let msg = if f.reveal + 1 == n { "ENTER: the rare one" } else if f.reveal < n { "ENTER: turn over" } else { "ENTER: back to the menu" };
     text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, msg, 26.0 * u, a(PAPER, if (t * 2.0) as i32 % 2 == 0 { 0.9 } else { 0.6 }));
+    scanlines(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), c, 26);
 }
