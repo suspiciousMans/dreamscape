@@ -575,12 +575,23 @@ impl Dreamscape {
                 }
             }
             Screen::Cards => {
-                if n.ok && f.screen_t > 0.9 {
-                    let total = f.opened.len();
-                    if f.reveal < total {
-                        f.reveal += 1;
+                // The opening plays by itself: a rip, then a flip at each beat.
+                let times = crate::pack_ui::reveal_times(&f.opened);
+                let t = f.opening_t();
+                if !f.opening_skip && t >= crate::pack_ui::TEAR_TIME * crate::pack_ui::RIP_AT && f.reveal == 0 {
+                    f.sfx.push(Sfx::Confirm);
+                    f.reveal = 1;
+                }
+                let flipped = crate::pack_ui::flips_done(&times, t);
+                while !f.opening_skip && f.reveal >= 1 && f.reveal - 1 < flipped {
+                    f.sfx.push(Sfx::CardFlip);
+                    f.reveal += 1;
+                }
+                if n.ok {
+                    if flipped < f.opened.len() {
+                        f.opening_skip = true;
                         f.sfx.push(Sfx::CardFlip);
-                    } else {
+                    } else if f.screen_t > 0.3 {
                         f.sfx.push(Sfx::Confirm);
                         f.to_title();
                     }
@@ -1183,8 +1194,11 @@ impl Dreamscape {
                         }
                         if which == "cards" {
                             f.open_pack(f.cursor);
-                            f.reveal = std::env::var("DREAMSCAPE_REVEAL").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
-                            f.screen_t = 5.0;
+                            // DREAMSCAPE_T=seconds holds the opening there; without it, skip to the end.
+                            match std::env::var("DREAMSCAPE_T").ok().and_then(|v| v.parse().ok()) {
+                                Some(t) => f.debug_open_t = Some(t),
+                                None => f.opening_skip = true,
+                            }
                         }
                     }
                     "pause" => f.set_screen(Screen::Pause),

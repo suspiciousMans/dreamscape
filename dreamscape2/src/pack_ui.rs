@@ -488,9 +488,185 @@ fn info(p: &Painter, at: Pos2, pack: &Pack, f: &Flow, u: f32, on: bool) {
     }
 }
 
-/// Opening the chosen pack: the cards come out face down and turn over one by
-/// one, the rare slot last.
-pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+// ------------------------------------------------------------------ the opening
+
+/// Seconds the tear takes: the pack rises, trembles, rips, spills light, drops.
+pub const TEAR_TIME: f32 = 1.8;
+/// When (as a fraction of the tear) the foil lets go.
+pub const RIP_AT: f32 = 0.44;
+/// After the tear, before the first flip.
+const LEAD_IN: f32 = 0.45;
+/// How long one flip takes, and the gap between flips.
+pub const FLIP_TIME: f32 = 0.35;
+const STEP: f32 = 0.7;
+/// Extra held breath before the rare slot.
+const FINAL_LINGER: f32 = 0.9;
+/// How long a landed card takes to settle.
+const LAND_TIME: f32 = 0.35;
+
+/// How much a card matters: 0 faded, 1 Faint ... 7 Resonant.
+pub fn tier(c: &PackCard) -> u8 {
+    c.rarity().map_or(0, |r| r as u8 + 1)
+}
+
+/// What one flip feels like: (hold before it, flash, shake px, halo).
+pub fn beat(tier: u8) -> (f32, f32, f32, f32) {
+    match tier {
+        0 => (0.03, 0.0, 0.0, 0.0),
+        1 => (0.0, 0.02, 0.0, 0.05),
+        2 => (0.05, 0.08, 0.5, 0.2),
+        3 => (0.12, 0.18, 1.5, 0.4),
+        4 => (0.25, 0.32, 3.0, 0.6),
+        5 => (0.45, 0.55, 6.0, 0.8),
+        6 => (0.6, 0.7, 8.0, 0.9),
+        _ => (0.75, 0.85, 10.0, 1.0),
+    }
+}
+
+/// When each card starts to flip, in seconds from the start of the opening.
+/// Monotonic; the better the card, the longer the held breath before it.
+pub fn reveal_times(cards: &[PackCard]) -> Vec<f32> {
+    let n = cards.len();
+    let mut t = TEAR_TIME + LEAD_IN;
+    cards
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            t += beat(tier(c)).0 + if i + 1 == n { FINAL_LINGER } else { 0.0 };
+            let start = t;
+            t += STEP;
+            start
+        })
+        .collect()
+}
+
+/// How many cards have turned face up (past the middle of their flip) at `t`.
+pub fn flips_done(times: &[f32], t: f32) -> usize {
+    times.iter().filter(|s| t >= **s + FLIP_TIME * 0.5).count()
+}
+
+/// Screen flash and shake summed over the flips so far.
+fn effects(cards: &[PackCard], times: &[f32], t: f32) -> (f32, Vec2) {
+    let (mut flash, mut sx, mut sy) = (0.0f32, 0.0f32, 0.0f32);
+    for (i, c) in cards.iter().enumerate() {
+        let e = t - (times[i] + FLIP_TIME * 0.5);
+        if !(0.0..2.0).contains(&e) {
+            continue;
+        }
+        let (_, f, sh, _) = beat(tier(c));
+        flash = flash.max(f * (-e * 7.0).exp());
+        let amp = sh * (-e * 5.0).exp();
+        sx += amp * (e * 61.0 + i as f32).sin();
+        sy += amp * (e * 47.0 + 1.7 * i as f32).cos();
+    }
+    (flash.clamp(0.0, 1.0), Vec2::new(sx, sy))
+}
+
+fn smooth(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn ease_out(x: f32) -> f32 {
+    let t = 1.0 - x.clamp(0.0, 1.0);
+    1.0 - t * t * t
+}
+fn ease_in(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t
+}
+
+/// The pack being torn open, `k` 0..1 over [`TEAR_TIME`]:
+/// 0-0.26 it rises to the middle; 0.26-0.44 the pull, a tremble that builds;
+/// 0.44 the foil lets go (flash, recoil, the crimp flies off, sparks);
+/// 0.44-0.7 light pours out; 0.62-1 the body drops and fades.
+fn draw_tear(p: &Painter, m: &Metrics, theme: Theme, seed: u64, k: f32, time: f32) {
+    let u = m.u;
+    let c = cell(u);
+    let k = k.clamp(0.0, 1.0);
+    let pw = (210.0 * u / c).round() * c;
+    let ph = (330.0 * u / c).round() * c;
+    let home = Pos2::new(m.w * 0.5 - pw * 0.5, m.h * 0.5 - ph * 0.5 - 10.0 * u);
+    let rise = smooth(k / 0.26);
+    let pull = smooth((k - 0.26) / 0.18);
+    let release = 1.0 - smooth((k - RIP_AT) / 0.06);
+    let after = ((k - RIP_AT) / (1.0 - RIP_AT)).max(0.0);
+    let recoil = if after > 0.0 { (-after * 14.0).exp() * (after * 38.0).sin() * ph * 0.018 } else { 0.0 };
+    let amp = pw * 0.008 * pull * release;
+    let tremble = Vec2::new(amp * (time * 71.0).sin(), amp * 0.7 * (time * 59.0 + 1.3).cos() - pull * ph * 0.012);
+    let drop = ease_in((k - 0.62) / 0.38);
+    let at = home + Vec2::new(0.0, (1.0 - rise) * m.h * 0.45) + tremble + Vec2::new(0.0, recoil + drop * ph * 0.6);
+    let rect = Rect::from_min_size(at, Vec2::new(pw, ph));
+    let accent = theme.spec().accent;
+    let bright = rgb(mix(accent, [1.0, 1.0, 1.0], 0.45));
+    // A ring of light behind it as the pull builds.
+    if pull > 0.0 {
+        let mut q = Cells::new(rect.min, c);
+        cell_glow(&mut q, 0, 0, (pw / c) as i32, (ph / c) as i32, bright, pull * release * 1.6);
+        q.paint(p);
+    }
+    // Light pouring out of the opening, stacked and stepped.
+    let spill = ease_out(after / 0.35) * (1.0 - smooth((k - 0.6) / 0.15));
+    let lip = (rect.top() + 6.0 * c).round();
+    if spill > 0.0 {
+        let mut mesh = epaint::Mesh::default();
+        for layer in 0..9 {
+            let f = layer as f32 / 8.0;
+            let half = (pw * (0.62 - 0.42 * f) * (0.5 + 0.5 * spill) / c).round() * c;
+            let ht = (ph * (0.15 + 0.5 * (1.0 - f)) * spill / c).round() * c;
+            mesh.add_colored_rect(Rect::from_min_max(Pos2::new(rect.center().x - half, lip - ht), Pos2::new(rect.center().x + half, lip)), a(bright, 0.08 * spill));
+        }
+        p.add(Shape::mesh(mesh));
+    }
+    // The body (below the tear line), fading as it drops.
+    let fade = 1.0 - smooth((k - 0.7) / 0.3);
+    if fade > 0.0 {
+        let body = p.with_clip_rect(Rect::from_min_max(Pos2::new(rect.left() - 2.0, if after > 0.0 { lip } else { rect.top() - 2.0 }), Pos2::new(rect.right() + 2.0, m.h)));
+        wrapper(&body, rect, theme, seed, false, time, false);
+        if fade < 1.0 {
+            p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(8, 4, 20, ((1.0 - fade) * 225.0) as u8));
+        }
+    }
+    // The strip that tears off: up and away, tumbling in steps.
+    if after > 0.0 && after < 0.6 {
+        let fly = ease_out(after / 0.6);
+        let off = Vec2::new(fly * pw * 0.9, -fly * ph * 0.55 + after * after * ph * 0.8);
+        let strip_rect = rect.translate(off);
+        let clip = Rect::from_min_max(strip_rect.min - Vec2::splat(2.0), Pos2::new(strip_rect.right() + 2.0, strip_rect.top() + 6.0 * c));
+        wrapper(&p.with_clip_rect(clip), strip_rect, theme, seed, false, time, false);
+        // The ragged edge it left behind.
+        let mut q = Cells::new(Pos2::new(rect.left(), lip - c), c);
+        for i in 0..(pw / c) as i32 {
+            if hash(i, 0, seed) % 3 == 0 {
+                q.set(i, 0, bright);
+            }
+        }
+        q.paint(p);
+    }
+    // Sparks: cells thrown from the lip, falling back.
+    if after > 0.0 && after < 0.8 {
+        let mut q = Cells::new(Pos2::ZERO, c);
+        for s in 0..28 {
+            let h = hash(s, 7, seed);
+            let vx = ((h % 200) as f32 / 100.0 - 1.0) * pw * 0.9;
+            let vy = -((h / 200 % 100) as f32 / 100.0 * 0.8 + 0.4) * ph;
+            let e = after * 1.2;
+            let x = rect.center().x + vx * e;
+            let y = lip + vy * e + ph * 1.6 * e * e;
+            q.set((x / c) as i32, (y / c) as i32, a(if s % 3 == 0 { Color32::WHITE } else { bright }, 1.0 - after / 0.8));
+        }
+        q.paint(p);
+    }
+    // The flash as the foil lets go.
+    let flash = if after > 0.0 { (-after * 16.0).exp() * 0.6 } else { 0.0 };
+    if flash > 0.01 {
+        p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, Color32::from_white_alpha((flash * 255.0) as u8));
+    }
+}
+
+/// Opening the chosen pack: the tear, then the cards rise face down and turn
+/// over by themselves, dullest first, each beat bigger than the last, the rare
+/// slot last after a held breath. ENTER skips to the end.
+pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, time: f32) {
     let u = m.u;
     let c = cell(u);
     let still = f.save.settings.reduced_motion;
@@ -498,43 +674,81 @@ pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let ink = crate::ui::ink(f);
     let n = f.opened.len();
     let theme = f.opened.first().map_or(Theme::Lobby, |c| c.theme());
-    split_text(p, Pos2::new(m.w * 0.5, 28.0 * u), Align2::CENTER_TOP, &format!("{} · OPENED", theme.spec().name.to_uppercase()), 34.0 * u, ink, 2.0 * u);
+    let t = f.opening_t();
+    let times = reveal_times(&f.opened);
+    let (flash, shake) = if still || f.opening_skip { (0.0, Vec2::ZERO) } else { effects(&f.opened, &times, t) };
+    let shake = Vec2::new(shake.x.round(), shake.y.round());
+    split_text(p, Pos2::new(m.w * 0.5, 28.0 * u) + shake, Align2::CENTER_TOP, &format!("{} · OPENED", theme.spec().name.to_uppercase()), 34.0 * u, ink, 2.0 * u);
     let cw = (176.0 * u / c).round() * c;
     let ch = (252.0 * u / c).round() * c;
     let gap = (22.0 * u / c).round() * c;
     let total = n as f32 * cw + (n as f32 - 1.0).max(0.0) * gap;
-    let out = if still { 1.0 } else { (f.screen_t / 0.8).clamp(0.0, 1.0) };
-    let ease = 1.0 - (1.0 - out).powi(3);
     let top = (116.0 * u / c).round() * c;
-    let home = Pos2::new(m.w * 0.5 - cw * 0.5, top);
-    for (i, card) in f.opened.iter().enumerate() {
-        let x = m.w * 0.5 - total * 0.5 + i as f32 * (cw + gap);
-        let pos = home + (Pos2::new(x, top) - home) * ease;
-        let pos = Pos2::new((pos.x / c).round() * c, (pos.y / c).round() * c);
-        let rare = i + 1 == n;
-        let r = Rect::from_min_size(pos - Vec2::new(0.0, if rare && i < f.reveal { 3.0 * c } else { 0.0 }), Vec2::new(cw, ch));
-        if i < f.reveal {
-            let glow = match card.rarity() {
-                Some(r) if r >= CardRarity::Lucid => 0.8 + if still { 0.0 } else { 0.2 * (t * 3.0).sin() },
-                Some(r) if r >= CardRarity::Vivid => 0.45,
-                _ => 0.0,
-            };
-            card_face(p, r, card, if still { 0.0 } else { t }, glow);
-        } else {
-            card_back(p, r, ink, if still { 0.0 } else { t });
-            if i == f.reveal && f.screen_t > 0.9 && (t * 3.0) as i32 % 2 == 0 {
-                let mut q = Cells::new(r.min, c);
-                cell_glow(&mut q, 0, 0, (cw / c) as i32, (ch / c) as i32, PAPER, 0.8);
-                q.paint(p);
+    let k = t / TEAR_TIME;
+    // The face-down cards rise in behind the torn pack.
+    let rise = ease_out((k - 0.62) / 0.38);
+    if rise > 0.0 {
+        for (i, card) in f.opened.iter().enumerate() {
+            let x = ((m.w * 0.5 - total * 0.5 + i as f32 * (cw + gap)) / c).round() * c;
+            let enter = ease_out(rise * 1.3 - i as f32 * 0.06);
+            let y = top + ((1.0 - enter) * 40.0 * u / c).round() * c;
+            let start = times[i];
+            let since = t - start;
+            let (_, _, _, glow) = beat(tier(card));
+            let landed = t - (start + FLIP_TIME);
+            let lift = if (0.0..LAND_TIME).contains(&landed) && tier(card) > 0 { ((1.0 - landed / LAND_TIME) * (1.0 + tier(card) as f32 * 0.4)).round() * c } else { 0.0 };
+            let rare_lift = if i + 1 == n && since >= FLIP_TIME { 3.0 * c } else { 0.0 };
+            let r = Rect::from_min_size(Pos2::new(x, y - lift - rare_lift) + shake, Vec2::new(cw, ch));
+            if since < 0.0 {
+                card_back(p, r, ink, if still { 0.0 } else { time });
+                // The next to turn breathes.
+                let next = flips_done(&times, t) == i && since > -1.2 && rise >= 1.0;
+                if next && (time * 3.0) as i32 % 2 == 0 {
+                    let mut q = Cells::new(r.min, c);
+                    cell_glow(&mut q, 0, 0, (cw / c) as i32, (ch / c) as i32, PAPER, 0.6);
+                    q.paint(p);
+                }
+            } else if since < FLIP_TIME {
+                // The flip: the card narrows to an edge and opens out face up.
+                let h = since / FLIP_TIME;
+                let sx = (h * std::f32::consts::PI).cos().abs();
+                let wcells = ((cw / c) * sx).round().max(1.0);
+                let rr = Rect::from_center_size(r.center(), Vec2::new(wcells * c, ch));
+                if h < 0.5 {
+                    let mut q = Cells::new(rr.min, c);
+                    chip_panel(&mut q, 0, 0, wcells as i32, (ch / c) as i32, a(ink, 0.8), Color32::from_rgb(16, 12, 30));
+                    q.paint(p);
+                } else {
+                    let edge = card.rarity().map_or(a(DIM, 0.5), rarity_color);
+                    let mut q = Cells::new(rr.min, c);
+                    chip_panel(&mut q, 0, 0, wcells as i32, (ch / c) as i32, edge, Color32::from_rgb(14, 11, 26));
+                    q.paint(p);
+                }
+            } else {
+                let pulse = if still { 1.0 } else { 0.8 + 0.2 * (time * 3.0).sin() };
+                card_face(p, r, card, if still { 0.0 } else { time }, glow * pulse);
+                // A burst of cells off a good card as it lands.
+                if tier(card) >= 3 && (0.0..0.6).contains(&landed) && !still {
+                    let col = card.rarity().map_or(PAPER, rarity_color);
+                    let mut q = Cells::new(Pos2::ZERO, c);
+                    for s in 0..(6 + tier(card) as i32 * 4) {
+                        let hsh = hash(s, i as i32, 99);
+                        let ang = (hsh % 628) as f32 / 100.0;
+                        let dist = (0.3 + (hsh / 628 % 100) as f32 / 100.0) * cw * 0.9 * ease_out(landed / 0.6);
+                        let pt = r.center() + Vec2::new(ang.cos() * dist, ang.sin() * dist * 1.3);
+                        q.set((pt.x / c) as i32, (pt.y / c) as i32, a(col, 1.0 - landed / 0.6));
+                    }
+                    q.paint(p);
+                }
             }
         }
     }
-    if out < 1.0 {
-        let r = Rect::from_min_size(home + Vec2::new(-5.0 * c, 13.0 * c + (ease * 100.0).round() * c), Vec2::new(cw + 10.0 * c, (300.0 * u / c).round() * c));
-        wrapper(p, r, theme, 1, false, t, still);
+    if k < 1.0 {
+        draw_tear(p, m, theme, 1, k, time);
     }
+    let done = flips_done(&times, t) >= n;
     let y = top + ch + 40.0 * u;
-    if f.reveal >= n && n > 0 {
+    if done && n > 0 {
         let dreams = f.opened.iter().filter(|c| matches!(c, PackCard::Dream(_))).count();
         let other = f.opened.iter().filter(|c| matches!(c, PackCard::Extra(_))).count();
         let dust: i32 = f.opened.iter().map(|c| if let PackCard::Faded { dust, .. } = c { *dust } else { 0 }).sum();
@@ -547,7 +761,45 @@ pub fn draw_opening(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             text(p, Pos2::new(m.w * 0.5, y + 32.0 * u), Align2::CENTER_TOP, &format!("the {} goes to {}", e.kind.name().to_lowercase(), e.kind.home()), 20.0 * u, a(DIM, 0.95));
         }
     }
-    let msg = if f.reveal + 1 == n { "ENTER: the rare one" } else if f.reveal < n { "ENTER: turn over" } else { "ENTER: back to the menu" };
-    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, msg, 26.0 * u, a(PAPER, if (t * 2.0) as i32 % 2 == 0 { 0.9 } else { 0.6 }));
+    let msg = if done { "ENTER: back to the menu" } else { "ENTER: skip" };
+    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, msg, 26.0 * u, a(PAPER, if (time * 2.0) as i32 % 2 == 0 { 0.9 } else { 0.6 }));
+    if flash > 0.01 {
+        p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, Color32::from_white_alpha((flash * 200.0) as u8));
+    }
     scanlines(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), c, 26);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packs::Extra;
+
+    fn extra(r: CardRarity) -> PackCard {
+        PackCard::Extra(Extra { kind: CardKind::Keepsake, name: "x".into(), text: "y".into(), rarity: r, theme: Theme::Garden, seed: 1 })
+    }
+
+    #[test]
+    fn flips_wait_for_the_tear_and_hold_longer_before_better_cards() {
+        let cards = vec![extra(CardRarity::Faint), extra(CardRarity::Hazy), extra(CardRarity::Vivid), extra(CardRarity::Vivid), extra(CardRarity::Prophetic)];
+        let t = reveal_times(&cards);
+        assert!(t[0] >= TEAR_TIME, "nothing turns before the pack is open");
+        for w in t.windows(2) {
+            assert!(w[1] > w[0]);
+        }
+        // The gap before the rare slot is the longest.
+        let gaps: Vec<f32> = t.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.last().unwrap() > &gaps[0]);
+        assert!(*t.last().unwrap() < 9.0, "the whole opening stays short: {t:?}");
+        assert_eq!(flips_done(&t, 0.0), 0);
+        assert_eq!(flips_done(&t, 1.0e6), 5);
+    }
+
+    #[test]
+    fn better_cards_hit_harder() {
+        for k in 1..7u8 {
+            let (h0, f0, s0, g0) = beat(k);
+            let (h1, f1, s1, g1) = beat(k + 1);
+            assert!(h1 >= h0 && f1 > f0 && s1 >= s0 && g1 > g0, "tier {k}");
+        }
+    }
 }

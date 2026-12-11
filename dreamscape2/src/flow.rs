@@ -166,6 +166,10 @@ pub struct Flow {
     pub offers: Vec<crate::packs::Pack>,
     pub opened: Vec<crate::packs::PackCard>,
     pub waking_run: Option<Run>,
+    /// The opening was skipped to the end (ENTER while it played).
+    pub opening_skip: bool,
+    /// Debug (screenshots): hold the opening at this many seconds.
+    pub debug_open_t: Option<f32>,
 }
 
 /// The last conversation: the dust-engine dialogue runner over a story built from you.
@@ -207,7 +211,7 @@ impl Flow {
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
             chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
-            offers: vec![], opened: vec![], waking_run: None,
+            offers: vec![], opened: vec![], waking_run: None, opening_skip: false, debug_open_t: None,
         }
     }
 
@@ -1770,10 +1774,19 @@ impl Flow {
         self.opened = cards;
         self.offers.clear();
         self.reveal = 0;
+        self.opening_skip = self.save.settings.reduced_motion;
         self.persist();
         self.sfx.push(Sfx::Confirm);
         self.set_screen(Screen::Cards);
         self.announce(ach);
+    }
+
+    /// Seconds into the pack opening (the tear, then the flips), honouring a skip.
+    pub fn opening_t(&self) -> f32 {
+        if self.opening_skip {
+            return 1.0e6;
+        }
+        self.debug_open_t.unwrap_or(self.screen_t)
     }
 
     /// A packet picked up in a dream; past the carry limit it is left where it lay.
