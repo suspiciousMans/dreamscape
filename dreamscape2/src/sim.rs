@@ -245,6 +245,8 @@ pub enum Ev {
     ShadowGone,
     /// You spoke to the shadow at the end.
     ShadowTalk,
+    /// You spoke to another dreamer standing in this dream.
+    Meet(u32),
 }
 
 /// Something falling out of a meteor sky.
@@ -543,6 +545,9 @@ pub struct Sim {
     pub crumbs: dust_engine::follow::PartyTrail,
     pub shadow: Option<crate::shadow::Shadow>,
     pub shadow_motes: Vec<Mote>,
+    /// Another dreamer standing in this dream, and a companion walking beside you at the start.
+    pub meeting: Option<crate::meet::Figure>,
+    pub walker: Option<crate::meet::Walker>,
     /// Pieces of your place, how whole they are, and whether this dream is the place itself.
     pub place_props: Vec<crate::place::PlaceProp>,
     pub place_coh: f32,
@@ -572,7 +577,7 @@ pub struct Tear {
     pub life: f32,
 }
 
-fn v3(c: (f32, f32), y: f32) -> Vec3 {
+pub fn v3(c: (f32, f32), y: f32) -> Vec3 {
     Vec3::new(c.0, y, c.1)
 }
 
@@ -651,7 +656,7 @@ impl Sim {
             }).collect(),
             talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
-            fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![],
+            fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
             dream,
         };
@@ -758,6 +763,23 @@ impl Sim {
         }
         if let Some(at) = self.story_target() {
             return Some(("a note is waiting: find it".to_string(), at));
+        }
+        if let Some(f) = self.meeting.as_ref().filter(|f| f.visible() && !f.leaving) {
+            // Someone in this dream wants a word; if they asked a favour, it comes next.
+            if let Some(q) = self.quests.of_giver(f.giver) {
+                let quest = &self.quests.quests[q];
+                match self.quests.stage[q] {
+                    crate::quests::Stage::Out(k) => {
+                        let m = &quest.marks[k];
+                        return Some((format!("{}: {} (for {})", quest.title.to_lowercase(), m.label.to_lowercase(), f.name), v3(Dream::center(m.cell), 0.0)));
+                    }
+                    crate::quests::Stage::Return => return Some((format!("go back to {}", f.name), f.pos)),
+                    _ => {}
+                }
+            }
+            if !f.talked {
+                return Some(("someone is standing there: go and speak with them".to_string(), f.pos));
+            }
         }
         if self.final_room {
             if let Some(sh) = self.shadow.as_ref().filter(|s| s.visible()) {
@@ -1109,6 +1131,82 @@ impl Sim {
     pub fn npc_near(&self) -> Option<usize> {
         let me = self.p.pos;
         self.npcs.iter().enumerate().filter(|(_, n)| n.plane as usize == self.plane).map(|(i, n)| (i, (n.pos - me).truncate_xz().length())).filter(|(_, d)| *d < 2.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
+    /// The dreamer close enough to speak to.
+    pub fn figure_near(&self) -> Option<&crate::meet::Figure> {
+        let f = self.meeting.as_ref().filter(|f| f.visible() && !f.leaving)?;
+        (self.plane == 0 && (f.pos - self.p.pos).truncate_xz().length() < 3.0).then_some(f)
+    }
+
+    /// Put another dreamer in the dream: where they stand, and (if there is
+    /// one to ask) the favour they hang on the errand system. Returns false
+    /// when the dream has no room for them.
+    pub fn add_dreamer(&mut self, dr: &crate::lore::Dreamer, with_favour: bool) -> bool {
+        let avoid: Vec<Pos> = self.npcs.iter().map(|n| n.cell).chain(self.note_at).chain(self.place_props.iter().map(|p| p.cell)).collect();
+        let Some(cell) = crate::meet::place(&self.dream, dr.weight, self.dream.seed ^ dr.id as u64, &avoid) else { return false };
+        let giver = self.givers.len();
+        self.givers.push(crate::quests::Giver { plane: 0, cell, name: dr.name.to_uppercase(), errand: true });
+        if with_favour {
+            let mut taken: Vec<Pos> = vec![cell, self.dream.start, self.dream.portal, self.dream.shard];
+            taken.extend(self.dream.exits.iter().map(|e| e.pos));
+            taken.extend(self.dream.pieces.iter().copied());
+            taken.extend(self.dream.caches.iter().copied());
+            taken.extend(self.dream.tokens.iter().copied());
+            taken.extend(avoid.iter().copied());
+            if let Some(q) = crate::quests::favour(&self.dream, giver, cell, dr, &taken, self.dream.seed) {
+                self.quests.push(q);
+            }
+        }
+        let (px, pz) = Dream::center(self.dream.start);
+        let pos = v3(Dream::center(cell), 0.0);
+        self.meeting = Some(crate::meet::Figure { id: dr.id, name: dr.name.clone(), look: crate::meet::look(dr), pos, cell, face: (px - pos.x).atan2(pz - pos.z), giver, talked: false, fade: 1.0, leaving: false });
+        true
+    }
+
+    /// Where their favour stands, for the talk.
+    pub fn favour_state(&self, giver: usize) -> crate::meet::Fav {
+        use crate::quests::Stage;
+        let Some(q) = self.quests.of_giver(giver) else { return crate::meet::Fav::None };
+        let quest = &self.quests.quests[q];
+        match self.quests.stage[q] {
+            Stage::Offered => crate::meet::Fav::Offer(quest.ask.clone()),
+            Stage::Out(_) => crate::meet::Fav::Open(quest.nudge.clone()),
+            Stage::Return => crate::meet::Fav::Ready(quest.thanks.clone()),
+            Stage::Done => crate::meet::Fav::None,
+        }
+    }
+
+    fn update_dreamers(&mut self, inp: &Input, dt: f32) {
+        let me = self.p.pos;
+        if let Some(f) = self.meeting.as_mut() {
+            let to = me - f.pos;
+            if to.truncate_xz().length() < 9.0 && !f.leaving {
+                let want = to.x.atan2(to.z);
+                let mut d = want - f.face;
+                while d > std::f32::consts::PI {
+                    d -= std::f32::consts::TAU;
+                }
+                while d < -std::f32::consts::PI {
+                    d += std::f32::consts::TAU;
+                }
+                f.face += d * (1.0 - (-dt * 2.5).exp());
+            }
+            if f.leaving {
+                f.fade = (f.fade - dt / 2.5).max(0.0);
+            }
+        }
+        if inp.talk && self.talk.is_none() {
+            if let Some(id) = self.figure_near().map(|f| f.id) {
+                self.events.push(Ev::Meet(id));
+            }
+        }
+        if let Some(w) = self.walker.as_mut() {
+            w.update(dt, me, self.p.dir, &self.dream.grid);
+            if w.done() {
+                self.walker = None;
+            }
+        }
     }
 
     fn update_beings(&mut self, inp: &Input, dt: f32) {
@@ -1547,6 +1645,7 @@ impl Sim {
         // ---- pickups
         self.update_pickups(dt);
         self.update_beings(inp, dt);
+        self.update_dreamers(inp, dt);
         self.turns_step(dt);
         self.update_world(dt, feature);
         self.lucid_step(dt);

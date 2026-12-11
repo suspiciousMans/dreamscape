@@ -40,6 +40,8 @@ pub enum Screen {
     Photo,
     /// The last conversation, with the shadow, before the ending.
     Shadow,
+    /// A conversation with another dreamer met in their dream.
+    Meet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,6 +155,8 @@ pub struct Flow {
     pub eye_hint: Option<(String, f32)>,
     /// The talk with the shadow, when it is on.
     pub shadow_talk: Option<ShadowTalk>,
+    /// The talk with another dreamer, when it is on.
+    pub meet_talk: Option<MeetTalk>,
     /// Debug (screenshots): pretend the save's place is this one.
     pub debug_place: Option<usize>,
 }
@@ -168,6 +172,21 @@ pub struct ShadowTalk {
     pub dream_over: bool,
 }
 
+/// A conversation with another dreamer: the same dialogue runner, over a story built from them.
+pub struct MeetTalk {
+    pub id: u32,
+    pub name: String,
+    pub glow: [f32; 3],
+    pub story: dust_engine::dialogue::Story,
+    pub flags: dust_engine::dialogue::Flags,
+    pub runner: dust_engine::dialogue::Runner,
+    pub beats: Vec<&'static str>,
+    pub beat: usize,
+    pub fav: crate::meet::Fav,
+    /// Notes of theirs you had read when it began.
+    pub notes: u32,
+}
+
 impl Flow {
     pub fn new(path: Option<PathBuf>) -> Flow {
         let mut save = path.as_deref().map(load).unwrap_or_default();
@@ -180,7 +199,7 @@ impl Flow {
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
-            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, debug_place: None,
+            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
         }
     }
 
@@ -367,6 +386,7 @@ impl Flow {
             self.last_stage = None;
         }
         let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
+        let room_made = room.is_some();
         let (act, save_seed, dseed) = (self.save.lore.act(), self.save.lore.save_seed, run.dream_seed());
         if let Some(room) = room {
             sim.turns.clear();
@@ -390,6 +410,19 @@ impl Flow {
                 if route.len() >= 2 {
                     sim.shadow = Some(crate::shadow::Shadow::walker(route));
                 }
+            }
+        }
+        // Another dreamer may stand in a dream that is theirs; a companion walks beside you a while.
+        if !room_made && !nightmare && !sim.dream.theme.is_special() && self.tutorial.is_none() && save_seed != 0 {
+            let lore = &self.save.lore;
+            let here = crate::meet::dreamer_here(lore, dseed);
+            if let Some(id) = here {
+                let dr = crate::lore::dreamer(save_seed, id);
+                sim.add_dreamer(&dr, lore.favour_note(id, depth).is_some());
+            }
+            if let Some(c) = lore.companion().filter(|c| Some(*c) != here) {
+                let dr = crate::lore::dreamer(save_seed, c);
+                sim.walker = Some(crate::meet::Walker::new(&dr, sim.start_pos()));
             }
         }
         // What the fears say, in the voice of your own weight.
@@ -633,6 +666,14 @@ impl Flow {
         let Some(run) = self.run.as_ref() else { return };
         let (dseed, depth, theme) = (run.dream_seed(), run.depth, run.theme);
         let Some(found) = self.save.lore.collect(dseed, depth) else { return };
+        let _ = (dseed, depth);
+        self.present_found(found);
+    }
+
+    /// A note is yours now: show its page (after a memory of where it lay).
+    fn present_found(&mut self, found: crate::lore::Found) {
+        let Some(run) = self.run.as_ref() else { return };
+        let theme = run.theme;
         if found.id == 0 {
             let i = crate::dream::ALL_THEMES.iter().position(|t| *t == theme).unwrap_or(0) as u32;
             if !self.save.lore.found_in.iter().any(|(k, _)| *k == found.k) {
@@ -762,6 +803,7 @@ impl Flow {
         let evs = sim.take_events();
         let mut reached = false;
         let mut woke = false;
+        let mut meet = false;
         for ev in evs {
             self.sfx.push(Sfx::Sim(ev));
             if let Some(t) = self.tutorial.as_mut() {
@@ -821,6 +863,7 @@ impl Flow {
                     }
                 }
                 Ev::ShadowTalk => self.begin_shadow_talk(false),
+                Ev::Meet(_) => meet = true,
                 Ev::Ability(_) => run.stats.abilities_used += 1,
                 Ev::Played(slot) => {
                     if let (Some(d), Some(sim)) = (self.deck.as_mut(), self.sim.as_mut()) {
@@ -969,6 +1012,9 @@ impl Flow {
         }
         self.story_hints(dt);
         self.sync_hand();
+        if meet && !reached && !woke {
+            self.begin_meet();
+        }
         if woke && !reached {
             self.wake_early();
         } else if reached {
@@ -1065,6 +1111,112 @@ impl Flow {
                 self.chosen_next = sim.dream.exits.first().map(|e| e.theme);
             }
             self.on_reached();
+        }
+    }
+
+    /// You speak with the dreamer standing here.
+    pub fn begin_meet(&mut self) {
+        use dust_engine::dialogue::Runner;
+        let Some(sim) = self.sim.as_mut() else { return };
+        let Some(fig) = sim.meeting.clone() else { return };
+        let lore = &self.save.lore;
+        let d = crate::lore::dreamer(lore.save_seed, fig.id);
+        let notes = lore.count(fig.id);
+        let met_before = lore.met.contains(&fig.id);
+        let again = fig.talked;
+        let fav = sim.favour_state(fig.giver);
+        let story = crate::meet::story(&d, met_before, &fav);
+        let flags = crate::meet::flags(notes);
+        let beats: Vec<&'static str> = crate::meet::beats(notes, again).to_vec();
+        let Some(first) = crate::meet::scene_for(&story, beats[0], &flags) else { return };
+        // Turn to them.
+        let to = fig.pos - sim.p.pos;
+        sim.p.dir = dust_engine::glam::Vec2::new(to.x, to.z).normalize_or_zero();
+        if let Some(m) = sim.meeting.as_mut() {
+            m.talked = true;
+        }
+        if !self.save.lore.met.contains(&fig.id) {
+            self.save.lore.met.push(fig.id);
+        }
+        if let Some(run) = self.run.as_mut() {
+            run.log.met(&d.name);
+        }
+        self.meet_talk = Some(MeetTalk { id: fig.id, name: d.name.clone(), glow: fig.look.glow, runner: Runner::start(first), story, flags, beats, beat: 0, fav, notes });
+        self.sfx.push(Sfx::Confirm);
+        self.set_screen(Screen::Meet);
+    }
+
+    /// One frame of the talk: `confirm` advances, `nav` moves between choices.
+    pub fn meet_step(&mut self, dt: f32, confirm: bool, nav: i32) {
+        use dust_engine::dialogue::{DialogueEvent, Runner, VoterInput};
+        let Some(t) = self.meet_talk.as_mut() else { return };
+        let (done, evs) = t.runner.update(dt, &t.story, &mut t.flags, &[VoterInput { confirm, nav }]);
+        for e in evs {
+            match e {
+                DialogueEvent::Blip => self.sfx.push(Sfx::Select),
+                DialogueEvent::Choice { .. } => self.sfx.push(Sfx::Confirm),
+                _ => {}
+            }
+        }
+        if !done {
+            return;
+        }
+        let t = self.meet_talk.as_mut().unwrap();
+        // "I'll leave you to it" ends it there.
+        let next = if t.flags.get("leave") > 0 {
+            None
+        } else {
+            (t.beat + 1..t.beats.len()).find_map(|b| crate::meet::scene_for(&t.story, t.beats[b], &t.flags).map(|i| (b, i)))
+        };
+        match next {
+            Some((b, sc)) => {
+                t.beat = b;
+                t.runner = Runner::start(sc);
+            }
+            None => self.finish_meet(),
+        }
+    }
+
+    /// The talk is over: take the favour they asked, give back the one you did,
+    /// or let them go. Helping reveals their next note on the spot.
+    fn finish_meet(&mut self) {
+        let Some(t) = self.meet_talk.take() else { return };
+        self.sfx.push(Sfx::Back);
+        self.set_screen(Screen::Playing);
+        let Some(sim) = self.sim.as_mut() else { return };
+        let Some(giver) = sim.meeting.as_ref().map(|f| f.giver) else { return };
+        let mut reveal = false;
+        match &t.fav {
+            crate::meet::Fav::Offer(_) if t.flags.get("accept") > 0 => {
+                sim.talk_errand(giver);
+            }
+            crate::meet::Fav::Ready(_) => {
+                sim.talk_errand(giver);
+                reveal = true;
+            }
+            _ => {}
+        }
+        if crate::meet::stage(t.notes) == crate::meet::Stage::Goodbye && t.flags.get("bye") > 0 {
+            if let Some(f) = sim.meeting.as_mut() {
+                f.leaving = true;
+            }
+            if !self.save.lore.farewell.contains(&t.id) {
+                self.save.lore.farewell.push(t.id);
+            }
+            self.toast(format!("{} WALKS ON", t.name.to_uppercase()), "they will not be here again. they are all right.", 4.5);
+        }
+        self.persist();
+        if reveal {
+            let Some(run) = self.run.as_ref() else { return };
+            let (dseed, depth) = (run.dream_seed(), run.depth);
+            if let Some(found) = self.save.lore.reveal(t.id, dseed, depth) {
+                if self.save.lore.last_read == dseed {
+                    if let Some(sim) = self.sim.as_mut() {
+                        sim.note_taken = true;
+                    }
+                }
+                self.present_found(found);
+            }
         }
     }
 
@@ -1614,6 +1766,7 @@ impl Flow {
             Screen::Flashback => self.set_screen(Screen::Note),
             Screen::Note => self.close_note(),
             Screen::Shadow => self.shadow_step(1.0, true, 0),
+            Screen::Meet => self.meet_step(1.0, true, 0),
             _ => {}
         }
     }
