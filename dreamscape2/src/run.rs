@@ -644,7 +644,8 @@ impl Run {
         if depth < start || Run::is_nightmare_depth(depth) {
             return vec![];
         }
-        let odds = (0.25 + 0.03 * depth as f32).min(0.7);
+        // REM makes the dream stranger: twists come likelier.
+        let odds = (0.25 + 0.03 * depth as f32 + crate::sleep::strange_bonus(depth)).min(0.8);
         if !rng.chance(odds) {
             return vec![];
         }
@@ -895,5 +896,15 @@ mod tests {
             assert!(r.roll_twists(&mut rng, 1).is_empty());
             assert!(r.roll_twists(&mut rng, 5).is_empty(), "nightmares have no twists");
         }
+    }
+
+    #[test]
+    fn rem_dreams_roll_more_twists() {
+        let r = run();
+        let mut rng = Rng::new(9);
+        let count = |d: u32, rng: &mut Rng| (0..600).filter(|_| !r.roll_twists(rng, d).is_empty()).count();
+        let deep = count(2, &mut rng);
+        let rem = count(4, &mut rng);
+        assert!(rem > deep + 80, "deep {deep} rem {rem}");
     }
 }

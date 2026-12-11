@@ -47,6 +47,14 @@ pub enum Sfx {
     Descend,
 }
 
+/// The card that fades across the dream when the night moves into a new stage of sleep.
+#[derive(Clone, Copy, Debug)]
+pub struct StageCard {
+    pub stage: crate::sleep::Stage,
+    pub left: f32,
+}
+pub const STAGE_CARD_SECS: f32 = 4.5;
+
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub text: String,
@@ -109,6 +117,9 @@ pub struct Flow {
     /// The note on screen, and the chapter title fading across the dream.
     pub reading: Option<crate::story::Reading>,
     pub chapter: Option<crate::story::Chapter>,
+    /// The stage of sleep last announced, and its card fading across the dream.
+    pub last_stage: Option<crate::sleep::Stage>,
+    pub stage_card: Option<StageCard>,
     /// Reading your twelfth note means the dream ends in the ending.
     pub note_ending: bool,
     /// What the note's reader is told once they put it away.
@@ -131,7 +142,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, note_ending: false, after_note: vec![], memory_dreamer: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0,
             chosen_next: None, last_rating: None,
         }
     }
@@ -305,6 +316,10 @@ impl Flow {
         self.note_ending = false;
         self.reading = None;
         self.chapter = None;
+        self.stage_card = None;
+        if run.depth <= 1 {
+            self.last_stage = None;
+        }
         let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
         if pending.is_some() {
             sim.place_note();
@@ -437,6 +452,12 @@ impl Flow {
                 self.chapter = None;
             }
         }
+        if let Some(c) = self.stage_card.as_mut() {
+            c.left -= dt;
+            if c.left <= 0.0 {
+                self.stage_card = None;
+            }
+        }
         self.screen_t += dt;
         if self.screen != Screen::Playing {
             return;
@@ -445,6 +466,14 @@ impl Flow {
         self.dream_clock += dt;
         let was = sim.p.pos;
         sim.step(input, dt);
+        // The night moves on: a short card says to which stage of sleep.
+        let stage = sim.sleep_stage();
+        if self.last_stage != Some(stage) {
+            self.last_stage = Some(stage);
+            if self.tutorial.is_none() {
+                self.stage_card = Some(StageCard { stage, left: STAGE_CARD_SECS });
+            }
+        }
         if let Some(t) = self.tutorial.as_mut() {
             t.moved(((sim.p.pos.x - was.x).hypot(sim.p.pos.z - was.z)).min(1.0));
             t.looked(input.view);

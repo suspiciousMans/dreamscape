@@ -138,6 +138,44 @@ fn bar(p: &Painter, r: Rect, k: f32, fill: Color32, back: Color32) {
 
 // ------------------------------------------------------------------ HUD
 
+/// A moon `full` of the way lit (0 new .. 1 full), lit from the right, drawn as a disc with
+/// the dark part carved out by a second disc.
+pub fn moon(p: &Painter, c: Pos2, r: f32, full: f32, col: Color32) {
+    p.circle_stroke(c, r, Stroke::new(1.2, a(col, 0.8)));
+    if full < 0.04 {
+        return;
+    }
+    // Fill the lit part: a column of thin strips between the limb and the terminator.
+    let k = (1.0 - full * 2.0).clamp(-1.0, 1.0); // terminator x as a fraction of r: -1 full .. 1 new
+    let n = 9;
+    for i in 0..n {
+        let y = -1.0 + (i as f32 + 0.5) * 2.0 / n as f32;
+        let half = (1.0 - y * y).max(0.0).sqrt();
+        let x0 = k * half;
+        let x1 = half;
+        if x1 > x0 {
+            p.rect_filled(Rect::from_min_max(Pos2::new(c.x + x0 * r, c.y + (y - 1.0 / n as f32) * r), Pos2::new(c.x + x1 * r, c.y + (y + 1.0 / n as f32) * r)), 0.0, a(col, 0.85));
+        }
+    }
+}
+
+/// The card that fades across the dream as the night moves into a new stage of sleep.
+pub fn draw_stage_card(p: &Painter, m: &Metrics, c: &crate::flow::StageCard, ink: Color32) {
+    let u = m.u;
+    let age = crate::flow::STAGE_CARD_SECS - c.left;
+    let k = (age / 1.0).min(c.left / 1.6).clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return;
+    }
+    let mid = Pos2::new(m.w * 0.5, m.h * 0.78);
+    let band = Rect::from_center_size(mid, Vec2::new(m.w, 120.0 * u));
+    p.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(4, 3, 14, (110.0 * k) as u8));
+    moon(p, Pos2::new(mid.x, mid.y - 34.0 * u), 12.0 * u, crate::sleep::moon(c.stage), a(Color32::from_rgb(220, 224, 255), k));
+    let spaced: String = c.stage.name().chars().flat_map(|ch| [ch, ' ']).collect();
+    text(p, Pos2::new(mid.x, mid.y - 12.0 * u), Align2::CENTER_TOP, spaced.trim_end(), 34.0 * u, a(Color32::from_rgb(236, 232, 245), k));
+    text(p, Pos2::new(mid.x, mid.y + 30.0 * u), Align2::CENTER_TOP, c.stage.line(), 18.0 * u, a(ink, 0.85 * k));
+}
+
 pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let (Some(sim), Some(run)) = (f.sim.as_ref(), f.run.as_ref()) else { return };
     let u = m.u;
@@ -157,6 +195,13 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     for i in 0..run.need {
         let have = i < run.shards;
         diamond(p, Pos2::new(cx + i as f32 * 12.0 * u, 26.0 * u), 5.0 * u, if have { CYAN } else { a(CYAN, 0.15) }, Some(a(CYAN, 0.6)));
+    }
+    // The stage of tonight's sleep, as a small moon.
+    {
+        let st = sim.sleep_stage();
+        let mc = Pos2::new(cx + run.need as f32 * 12.0 * u + 14.0 * u, 26.0 * u);
+        moon(p, mc, 6.5 * u, crate::sleep::moon(st), a(ink, 0.8));
+        text(p, Pos2::new(mc.x + 12.0 * u, mc.y), Align2::LEFT_CENTER, st.name(), 11.0 * u, a(ink, 0.45));
     }
     if sim.p.ward {
         text(p, Pos2::new(20.0 * u, 44.0 * u), Align2::LEFT_TOP, "WARDED", 14.0 * u, GOLD);
@@ -252,6 +297,9 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
         p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
+    }
+    if let Some(c) = &f.stage_card {
+        draw_stage_card(p, m, c, ink);
     }
     // Twists, small, under the step line.
     let mut y = 96.0 * u;
@@ -1178,6 +1226,8 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "CHUNKINESS (render scale)".into(), value: format!("< {:.0}% >", s.res_scale * 100.0), enabled: true },
         Row { label: "REDUCED MOTION".into(), value: onoff(s.reduced_motion), enabled: true },
         Row { label: "HINTS".into(), value: onoff(s.hints), enabled: true },
+        Row { label: "GUIDE THREAD".into(), value: onoff(s.thread), enabled: true },
+        Row { label: "GUIDE HUM".into(), value: onoff(s.hum), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }

@@ -4,7 +4,7 @@ use crate::dream::*;
 use crate::gfx::*;
 use crate::meta::EYES;
 use crate::sim::*;
-use dust_engine::glam::{Mat4, Vec3};
+use dust_engine::glam::{Mat4, Vec2, Vec3};
 use dust_engine::glow::{self, HasContext};
 use std::f32::consts::TAU;
 
@@ -139,6 +139,21 @@ pub struct Scene {
     /// How dark the world is beyond your sight (0 = not at all).
     pub spot_k: f32,
     last_dream: u64,
+    /// What each giant out in the fog makes of you (see `notice`).
+    giants: std::cell::RefCell<[crate::notice::Attention; 3]>,
+    /// Frame time of the render in hand, for the slow things drawn in `&self` code.
+    frame_dt: f32,
+    /// The guide thread, and whether the settings want it drawn.
+    pub show_thread: bool,
+    thread: std::cell::RefCell<ThreadState>,
+}
+
+/// The thread's cached walk, and how hard it is tugging (smoothed).
+#[derive(Default)]
+struct ThreadState {
+    key: Option<((i32, i32), (i32, i32), usize)>,
+    route: Vec<Vec3>,
+    away: f32,
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -150,7 +165,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 
 impl Scene {
     pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
-        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, last_dream: u64::MAX })
+        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
     }
 
     pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
@@ -214,7 +229,18 @@ impl Scene {
     }
 
     pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
-        let spec = sim.look_spec();
+        let mut spec = sim.look_spec();
+        // The stage of the night colours the fog and the sky, and thickens or thins the air.
+        let feel = crate::sleep::feel(sim.sleep_units(), t);
+        {
+            let dress = |c: [f32; 3]| {
+                let c = mix(c, feel.tint, feel.tint_k);
+                [(c[0] * feel.light).min(1.0), (c[1] * feel.light).min(1.0), (c[2] * feel.light).min(1.0)]
+            };
+            spec.fog = dress(spec.fog);
+            spec.sky_top = dress(spec.sky_top);
+        }
+        self.frame_dt = dt;
         let id = sim.dream.seed ^ sim.dream.depth as u64;
         if id != self.last_dream {
             self.last_dream = id;
@@ -267,7 +293,7 @@ impl Scene {
             Style::Playful => 0.4,
             Style::Vast => 0.25,
         };
-        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 };
+        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * feel.fog;
         // Sight is measured from the dreamer, but the fog from the camera hanging behind
         // them: push the fog back by that gap, or short-sighted dreams drown the dreamer too.
         let cam_back = (cam.pos - sim.p.pos).length();
@@ -308,7 +334,7 @@ impl Scene {
             let amt = if r.chance(0.7) { r.range(0.05, 0.32) } else { 0.0 };
             static FORCE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
             let force = *FORCE.get_or_init(|| std::env::var("DREAMSCAPE_PAT").ok().and_then(|v| v.parse().ok()));
-            (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)], pat != spec.pattern && r.chance(0.6))
+            (force.unwrap_or(pat), [(amt + feel.warp).min(0.6), r.range(0.6, 2.4), r.range(0.0, 6.28)], pat != spec.pattern && r.chance(0.6))
         };
         let mut view = cam.view(t);
         // Debug (DREAMSCAPE_GIANT_VIEW): a camera lifted clear of the islands, for portraits of the giants.
@@ -418,6 +444,7 @@ impl Scene {
             self.gfx.draw(gl, Mesh::Octahedron, &xform_rot(gp + Vec3::Y * 1.0, Vec3::new(0.9, 1.25, 0.9), t * 1.2, 0.0, 0.0), &Look::glow([0.6, 0.8, 1.0], 1.4).alpha(0.4));
             self.gfx.set_blend(gl, false);
         }
+        self.draw_thread(gl, sim, &spec, cam, t);
         // Particles.
         g.set_blend(gl, true);
         let mut i = 0;
@@ -446,6 +473,91 @@ impl Scene {
             let p = Vec3::new(c0.x + a.cos() * r, y, c0.z + a.sin() * r);
             g.draw(gl, Mesh::Cube, &xform(p, Vec3::splat(0.07 + 0.05 * (k % 3) as f32)), &Look::glow(spec.accent, 1.2).alpha(0.7));
         }
+        g.set_blend(gl, false);
+    }
+
+    /// The thread: a faint glowing line laid along the ground from the dreamer toward the one
+    /// current goal, following the walkable way, fading out after a few strides, motes
+    /// streaming along it. When you turn your back on the goal it brightens and tugs.
+    fn draw_thread(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, cam: &Camera, t: f32) {
+        use crate::guide;
+        if !self.show_thread {
+            return;
+        }
+        let Some((_, goal)) = sim.next_step() else { return };
+        let me = sim.p.pos;
+        let flat = |v: Vec3| Vec2::new(v.x, v.z);
+        let dist = (flat(goal) - flat(me)).length();
+        if dist < 3.0 {
+            return;
+        }
+        let fwd = cam.ground_fwd();
+        let rel = guide::rel_angle(flat(fwd), flat(me), flat(goal));
+        let mut st = self.thread.borrow_mut();
+        let k = 1.0 - (-self.frame_dt * 3.5).exp();
+        st.away += (guide::away(rel) - st.away) * k;
+        let away = st.away;
+        let y = 0.5;
+        let from = Vec3::new(me.x, y, me.z);
+        let goal = Vec3::new(goal.x, y, goal.z);
+        // The walk: re-found only when you or the goal change cell.
+        let cell = |p: Vec3| crate::sim::cell_of(p.x, p.z);
+        let key = (cell(me), cell(goal), sim.plane);
+        if st.key != Some(key) {
+            let grid = sim.dream.planes.get(sim.plane).map_or(&sim.dream.grid, |p| &p.grid);
+            st.route = guide::route(grid, from, goal);
+            st.key = Some(key);
+        }
+        let pts = guide::thread_points(from, &st.route, goal, guide::THREAD_LEN, guide::THREAD_STEP);
+        drop(st);
+        if pts.len() < 2 {
+            return;
+        }
+        let tug = if away > 0.02 { 0.5 + 0.5 * (t * 5.5).sin() } else { 0.0 };
+        let col = mix(spec.accent, [1.0, 0.92, 0.72], 0.55);
+        let total = pts.last().map_or(0.0, |p| p.1);
+        // Lift the points off the line: a slow ripple down the thread, wilder when it tugs.
+        let amp = 0.12 + 0.5 * away;
+        let lifted: Vec<(Vec3, f32)> = pts
+            .iter()
+            .enumerate()
+            .map(|(i, &(p, s))| {
+                let nxt = pts[(i + 1).min(pts.len() - 1)].0 - pts[i.saturating_sub(1)].0;
+                let side = Vec3::new(-nxt.z, 0.0, nxt.x).normalize_or_zero();
+                let grow = (s / 4.0).min(1.0);
+                let sway = (s * 0.55 - t * (1.4 + 2.2 * away)).sin() * amp * grow;
+                (p + side * sway + Vec3::Y * (0.12 * (s * 0.8 - t * 1.6).sin() * grow + 0.08 * away * tug), s)
+            })
+            .collect();
+        let fade = |s: f32| (1.0 - s / guide::THREAD_LEN).max(0.0).powf(1.25) * (s / 1.8).min(1.0);
+        let kit = crate::models::Kit { g: &self.gfx, gl };
+        let g = &self.gfx;
+        g.set_blend(gl, true);
+        g.set_fog_cap(gl, 0.4);
+        let base = 0.5 + 0.45 * away * (0.65 + 0.35 * tug);
+        for w in lifted.windows(2) {
+            let a = fade(w[0].1) * base;
+            if a < 0.01 {
+                continue;
+            }
+            let r = 0.06 + 0.05 * away * (0.5 + tug);
+            kit.limb(Mesh::Cylinder, w[0].0, w[1].0, r, &Look::glow(col, 1.6 + 1.2 * away).alpha(a));
+            // A soft halo round it, so it reads as light and not as a wire.
+            kit.limb(Mesh::Cylinder, w[0].0, w[1].0, r * 3.4, &Look::glow(col, 1.2).alpha(a * 0.2));
+        }
+        // Motes stream along it toward the goal.
+        let n = 7;
+        for m in 0..n {
+            let s = guide::mote_at(m, n, t * (1.0 + 1.5 * away), total);
+            let Some(i) = lifted.windows(2).position(|w| w[1].1 >= s) else { continue };
+            let (a, b) = (lifted[i], lifted[i + 1]);
+            let u = ((s - a.1) / (b.1 - a.1).max(1e-3)).clamp(0.0, 1.0);
+            let p = a.0.lerp(b.0, u) + Vec3::Y * (0.1 + 0.05 * (t * 3.0 + m as f32).sin());
+            let twinkle = 0.75 + 0.25 * (t * 4.0 + m as f32 * 1.7).sin();
+            let sz = 0.16 * (0.8 + 0.5 * away);
+            g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(sz)), &Look::glow([1.0, 0.96, 0.85], 2.4).alpha((fade(s) * (0.55 + 0.4 * away) * twinkle).min(0.95)));
+        }
+        g.set_fog_cap(gl, 1.0);
         g.set_blend(gl, false);
     }
 
@@ -1478,6 +1590,15 @@ impl Scene {
                 Style::Trippy => &[3, 4, 2],
             }
         };
+        // Debug: DREAMSCAPE_WATCH=notice,gaze pins how much every giant has noticed you.
+        static FORCE_WATCH: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
+        let watch = *FORCE_WATCH.get_or_init(|| {
+            std::env::var("DREAMSCAPE_WATCH").ok().and_then(|v| {
+                let mut it = v.split(',').map(|x| x.trim().parse::<f32>().ok());
+                Some((it.next()??, it.next().flatten().unwrap_or(0.0)))
+            })
+        });
+        let still = crate::notice::is_still(sim.idle_t, sim.reading);
         for i in 0..n {
             let kind = pick[(i + r.below(2)) % pick.len()];
             let a0 = r.f() * TAU;
@@ -1487,7 +1608,8 @@ impl Scene {
             // Fixed in the world, circling the dream far out past its edge, so turning the
             // camera or walking shows them from new sides instead of dragging them along.
             let ring = depth + 0.5 * CELL * d.grid.w.max(d.grid.h) as f32;
-            let th = a0 + dir * t * speed / ring;
+            let mut att = self.giants.borrow()[i.min(2)];
+            let th = a0 + dir * att.drift * speed / ring;
             let out = Vec3::new(th.cos(), 0.0, th.sin());
             let at = world_mid + out * ring - Vec3::Y * lv;
             let tan = Vec3::new(-th.sin(), 0.0, th.cos()) * dir;
@@ -1517,17 +1639,34 @@ impl Scene {
                 let dip = if d.nightmare { 0.14 } else { 0.22 };
                 at.y = cam_pos.y - far * dip - FACE[kind.min(4) as usize] * s;
             }
+            // Does it see you? Standing still (or reading) it stops drifting and turns to face
+            // you; keep the camera on it and it leans in, eyes burning, then sinks back into
+            // the fog when you look away.
+            att.step(self.frame_dt, still, crate::notice::is_staring(cam_look, at + Vec3::Y * FACE[kind.min(4) as usize] * s - cam_pos));
+            if let Some((n, g)) = watch {
+                att.notice = n;
+                att.gaze = g;
+            }
+            self.giants.borrow_mut()[i.min(2)] = att;
+            let lean = att.lean();
+            let to_cam = Vec3::new(cam_pos.x - at.x, 0.0, cam_pos.z - at.z).normalize_or_zero();
+            let tan = (tan * (1.0 - att.notice) + to_cam * att.notice).try_normalize().unwrap_or(tan);
+            if !portrait {
+                let far = Vec3::new(at.x - cam_pos.x, 0.0, at.z - cam_pos.z).length();
+                at += to_cam * (lean * 0.3 * far.min(120.0));
+                at.y += lean * 6.0 * s;
+            }
+            let eye = scale3(eye, 1.0 + 0.9 * att.gaze);
             // The fog takes everything hanging low: they rise out of it, never quite whole.
             let c = Colossus {
                 kit: Kit { g, gl },
                 cam: cam_pos,
                 top: at.y - 4.0 * s,
                 bottom: at.y - 70.0 * s,
-                cap_hi: 0.32,
-                cap_lo: 0.96,
+                cap_hi: 0.32 - 0.16 * lean,
+                cap_lo: 0.96 - 0.3 * lean,
                 last_cap: std::cell::Cell::new(-1.0),
             };
-            let to_cam = Vec3::new(cam_pos.x - at.x, 0.0, cam_pos.z - at.z).normalize_or_zero();
             let b = Basis::facing(to_cam, 0.0);
             let seed = a0 * 3.7;
             match kind {

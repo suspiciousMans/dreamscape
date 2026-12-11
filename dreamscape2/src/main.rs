@@ -26,6 +26,9 @@ mod run;
 mod seedcode;
 mod shapes;
 mod shop;
+mod sleep;
+mod notice;
+mod guide;
 mod story;
 mod scene;
 mod sim;
@@ -670,6 +673,8 @@ impl Dreamscape {
                         4 => s.res_scale = (s.res_scale + step * 0.5).clamp(0.3, 1.0),
                         5 => s.reduced_motion = !s.reduced_motion,
                         6 => s.hints = !s.hints,
+                        7 => s.thread = !s.thread,
+                        8 => s.hum = !s.hum,
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -678,7 +683,7 @@ impl Dreamscape {
                             }
                         }
                     }
-                    if dx != 0.0 || f.cursor < 7 {
+                    if dx != 0.0 || f.cursor < 9 {
                         f.sfx.push(Sfx::Select);
                     }
                 }
@@ -1025,6 +1030,10 @@ impl Game for Dreamscape {
             let inp = if self.opts.autopilot || (shot && self.opts.screen.as_deref() == Some("play") && std::env::var("DREAMSCAPE_BOT").is_ok()) {
                 self.bot.act(self.flow.sim.as_ref().unwrap(), dt)
             } else if shot {
+                // Debug: DREAMSCAPE_CAM_YAW=radians turns the camera for a still shot.
+                if let Some(y) = std::env::var("DREAMSCAPE_CAM_YAW").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    self.cam.yaw = y;
+                }
                 Input::default()
             } else {
                 let mut inp = self.game_input(ctx);
@@ -1108,6 +1117,11 @@ impl Game for Dreamscape {
                 }
             }
         }
+        // The giants watch you read.
+        let reading = self.flow.screen == Screen::Note;
+        if let Some(s) = self.flow.sim.as_mut() {
+            s.reading = reading;
+        }
         // Sound and effects from this frame.
         let sfx: Vec<Sfx> = std::mem::take(&mut self.flow.sfx);
         for s in sfx {
@@ -1143,7 +1157,22 @@ impl Game for Dreamscape {
             (Some(t), Some(s)) if s.dream.theme == t => audio::plane_sound(s),
             _ => None,
         };
-        self.audio.set_place(theme, plane);
+        let stage = match (theme, self.flow.sim.as_ref()) {
+            (Some(t), Some(s)) if s.dream.theme == t && self.flow.run.is_some() => Some(s.sleep_stage()),
+            _ => None,
+        };
+        self.audio.set_place(theme, plane, stage);
+        // The hum that leads to the goal: panned by where it lies from the camera.
+        let hum = match self.flow.sim.as_ref() {
+            Some(s) if self.flow.screen == Screen::Playing && self.flow.save.settings.hum => s.next_step().map(|(_, goal)| {
+                let me = s.p.pos;
+                let f = self.cam.ground_fwd();
+                let (me2, goal2) = (Vec2::new(me.x, me.z), Vec2::new(goal.x, goal.z));
+                guide::hum(guide::rel_angle(Vec2::new(f.x, f.z), me2, goal2), (goal2 - me2).length())
+            }),
+            _ => None,
+        };
+        self.audio.set_hum(hum);
         let threat = match self.flow.sim.as_ref() {
             Some(s) if self.flow.screen == Screen::Playing => s
                 .foes
@@ -1174,7 +1203,7 @@ impl Game for Dreamscape {
         let settings = self.flow.save.settings.clone();
         let res = settings.res_scale;
         let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
-        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings);
+        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Note | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings);
         let mut renderer = self.renderer.take().unwrap();
         renderer.resize_if_needed(gl, size)?;
         renderer.set_time(self.wall);
@@ -1188,6 +1217,7 @@ impl Game for Dreamscape {
         let motion_off = settings.reduced_motion;
         if in_dream {
             let sim = self.flow.sim.as_ref().unwrap();
+            scene.show_thread = settings.thread;
             scene.spot_k = (0.35 + 0.8 * settings.vignette).min(0.96);
             scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
             if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {

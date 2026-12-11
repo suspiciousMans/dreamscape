@@ -442,6 +442,10 @@ pub struct Sim {
     rng: Rng,
     stutter: f32,
     pub last_view: Vec2,
+    /// Seconds the dreamer has stood still (no move, jump, strike or ability).
+    pub idle_t: f32,
+    /// Set by the shell while a note is open: the giants watch you read.
+    pub reading: bool,
     pub tears: Vec<Tear>,
     pub slow_t: f32,
     pub veil_t: f32,
@@ -584,7 +588,7 @@ impl Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
             reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
-            field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
+            field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), idle_t: 0.0, reading: false, tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
             pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
@@ -726,6 +730,13 @@ impl Sim {
             return Some(("the way out is open: step into the portal".to_string(), self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i))));
         }
         None
+    }
+    /// How far into tonight's sleep this moment is (see `sleep`).
+    pub fn sleep_units(&self) -> f32 {
+        crate::sleep::units(self.dream.depth, self.t)
+    }
+    pub fn sleep_stage(&self) -> crate::sleep::Stage {
+        crate::sleep::stage_at(self.sleep_units())
     }
     /// The exit nearest to you.
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
@@ -1335,6 +1346,11 @@ impl Sim {
         self.field_age += dt;
         if inp.view.length() > 0.01 {
             self.last_view = inp.view;
+        }
+        if inp.mv.length() > 0.05 || inp.jump || inp.strike || inp.shift || inp.ability.iter().any(|a| *a) {
+            self.idle_t = 0.0;
+        } else {
+            self.idle_t += dt;
         }
         let feature = self.dream.theme.spec().feature;
         // Timers.

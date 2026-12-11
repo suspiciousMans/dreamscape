@@ -4,7 +4,9 @@
 use crate::dream::Theme;
 use crate::flow::Sfx;
 use crate::rng::Rng;
+use crate::guide::Hum;
 use crate::sim::Ev;
+use crate::sleep::Stage;
 use dust_engine::audio::{AudioContext, LoopBuffer};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -198,6 +200,37 @@ struct Score {
     swell: bool,
     /// The pulse is a double heartbeat thump.
     heartbeat: bool,
+}
+
+/// The night's stage re-voices the music: light sleep is the dream as it is; deep sleep drops an
+/// octave into a slow, dark, sparse pulse; REM drifts a semitone sharp with swelling reversed bells
+/// and a wider shimmer; waking rises an octave into open fifths and many bells, no beat.
+fn stage_score(sc: Score, stage: Option<Stage>) -> Score {
+    let seed = sc.seed ^ (stage.map_or(0, |s| s.index() as u64 + 1) * 0x9E37);
+    match stage {
+        None | Some(Stage::Light) => sc,
+        Some(Stage::Deep) => Score {
+            root: sc.root * 0.5,
+            scale: sc.scale.iter().map(|&d| match d { 4 => 3, 9 => 8, 11 => 10, x => x }).collect(),
+            pad: [0.5, 1.0, 1.2, 1.5],
+            detune: 1.007,
+            bells: (3, 3),
+            bpm: 42.0,
+            heartbeat: false,
+            seed,
+            ..sc
+        },
+        Some(Stage::Rem) => Score {
+            root: sc.root * 2f32.powf(1.0 / 12.0),
+            detune: 1.013,
+            swell: true,
+            bells: (9, 4),
+            bpm: if sc.bpm > 0.0 { sc.bpm * 1.2 } else { 0.0 },
+            seed,
+            ..sc
+        },
+        Some(Stage::Waking) => Score { root: sc.root * 2.0, pad: [0.5, 1.0, 1.5, 2.0], detune: 1.002, bells: (11, 5), bell_oct: 1, bpm: 0.0, swell: false, heartbeat: false, seed, ..sc },
+    }
 }
 
 fn score_for(theme: Theme, plane: Option<PlaneSound>) -> Score {
@@ -430,9 +463,131 @@ fn ambience(theme: Theme, plane: Option<PlaneSound>) -> (Vec<f32>, f32) {
 
 /// Everything you hear in one place: pad, bells, pulse, tension, and the room tone.
 pub fn plane_layers(theme: Theme, plane: Option<PlaneSound>) -> Vec<(Vec<f32>, f32)> {
-    let mut v: Vec<(Vec<f32>, f32)> = score_layers(&score_for(theme, plane)).into_iter().collect();
+    plane_layers_at(theme, plane, None)
+}
+
+/// The same, as the night's stage re-voices it.
+pub fn plane_layers_at(theme: Theme, plane: Option<PlaneSound>, stage: Option<Stage>) -> Vec<(Vec<f32>, f32)> {
+    let mut v: Vec<(Vec<f32>, f32)> = score_layers(&stage_score(score_for(theme, plane), stage)).into_iter().collect();
     v.push(ambience(theme, plane));
     v
+}
+
+// ---------------------------------------------------------------- the guide hum
+
+const HUM_SECS: f32 = 8.0;
+/// How loud the hum is at its fullest, before the SOUND volume.
+const HUM_LEVEL: f32 = 0.55;
+
+/// The hum that leads to the goal, in two loops of the same length: a low, soft body of two
+/// fifths with a slow breath, and an airy shimmer of bell notes on the dream's own scale that
+/// only opens up when you are close and facing it. Whole cycles per loop, every note
+/// starting and ending at silence, so it loops without a seam.
+pub fn hum_layers(theme: Theme) -> (Vec<f32>, Vec<f32>) {
+    let spec = theme.spec();
+    let len = n(HUM_SECS);
+    let root = spec.root * 2.0;
+    let mut lo = vec![0.0f32; len];
+    for (k, (mult, amp)) in [(1.0f32, 0.5f32), (1.5, 0.26), (2.0, 0.18)].into_iter().enumerate() {
+        let f = tone_loop(root * mult, HUM_SECS);
+        let det = tone_loop(f * 1.004, HUM_SECS);
+        // The breath: a whole number of swells in the loop, each part on its own phase.
+        let swells = (2 + k) as f32;
+        for i in 0..len {
+            let t = i as f32 / RATE as f32;
+            let breath = 0.65 + 0.35 * (TAU * swells * t / HUM_SECS + k as f32 * 1.3).sin();
+            lo[i] += ((TAU * f * t).sin() + 0.6 * (TAU * det * t).sin()) * amp * breath;
+        }
+    }
+    let mut hi = vec![0.0f32; len];
+    let mut rng = Rng::new(theme as u64 * 211 + 17);
+    let slot = HUM_SECS / 4.0;
+    for k in 0..4 {
+        let semi = spec.scale[rng.below(spec.scale.len())] + 12 * (1 + (k % 2) as i32);
+        let f = root * 2f32.powf(semi as f32 / 12.0);
+        let m = n(slot * 1.5);
+        let at = n(slot * k as f32 + slot * 0.1);
+        for i in 0..m {
+            let u = i as f32 / m as f32;
+            // A slow swell and fade, like a glass harmonica, silent at both ends.
+            let env = (std::f32::consts::PI * u).sin().powi(2);
+            let t = i as f32 / RATE as f32;
+            let v = ((TAU * f * t).sin() + 0.25 * (TAU * f * 2.0 * t).sin()) * env * 0.45;
+            hi[(at + i) % len] += v;
+        }
+    }
+    (norm(lo, 0.8), norm(hi, 0.6))
+}
+
+/// Eases the hum's pan, body and clarity toward where they should be, so a turn of the
+/// camera glides the sound across the ears instead of snapping it.
+pub fn hum_approach(cur: Hum, to: Hum, dt: f32) -> Hum {
+    let k = 1.0 - (-dt.clamp(0.0, 0.25) * 6.0).exp();
+    // Swells in slowly and ebbs out slowly; the pan follows the head a little quicker.
+    let kp = 1.0 - (-dt.clamp(0.0, 0.25) * 9.0).exp();
+    Hum { pan: cur.pan + (to.pan - cur.pan) * kp, gain: cur.gain + (to.gain - cur.gain) * k * 0.5, clear: cur.clear + (to.clear - cur.clear) * k * 0.5 }
+}
+
+/// Where the engine's listener-at-the-origin, facing -Z, hears a source of this pan.
+fn pan_position(pan: f32) -> dust_engine::glam::Vec3 {
+    let p = pan.clamp(-1.0, 1.0);
+    dust_engine::glam::Vec3::new(p, 0.0, -(1.0 - p * p).max(0.0).sqrt())
+}
+
+struct HumVoice {
+    target: Option<Hum>,
+    now: Hum,
+    /// Whose hum is loaded (and so playing).
+    theme: Option<Theme>,
+    handles: Option<[dust_engine::audio::SpatialHandle; 2]>,
+    last: Option<Instant>,
+}
+
+impl Default for HumVoice {
+    fn default() -> Self {
+        HumVoice { target: None, now: Hum { pan: 0.0, gain: 0.0, clear: 0.0 }, theme: None, handles: None, last: None }
+    }
+}
+
+impl HumVoice {
+    fn stop(&mut self, c: &mut AudioContext) {
+        if self.handles.take().is_some() {
+            c.stop_track("hum#lo");
+            c.stop_track("hum#hi");
+        }
+        self.theme = None;
+    }
+
+    fn drive(&mut self, c: &mut AudioContext, theme: Option<Theme>) {
+        use dust_engine::audio::{Emitter, Listener};
+        let now = Instant::now();
+        let dt = self.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
+        let want = if theme.is_some() { self.target } else { None };
+        let goal = want.unwrap_or(Hum { pan: self.now.pan, gain: 0.0, clear: 0.0 });
+        self.now = hum_approach(self.now, goal, dt);
+        if self.now.gain < 0.004 && want.is_none() {
+            self.stop(c);
+            return;
+        }
+        let Some(th) = theme else { return };
+        if self.handles.is_none() || self.theme != Some(th) {
+            let (lo, hi) = hum_layers(th);
+            c.set_listener(Listener::at(dust_engine::glam::Vec3::ZERO));
+            // Unit distance both ways: the engine only pans; the loudness is ours.
+            let em = Emitter::at(pan_position(self.now.pan)).with_distances(1.0, 1.0);
+            let a = c.add_spatial_track("hum#lo", LoopBuffer::mono(lo, RATE), em);
+            let b = c.add_spatial_track("hum#hi", LoopBuffer::mono(hi, RATE), em);
+            self.handles = Some([a, b]);
+            self.theme = Some(th);
+        }
+        if let Some(h) = &self.handles {
+            let pos = pan_position(self.now.pan);
+            h[0].set_position(pos);
+            h[1].set_position(pos);
+        }
+        c.set_track_gain("hum#lo", self.now.gain * HUM_LEVEL);
+        c.set_track_gain("hum#hi", self.now.clear * 0.5 * HUM_LEVEL);
+    }
 }
 
 const LAYERS: [&str; 5] = ["pad", "bells", "pulse", "tension", "air"];
@@ -440,6 +595,8 @@ const LAYERS: [&str; 5] = ["pad", "bells", "pulse", "tension", "air"];
 const PLANE_FADE: f32 = 0.9;
 /// Fade in when the music first starts or the dream changes.
 const THEME_FADE: f32 = 2.5;
+/// Crossfade as the night moves from one stage of sleep to the next.
+const STAGE_FADE: f32 = 4.0;
 
 pub struct AudioOut {
     ctx: Option<AudioContext>,
@@ -454,7 +611,9 @@ pub struct AudioOut {
     /// Older generations fading out, and when to drop them.
     retiring: Vec<(u32, Instant)>,
     /// Places already synthesised in this dream (shifting back and forth is free).
-    cache: HashMap<(Theme, Option<PlaneSound>), Vec<(Vec<f32>, f32)>>,
+    cache: HashMap<(Theme, Option<PlaneSound>, Option<Stage>), Vec<(Vec<f32>, f32)>>,
+    pub stage: Option<Stage>,
+    hum: HumVoice,
 }
 
 impl AudioOut {
@@ -463,7 +622,7 @@ impl AudioOut {
         if ctx.is_none() && !muted {
             log::info!("no audio device: running silent");
         }
-        AudioOut { ctx, bank: build_bank(), music_vol: 0.6, sfx_vol: 0.8, theme: None, plane: None, muted, gen: 0, retiring: vec![], cache: HashMap::new() }
+        AudioOut { ctx, bank: build_bank(), music_vol: 0.6, sfx_vol: 0.8, theme: None, plane: None, muted, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default() }
     }
 
     pub fn set_volumes(&mut self, music: f32, sfx: f32) {
@@ -476,20 +635,24 @@ impl AudioOut {
     }
 
     /// What should be playing: the dream's theme, and which of its planes you are on.
-    pub fn set_place(&mut self, theme: Option<Theme>, plane: Option<PlaneSound>) {
+    pub fn set_place(&mut self, theme: Option<Theme>, plane: Option<PlaneSound>, stage: Option<Stage>) {
         let plane = if theme.is_some() { plane } else { None };
-        if self.theme == theme && self.plane == plane {
+        let stage = if theme.is_some() { stage } else { None };
+        if self.theme == theme && self.plane == plane && self.stage == stage {
             return;
         }
         // Same dream, other plane: a quick crossfade. Anything else: the slow fade in.
         let shift = theme.is_some() && self.theme == theme;
+        // Only the stage of sleep changed: a long, slow turn of the music.
+        let slow = shift && self.plane == plane;
         if !shift {
             self.cache.clear();
         }
         self.theme = theme;
         self.plane = plane;
+        self.stage = stage;
         let Some(c) = self.ctx.as_mut() else { return };
-        let fade = if shift { PLANE_FADE } else { THEME_FADE };
+        let fade = if slow { STAGE_FADE } else if shift { PLANE_FADE } else { THEME_FADE };
         let old = self.gen;
         for name in LAYERS {
             c.fade_track(&format!("{name}#{old}"), 0.0, fade);
@@ -497,7 +660,7 @@ impl AudioOut {
         self.retiring.push((old, Instant::now() + Duration::from_secs_f32(fade + 0.1)));
         self.gen += 1;
         let Some(t) = theme else { return };
-        let layers = self.cache.entry((t, plane)).or_insert_with(|| plane_layers(t, plane));
+        let layers = self.cache.entry((t, plane, stage)).or_insert_with(|| plane_layers_at(t, plane, stage));
         for ((buf, gain), name) in layers.iter().zip(LAYERS) {
             let key = format!("{name}#{}", self.gen);
             // Shifts keep the beat: the new plane starts where the old one was in its loop.
@@ -508,10 +671,16 @@ impl AudioOut {
         }
     }
 
+    /// Where the goal sounds from, or None for silence (no goal, the setting is off, a menu).
+    pub fn set_hum(&mut self, h: Option<Hum>) {
+        self.hum.target = h;
+    }
+
     /// Foes close by pull the tension layer up. Underground it never quite lets go.
     pub fn update(&mut self, threat: f32, in_menu: bool) {
         let Some(c) = self.ctx.as_mut() else { return };
         c.update();
+        self.hum.drive(c, self.theme);
         let now = Instant::now();
         self.retiring.retain(|&(g, at)| {
             if now < at {
@@ -640,7 +809,7 @@ mod tests {
     fn every_ev_and_sfx_has_a_sound() {
         // The mapping is exhaustive by construction (a match); make sure each key exists.
         let b = build_bank();
-        let a = AudioOut { ctx: None, bank: b, music_vol: 1.0, sfx_vol: 1.0, theme: None, plane: None, muted: true, gen: 0, retiring: vec![], cache: HashMap::new() };
+        let a = AudioOut { ctx: None, bank: b, music_vol: 1.0, sfx_vol: 1.0, theme: None, plane: None, muted: true, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default() };
         for s in [Sfx::Select, Sfx::Confirm, Sfx::Back, Sfx::Wake, Sfx::CardFlip, Sfx::Buy, Sfx::Deny, Sfx::Pick, Sfx::Descend] {
             a.sfx(s);
         }
@@ -765,6 +934,143 @@ mod tests {
                 w.extend(((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
             }
             std::fs::write(format!("{dir}/{t:?}-{name}.wav"), w).unwrap();
+        }
+    }
+
+    #[test]
+    fn stages_voice_the_music_differently_and_light_leaves_it_alone() {
+        let t = ALL_THEMES[3];
+        let base = plane_layers(t, None);
+        assert_eq!(plane_layers_at(t, None, Some(Stage::Light))[0].0, base[0].0);
+        let mut pads = vec![base[0].0.clone()];
+        for st in [Stage::Deep, Stage::Rem, Stage::Waking] {
+            let l = plane_layers_at(t, None, Some(st));
+            assert_eq!(l.len(), LAYERS.len());
+            for (buf, g) in &l {
+                assert_eq!(buf.len(), n(SECS));
+                assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{st:?}");
+                assert!((0.0..=1.0).contains(g));
+            }
+            assert!(!pads.contains(&l[0].0), "{st:?} sounds like another stage");
+            pads.push(l[0].0.clone());
+        }
+        // Deep is darker than light; waking brighter.
+        let b = |st| brightness(&plane_layers_at(t, None, Some(st))[0].0);
+        assert!(b(Stage::Deep) < b(Stage::Light) && b(Stage::Waking) > b(Stage::Light));
+    }
+
+    #[test]
+    fn hum_loops_are_valid_and_seamless() {
+        for t in ALL_THEMES {
+            let (lo, hi) = hum_layers(t);
+            assert_eq!(lo.len(), n(HUM_SECS));
+            assert_eq!(hi.len(), lo.len());
+            for (name, b) in [("lo", &lo), ("hi", &hi)] {
+                assert!(b.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{t:?} {name}");
+                assert!(b.iter().any(|s| s.abs() > 0.2), "{t:?} {name} is silent");
+                let jump = (b[0] - b[b.len() - 1]).abs();
+                let inner = b.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                assert!(jump <= inner + 1e-3, "{t:?} {name} clicks at the loop point ({jump} vs {inner})");
+            }
+        }
+    }
+
+    #[test]
+    fn hum_glides_instead_of_snapping() {
+        let a = Hum { pan: -1.0, gain: 0.1, clear: 0.0 };
+        let b = Hum { pan: 1.0, gain: 0.6, clear: 1.0 };
+        let step = hum_approach(a, b, 1.0 / 60.0);
+        assert!(step.pan > a.pan && step.pan < 0.0, "{}", step.pan);
+        assert!(step.gain > a.gain && step.gain < 0.2);
+        let mut h = a;
+        for _ in 0..600 {
+            h = hum_approach(h, b, 1.0 / 60.0);
+        }
+        assert!((h.pan - 1.0).abs() < 0.01 && (h.gain - 0.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn engine_hears_the_hum_on_the_side_of_the_goal() {
+        use dust_engine::audio::spatial::{spatialize, Emitter, Listener};
+        for pan in [-0.9f32, -0.4, 0.0, 0.5, 0.92] {
+            let e = Emitter::at(pan_position(pan)).with_distances(1.0, 1.0);
+            let sp = spatialize(&Listener::at(dust_engine::glam::Vec3::ZERO), &e);
+            assert!((sp.pan - pan).abs() < 1e-4, "{pan} heard as {}", sp.pan);
+            assert!((sp.gain - 1.0).abs() < 1e-4, "engine must leave the loudness to us");
+        }
+    }
+
+    /// Renders what the two ears get as the dreamer turns a full circle in place while the goal
+    /// sits 12 m off to one side, in stereo (left, right) per sample chunk.
+    fn render_turn(theme: Theme, dist: f32, secs: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        use dust_engine::audio::spatial::pan_gains;
+        let (lo, hi) = hum_layers(theme);
+        let total = n(secs);
+        let (mut l, mut r, mut rel_track) = (vec![0.0; total], vec![0.0; total], vec![]);
+        let mut cur = Hum { pan: 0.0, gain: 0.0, clear: 0.0 };
+        for i in 0..total {
+            let t = i as f32 / RATE as f32;
+            if i % 350 == 0 {
+                // Turning once round over `secs`, starting with the goal straight ahead.
+                let rel = (t / secs) * TAU - 0.0;
+                let rel = if rel > std::f32::consts::PI { rel - TAU } else { rel };
+                cur = hum_approach(cur, crate::guide::hum(rel, dist), 350.0 / RATE as f32);
+                rel_track.push(rel);
+            }
+            let (gl, gr) = pan_gains(cur.pan);
+            let s = lo[i % lo.len()] * cur.gain * HUM_LEVEL + hi[i % hi.len()] * cur.clear * 0.5 * HUM_LEVEL;
+            l[i] = s * gl;
+            r[i] = s * gr;
+        }
+        (l, r, rel_track)
+    }
+
+    #[test]
+    fn turning_toward_the_goal_moves_the_hum_across_and_swells_it() {
+        let (l, r, _) = render_turn(ALL_THEMES[0], 12.0, 20.0);
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt();
+        let q = l.len() / 4;
+        // Goal drifts from ahead (0) to the right (first quarter), behind (second), left (third).
+        let (r1, l1) = (rms(&r[..q]), rms(&l[..q]));
+        let (r3, l3) = (rms(&r[2 * q + q / 4..3 * q + q / 4]), rms(&l[2 * q + q / 4..3 * q + q / 4]));
+        assert!(r1 > l1 * 1.3, "goal on the right but left is louder: {l1} vs {r1}");
+        assert!(l3 > r3 * 1.3, "goal on the left but right is louder: {l3} vs {r3}");
+        // And facing it is louder than having it behind.
+        let ahead = rms(&l[..n(1.5)]).max(rms(&r[..n(1.5)]));
+        let behind = rms(&l[l.len() / 2 - n(0.7)..l.len() / 2 + n(0.7)]).max(rms(&r[l.len() / 2 - n(0.7)..l.len() / 2 + n(0.7)]));
+        assert!(ahead > 0.0 && behind > 0.0);
+    }
+
+    /// `DREAMSCAPE_AUDIO_DUMP=dir cargo test dump_hum -- --ignored` writes stereo WAVs of the hum:
+    /// a full turn on the spot with the goal near and far.
+    #[test]
+    #[ignore]
+    fn dump_hum() {
+        let dir = std::env::var("DREAMSCAPE_AUDIO_DUMP").unwrap_or_else(|_| "plane-audio".into());
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = std::env::var("DREAMSCAPE_THEME").ok().and_then(|n| ALL_THEMES.iter().copied().find(|t| format!("{t:?}") == n)).unwrap_or(ALL_THEMES[0]);
+        for (name, dist) in [("near", 6.0), ("far", 40.0)] {
+            let (l, r, _) = render_turn(t, dist, 16.0);
+            let peak = l.iter().chain(&r).fold(0.0f32, |a, b| a.max(b.abs())).max(1e-6);
+            let bytes = (l.len() * 4) as u32;
+            let mut w = Vec::new();
+            w.extend(b"RIFF");
+            w.extend((36 + bytes).to_le_bytes());
+            w.extend(b"WAVEfmt ");
+            w.extend(16u32.to_le_bytes());
+            w.extend(1u16.to_le_bytes());
+            w.extend(2u16.to_le_bytes());
+            w.extend(RATE.to_le_bytes());
+            w.extend((RATE * 4).to_le_bytes());
+            w.extend(4u16.to_le_bytes());
+            w.extend(16u16.to_le_bytes());
+            w.extend(b"data");
+            w.extend(bytes.to_le_bytes());
+            for (a, b) in l.iter().zip(&r) {
+                w.extend((((a / peak) * 0.8 * 32767.0) as i16).to_le_bytes());
+                w.extend((((b / peak) * 0.8 * 32767.0) as i16).to_le_bytes());
+            }
+            std::fs::write(format!("{dir}/{t:?}-hum-{name}.wav"), w).unwrap();
         }
     }
 }

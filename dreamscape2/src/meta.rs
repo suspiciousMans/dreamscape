@@ -116,11 +116,14 @@ pub struct Settings {
     pub reduced_motion: bool,
     pub res_scale: f32,
     pub hints: bool,
+    /// The glowing thread toward the next step, and the hum that leads to it.
+    pub thread: bool,
+    pub hum: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true }
+        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true }
     }
 }
 
