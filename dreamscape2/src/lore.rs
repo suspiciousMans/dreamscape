@@ -731,6 +731,15 @@ pub fn shadow_story(l: &Lore) -> Story {
         ch("thank you.", &[("thanks", 1)], &["it was never owed. you are welcome."]),
         ch("i am ready.", &[("ready", 1)], &["then open your eyes."]),
     ]));
+    // The story script may rewrite a scene's lines to suit what you did (see story/story.ox).
+    for sc in &mut scenes {
+        let said = crate::storyscript::shadow(&sc.id, l.calmed.min(9) as i32, l.struck.min(9) as i32, l.count(0) as i32, l.dreamers.len() as i32);
+        for (line, new) in sc.lines.iter_mut().zip(said) {
+            if let Some(t) = new {
+                line.1 = t;
+            }
+        }
+    }
     Story { scenes, endings: vec![] }
 }
 

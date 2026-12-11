@@ -24,8 +24,8 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chapter {
     pub num: &'static str,
-    pub name: &'static str,
-    pub line: &'static str,
+    pub name: String,
+    pub line: String,
     pub left: f32,
 }
 pub const CHAPTER_SECS: f32 = 5.5;
@@ -158,7 +158,7 @@ pub fn draw_chapter(p: &Painter, m: &Metrics, c: &Chapter) {
     text(p, Pos2::new(m.w * 0.5, band.top() + 22.0 * u), Align2::CENTER_TOP, &format!("ACT {}", c.num), 22.0 * u, a(gold, k * 0.9));
     let spaced: String = c.name.chars().flat_map(|ch| [ch, ' ']).collect();
     text(p, Pos2::new(m.w * 0.5, band.top() + 52.0 * u), Align2::CENTER_TOP, spaced.trim_end(), 52.0 * u, a(Color32::from_rgb(240, 234, 220), k));
-    text(p, Pos2::new(m.w * 0.5, band.top() + 122.0 * u), Align2::CENTER_TOP, c.line, 22.0 * u, a(Color32::from_rgb(190, 175, 255), k * 0.9));
+    text(p, Pos2::new(m.w * 0.5, band.top() + 122.0 * u), Align2::CENTER_TOP, &c.line, 22.0 * u, a(Color32::from_rgb(190, 175, 255), k * 0.9));
 }
 
 #[cfg(test)]

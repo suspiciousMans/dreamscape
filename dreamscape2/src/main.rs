@@ -39,6 +39,7 @@ mod sleep;
 mod notice;
 mod guide;
 mod story;
+mod storyscript;
 mod scene;
 mod sim;
 mod turns;

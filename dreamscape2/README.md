@@ -63,3 +63,27 @@ nightmares are noir (greyscale, red kept, hard shadows, grain). Spirit and Tripp
 strength fades with the lore act (100/70/40/15%). Settings > DREAM LOOK: MOOD / OFF / PSX / TOON / NOIR / LIGHTMAP /
 PIXEL. It is one `uStyle` uniform in the mesh shaders plus the composite grade, so no extra passes (web-cheap).
 Debug: `DREAMSCAPE_STYLE=psx|toon|noir|lightmap|pixel|off`, `DREAMSCAPE_ACT=0..3`.
+
+## Story in Oxidized scripts
+
+Some of the story's words are decided by `story/story.ox` (the Oxidized language, run by the engine's
+script runtime): the chapter card for each act, the eye's line when you put a note down, the shadow's lines in the
+final talk (they change with what you did) and the turn announcements (they can change with depth). The Rust text in
+`lore.rs`, `story.rs` and `turns.rs` is the fallback whenever the script gives no answer.
+
+How it works: the game calls the script's one hook, `on_trigger_enter(query)`, with numbers in flags (`a` act, `d` depth,
+`listened`, `fought`, ...), and the script replies with `ui_text(slot, text)`. The queries and slots are listed at the top
+of `story/story.ox`; the glue is `src/storyscript.rs`.
+
+The scripts ship pre-compiled: `src/story_gen.rs` is generated Rust, so players need neither `oxidized` nor `rustc`, and
+the web build runs the same code. After editing `story/story.ox`, regenerate and commit the result:
+
+```
+SKIP_APT=1 bash path/to/dust-engine/scripts/setup-cloud.sh && export PATH=$HOME/.local/bin:$PATH   # once: installs oxidized
+cargo build --release -p oxc_scripts --manifest-path path/to/dust-engine/Cargo.toml
+path/to/dust-engine/target/release/oxc_scripts static story --out src/story_gen.rs --engine-path dust_engine
+cargo test --release     # storyscript tests check the script loads and answers
+```
+
+Oxidized has no string methods, only free functions (`starts_with(s, p)`, `replace(s, a, b)`), and a script `ui_text`
+answer with a missing slot is treated as no answer.

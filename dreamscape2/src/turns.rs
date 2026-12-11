@@ -161,7 +161,9 @@ pub fn plan(d: &Dream) -> Vec<Turn> {
     let make = |k: TurnKind, own: bool| {
         let k2 = fits(k, d);
         let (t, l) = if own && k2 == k { (title, line) } else { k2.generic() };
-        Turn { kind: k2, title: t.to_string(), line: l.to_string() }
+        let q = if own && k2 == k { format!("turn:{:?}", d.theme) } else { format!("turnkind:{k2:?}") };
+        let (title, line) = crate::storyscript::turn(&q, d.depth as u32).unwrap_or((t.to_string(), l.to_string()));
+        Turn { kind: k2, title, line }
     };
     // In REM the dream turns twice where it could have turned once.
     let rem = crate::sleep::strange_bonus(d.depth) > 0.0 && d.pieces.len() >= 2;

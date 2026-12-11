@@ -401,7 +401,9 @@ impl Flow {
                 let act = crate::lore::act_of(k);
                 if self.save.lore.seen_once(&format!("act{act}")) {
                     let (num, name) = crate::lore::ACTS[act];
-                    self.chapter = Some(crate::story::Chapter { num, name, line: crate::lore::ACT_LINES[act], left: crate::story::CHAPTER_SECS + crate::story::CHAPTER_DELAY });
+                    // The script writes the card; the built-in words stand when it is silent.
+                    let (name, line) = crate::storyscript::chapter(act).unwrap_or((name.to_string(), crate::lore::ACT_LINES[act].to_string()));
+                    self.chapter = Some(crate::story::Chapter { num, name, line, left: crate::story::CHAPTER_SECS + crate::story::CHAPTER_DELAY });
                 }
             }
         }
@@ -487,7 +489,7 @@ impl Flow {
             object: n.object.to_string(),
             count: n.count.clone(),
             act: n.act.clone(),
-            eye: crate::story::eye_line(own).to_string(),
+            eye: crate::storyscript::eye(own).unwrap_or_else(|| crate::story::eye_line(own).to_string()),
         });
         if let Some(r) = self.run.as_mut() {
             r.log.notes.push(n.title.clone());
