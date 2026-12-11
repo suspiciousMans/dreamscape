@@ -121,11 +121,14 @@ pub struct Settings {
     pub hum: bool,
     /// The mood look: 0 follows the dream, 1 off, 2.. force one (see mood.rs).
     pub look_style: u8,
+    /// How fast the mouse and stick turn your head, 0..1, and whether up is down.
+    pub look_speed: f32,
+    pub invert_look: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0 }
+        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0, look_speed: 0.5, invert_look: false }
     }
 }
 

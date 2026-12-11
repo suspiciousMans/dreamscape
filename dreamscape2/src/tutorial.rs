@@ -1,5 +1,5 @@
 //! The first game's tutorial, brought back: the eye walks a new dreamer through
-//! the basics one step at a time, with new steps for the turning camera,
+//! the basics one step at a time, with new steps for looking around,
 //! striking and the cards. Each step only ends on its own action. Pure.
 
 use crate::sim::Ev;
@@ -80,7 +80,7 @@ impl Tutorial {
 pub fn prompt(s: Step, has_card: bool) -> &'static str {
     match s {
         Step::Move => "You're dreaming. Walk with me. [WASD / left stick]",
-        Step::Look => "Look around. Hold the right mouse button and drag. [Z / C / right stick]",
+        Step::Look => "Look around. Move the mouse. [arrows / right stick]",
         Step::Jump => "Good. Now jump. [SPACE / A]",
         Step::Strike => "Fears can hurt you. Face one and HOLD [L] to listen. [F] strikes.",
         Step::Shard => "Somewhere here is a shape of lucidity. Find it and take it.",

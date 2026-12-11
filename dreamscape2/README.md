@@ -21,12 +21,12 @@ Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev lib
 
 ## Controls
 WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
-Shift/E and X/Y abilities, F2 overhead camera, Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
+Shift/E and X/Y abilities, mouse / arrows / right stick to look (always first person), Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
 
 ## Lucidity, postcards, journal
 Lucidity replaces hearts: fear drains it (hits, nightmares, the dark), noticing raises it (notes, landmarks, H to look at
 your hands). Above 80% you can jump once more in mid-air; at zero you wake up and the night is written in the morning
-journal (kept in the save, leaf through it under MEMORIES > NIGHTS). P is photo mode: orbit, pick a look, Enter to keep a
+journal (kept in the save, leaf through it under MEMORIES > NIGHTS). P is photo mode: look, zoom, pick a look, Enter to keep a
 postcard (a `Postcards` folder beside the save; in the browser it downloads). Reading a note first plays a short sepia
 flashback through the place (Enter skips; reduced motion turns it off).
 Debug env: `DREAMSCAPE_LUCID=0..1`, `DREAMSCAPE_HANDS=1`, `DREAMSCAPE_PHOTO=0..4`, `DREAMSCAPE_PHOTO_AT=frame`,
@@ -51,7 +51,7 @@ nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-ru
 Basement: `DREAMSCAPE_SCREEN=basement DREAMSCAPE_NOTES=n DREAMSCAPE_DREAMERS=n DREAMSCAPE_AT=room DREAMSCAPE_OVERHEAD=1`; stairs in a Lobby: `DREAMSCAPE_AT_STAIRS=1 DREAMSCAPE_SAVESEED=1`.
 
 ## Ported from the original
-Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck and hand scoring system, relics with pity-backed pulls, the lottery, tickets, daily fortune and streaks, the four-tab Lucid Store, pacts, forms, shareable `DS-XXXXX-XXXXX-XXXXX` dream codes, the lore (nine dreamers, notes found in dreams, a Memories screen), companions that ride along with a boon and a burden, and the ending. Twenty-five dreams in all: the original twenty, three of them seen in first person, plus five new ones (The Long Descent, The Tidal Atrium, Gale Terraces, The Hall of Doors, The Inverse Garden), with fourteen surface patterns and a per-dream texture warp, and sixteen twists including Upside Down and Echo.
+Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck and hand scoring system, relics with pity-backed pulls, the lottery, tickets, daily fortune and streaks, the four-tab Lucid Store, pacts, forms, shareable `DS-XXXXX-XXXXX-XXXXX` dream codes, the lore (nine dreamers, notes found in dreams, a Memories screen), companions that ride along with a boon and a burden, and the ending. Twenty-five dreams in all: the original twenty, all seen in first person, plus five new ones (The Long Descent, The Tidal Atrium, Gale Terraces, The Hall of Doors, The Inverse Garden), with fourteen surface patterns and a per-dream texture warp, and sixteen twists including Upside Down and Echo.
 
 ## Not carried over yet
 Co-op (skipped for now), Steam, the extra hard-mode rules (shard rules, tunnel vision, pressure, tactics), secret rooms and the moth shop, pack merge and fusion.

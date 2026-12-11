@@ -21,27 +21,46 @@ pub struct Fx {
 pub struct Camera {
     pub pos: Vec3,
     pub target: Vec3,
-    pub overhead: bool,
     pub shake: f32,
-    /// Seen through the dreamer's eyes.
-    pub fp: bool,
-    /// Turned round the dreamer (0 = looking north, -z), tilted up, and pulled back.
+    /// Where the dreamer looks: turned (0 = north, -z) and tilted (up is positive).
     pub yaw: f32,
     pub pitch: f32,
-    pub zoom: f32,
+    /// Field of view in degrees (photo mode zooms by narrowing it).
+    pub fov: f32,
+    /// The head's bob as you walk, so the eyes feel carried.
+    pub bob: f32,
 }
 
-pub const PITCH_DEFAULT: f32 = 0.601;
+/// The dreamer's eye height, and a small dreamer's.
+pub const EYE_HEIGHT: f32 = 1.55;
+pub const EYE_HEIGHT_TINY: f32 = 0.55;
+pub const FOV: f32 = 75.0;
+/// How far you can look up and down.
+pub const PITCH_LIMIT: f32 = 1.35;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, 10.0, 10.0), target: Vec3::ZERO, overhead: false, shake: 0.0, fp: false, yaw: 0.0, pitch: PITCH_DEFAULT, zoom: 1.0 }
+        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0 }
     }
-    /// Look out of the dreamer's eyes, facing `yaw` (0 = north, -z).
-    pub fn eyes(&mut self, p: Vec3, yaw: f32) {
-        let fwd = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
-        self.pos = p + Vec3::Y * 1.55;
-        self.target = self.pos + fwd * 6.0 - Vec3::Y * 0.1;
+
+    /// Turn and tilt the head, within limits.
+    pub fn look(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw = (self.yaw + dyaw).rem_euclid(TAU);
+        self.pitch = (self.pitch + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
+    /// Where the eyes look, in 3D.
+    pub fn look_dir(&self) -> Vec3 {
+        let (s, c) = self.pitch.sin_cos();
+        Vec3::new(self.yaw.sin() * c, s, -self.yaw.cos() * c)
+    }
+
+    /// Look out of the dreamer's eyes, standing at `p`.
+    pub fn eyes(&mut self, p: Vec3, tiny: bool) {
+        let h = if tiny { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
+        self.pos = p + Vec3::Y * (h + self.bob);
+        self.target = self.pos + self.look_dir() * 6.0;
+        self.fov = FOV;
     }
 
     /// Where the camera faces, flat on the ground.
@@ -49,36 +68,13 @@ impl Camera {
         Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos())
     }
 
-    /// Turn, tilt and pull back, within limits.
-    pub fn orbit(&mut self, dyaw: f32, dpitch: f32, zoom_mul: f32) {
-        self.yaw = (self.yaw + dyaw).rem_euclid(std::f32::consts::TAU);
-        self.pitch = (self.pitch + dpitch).clamp(0.2, 1.4);
-        self.zoom = (self.zoom * zoom_mul).clamp(0.45, 2.2);
-    }
-
-    /// Follow the dreamer from behind and above, turned by `yaw`.
-    pub fn follow(&mut self, p: Vec3, tiny: bool, dt: f32, snap: bool) {
-        let k = if tiny { 1.9 } else { 1.0 } * self.zoom;
-        let f = self.ground_fwd();
-        // A little flatter than straight down: enough to see the horizon and what walks there.
-        let (off, aim) = if self.overhead {
-            (Vec3::Y * 22.0 * k - f * 4.0, Vec3::Y * 0.8)
-        } else {
-            let d = 12.73 * k;
-            (Vec3::Y * d * self.pitch.sin() - f * d * self.pitch.cos(), Vec3::Y * 1.8 + f * 2.2)
-        };
-        let a = if snap { 1.0 } else { 1.0 - (-dt * 7.0).exp() };
-        self.target = self.target.lerp(p + aim, a);
-        // The position hangs off the smoothed target, so turning has no lag.
-        self.pos = self.target - aim + off;
-    }
     pub fn view(&self, t: f32) -> Mat4 {
         let s = self.shake;
-        let j = Vec3::new((t * 53.0).sin(), (t * 71.0).cos() * 0.6, (t * 47.0).sin()) * s * 0.25;
+        let j = Vec3::new((t * 53.0).sin(), (t * 71.0).cos() * 0.6, (t * 47.0).sin()) * s * 0.08;
         Mat4::look_at_rh(self.pos + j, self.target + j, Vec3::Y)
     }
     pub fn proj(&self, aspect: f32) -> Mat4 {
-        Mat4::perspective_rh(if self.fp { 75f32 } else { 55f32 }.to_radians(), aspect, 0.3, 260.0)
+        Mat4::perspective_rh(self.fov.to_radians(), aspect, 0.15, 260.0)
     }
 }
 
@@ -184,7 +180,10 @@ impl Scene {
     }
 
     pub fn react(&mut self, sim: &Sim, ev: Ev) {
-        let p = sim.p.pos + Vec3::Y * 0.8;
+        // Bursts that are yours bloom a step ahead of your eyes, where you can see them.
+        let ahead = Vec3::new(sim.last_view.x, 0.0, sim.last_view.y).normalize_or_zero();
+        let ahead = if ahead == Vec3::ZERO { Vec3::new(sim.p.dir.x, 0.0, sim.p.dir.y).normalize_or_zero() } else { ahead };
+        let p = sim.p.pos + Vec3::Y * 0.9 + ahead * 1.8;
         let acc = sim.look_spec().accent;
         match ev {
             Ev::Hit => self.burst(p, [1.0, 0.3, 0.3], 14, 4.0, 1),
@@ -310,9 +309,9 @@ impl Scene {
             Style::Vast => 0.25,
         };
         let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * feel.fog;
-        // Sight is measured from the dreamer, but the fog from the camera hanging behind
-        // them: push the fog back by that gap, or short-sighted dreams drown the dreamer too.
-        let cam_back = (cam.pos - sim.p.pos).length();
+        // Sight is measured from the dreamer, the fog from the eyes: push the fog back by any
+        // gap between them (none while you play; photo mode and flashbacks may move the camera).
+        let cam_back = Vec2::new(cam.pos.x - sim.p.pos.x, cam.pos.z - sim.p.pos.z).length();
         let (fog_start, fog_end) = (fog_start + cam_back, fog_end + cam_back);
         let fog = scale3(fog, 1.0 - 0.9 * spot_k);
 
@@ -442,9 +441,7 @@ impl Scene {
         self.draw_shadow(gl, sim, t);
         self.draw_beings(gl, sim, &spec, t, far);
         self.draw_dreamers(gl, sim, t, far);
-        if !sim.dream.theme.first_person() {
-            self.draw_player(gl, sim, t, settings_motion);
-        }
+        self.draw_player(gl, sim, t, settings_motion);
         // The sea, the wind and the doors.
         {
             let spec = sim.look_spec();
@@ -2943,58 +2940,21 @@ impl Scene {
         }
     }
 
+    /// What you see of yourself through your own eyes: your halo on the floor, the
+    /// swing's flash in front of you, and the ward or phase you stand inside.
     fn draw_player(&self, gl: &glow::Context, sim: &Sim, t: f32, reduced: bool) {
         use dust_engine::glow::HasContext;
         let g = &self.gfx;
         let p = &sim.p;
-        let blink = p.iframes > 0.0 && ((t * 16.0) as i32 % 2 == 0);
-        if blink && p.iframes < 1.1 {
-            return;
-        }
-        let stretch = 1.0 + (p.vy.abs() * 0.025).min(0.25) * if p.grounded { 0.0 } else { 1.0 };
-        let squash = 1.0 / stretch.sqrt();
         let yaw = p.dir.x.atan2(p.dir.y);
-        let bob = if p.moving && p.grounded { (t * 14.0).sin().abs() * 0.12 } else { (t * 2.0).sin() * 0.05 };
-        let base = p.pos + Vec3::Y * bob;
-        let dash = p.dash > 0.0;
         let body = if p.phase > 0.0 { [0.6, 0.7, 1.0] } else { [1.0, 1.0, 1.0] };
-        let eye = EYES[sim_eye(sim)];
-        // The dreamer is a slowly turning crystal over a halo on the floor.
-        let spin = t * 1.2;
-        let centre = base + Vec3::Y * 1.0 * stretch;
-        let size = Vec3::new(0.9 * squash, 1.25 * stretch, 0.9 * squash);
-        let draw_body = |look: &Look, grow: f32| {
-            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * grow, spin, 0.0, 0.0), look);
-        };
-        // Silhouette through anything in front of the dreamer.
-        unsafe {
-            gl.depth_func(glow::GREATER);
-        }
-        g.set_blend(gl, true);
-        draw_body(&Look::glow([0.9, 0.95, 1.0], 1.0).alpha(0.35), 1.0);
-        g.set_blend(gl, false);
-        unsafe {
-            gl.depth_func(glow::LEQUAL);
-            // Inverted-hull outline.
-            gl.cull_face(glow::FRONT);
-        }
-        draw_body(&Look::flat([0.02, 0.02, 0.06]), 1.12);
-        unsafe {
-            gl.cull_face(glow::BACK);
-        }
-        let look = Look { color: [body[0], body[1], body[2], if dash { 0.7 } else { 1.0 }], emissive: 0.9, pattern: 0.0, breathe: false };
-        draw_body(&look, 1.0);
-        // The inner glow takes the eye colour you chose.
-        g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * 0.42, -spin * 1.6, 0.0, 0.0), &Look::glow(eye, 2.2));
-        // A dotted ring of tiny shards turns round the crystal, three brighter ones cross it.
-        let kit = crate::models::Kit { g, gl };
-        kit.orbit(centre, 1.15, 9, t * 0.9, 1.2, Mesh::Octahedron, 0.11, &Look::glow(mix(eye, [0.8, 0.85, 1.0], 0.5), 0.8));
-        kit.orbit(centre, 0.95, 3, -t * 1.8, 0.2, Mesh::Gem, 0.15, &Look::glow(eye, 1.1));
         let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-        // The halo lies on the floor beneath.
-        g.set_blend(gl, true);
-        g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, 0.05, p.pos.z), Vec3::new(2.3, 2.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(body, 1.3).alpha(0.55));
-        g.set_blend(gl, false);
+        // The halo lies on the floor beneath, in your eye colour: look down and it is there.
+        if p.grounded {
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, p.pos.y + 0.05, p.pos.z), Vec3::new(1.6, 1.6, 0.08), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(mix(EYES[sim_eye(sim)], body, 0.4), 1.0).alpha(0.35));
+            g.set_blend(gl, false);
+        }
         // The swing's flash: a fan of rays sweeps across the arc from the dreamer
         // (back the other way on the next swing), each ray dim violet at the root,
         // pink in the middle, white at the tip, narrowing away; sparks fly off its edge.
@@ -3008,7 +2968,9 @@ impl Scene {
                 let (s, c) = a.sin_cos();
                 Vec3::new(fwd.x * c + fwd.z * s, 0.0, -fwd.x * s + fwd.z * c)
             };
-            let root = Vec3::new(p.pos.x, p.pos.y + 0.25, p.pos.z);
+            // Swept a little below the eyes and out in front, so you see it cut without it
+            // filling the view: the part nearest you is left out, the rays are slimmer.
+            let root = Vec3::new(p.pos.x, p.pos.y + 1.15, p.pos.z) + fwd * 0.3;
             const COLS: [[f32; 3]; 3] = [[0.59, 0.43, 1.0], [1.0, 0.67, 0.94], [1.0, 1.0, 1.0]];
             g.set_blend(gl, true);
             for i in 0..SLASH_RAYS {
@@ -3017,8 +2979,12 @@ impl Scene {
                 let ry = dir.x.atan2(dir.z);
                 let len = reach * r.length;
                 for (j, (from, to, wide)) in SLASH_SEGMENTS.into_iter().enumerate() {
+                    let (from, wide) = (from.max(0.6), wide * 0.25);
+                    if to <= from {
+                        continue;
+                    }
                     let at = root + dir * (len * (from + to) / 2.0);
-                    let look = if j < 2 { Look::glow(COLS[j], 1.4).alpha(0.7) } else { Look::glow(COLS[j], 2.0) };
+                    let look = if j < 2 { Look::glow(COLS[j], 1.4).alpha(0.55) } else { Look::glow(COLS[j], 1.6).alpha(0.85) };
                     g.draw(gl, Mesh::Cube, &xform_rot(at, Vec3::new((0.1 + 0.4 * r.width) * wide, 0.012, len * (to - from)), ry, 0.0, 0.0), &look);
                 }
             }
@@ -3026,23 +2992,25 @@ impl Scene {
                 for k in 0..SLASH_SPARKS {
                     if let Some((a, dist, size)) = slash_spark(k, age, half_arc, flip) {
                         let at = root + Vec3::Y * 0.15 + heading(a) * (reach * dist);
-                        g.draw(gl, Mesh::Octahedron, &xform_rot(at, Vec3::splat(0.34 * size), t * 9.0, 0.0, 0.0), &Look::glow([1.0, 0.96, 0.78], 1.8).alpha(0.85));
+                        g.draw(gl, Mesh::Octahedron, &xform_rot(at, Vec3::splat(0.14 * size), t * 9.0, 0.0, 0.0), &Look::glow([1.0, 0.96, 0.78], 1.6).alpha(0.8));
                     }
                 }
             }
             g.set_blend(gl, false);
         }
-        // Ward and phase shells.
+        // Ward and phase: a shell you stand inside, seen from within.
         if p.ward || p.phase > 0.0 {
             g.set_blend(gl, true);
+            unsafe {
+                gl.cull_face(glow::FRONT);
+            }
             let c = if p.ward { [1.0, 0.85, 0.4] } else { [0.5, 0.7, 1.0] };
-            g.draw(gl, Mesh::Sphere, &xform(base + Vec3::Y * 0.9, Vec3::splat(2.0 + 0.1 * (t * 6.0).sin())), &Look::glow(c, 1.0).alpha(0.25));
+            g.draw(gl, Mesh::Sphere, &xform(p.pos + Vec3::Y * 1.2, Vec3::splat(2.4 + 0.1 * (t * 6.0).sin())), &Look::glow(c, 1.0).alpha(0.12));
+            unsafe {
+                gl.cull_face(glow::BACK);
+            }
             g.set_blend(gl, false);
         }
-        // Contact shadow.
-        g.set_blend(gl, true);
-        g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.pos.x, 0.03, p.pos.z), Vec3::new(0.9, 0.02, 0.9)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.4));
-        g.set_blend(gl, false);
     }
 }
 
