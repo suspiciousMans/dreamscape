@@ -136,6 +136,42 @@ pub fn blink(time: f32) -> f32 {
     }
 }
 
+/// Snaps a direction to the nearest of 8 (pixel art only looks right at 45°
+/// steps). Float dust is zeroed so axis-aligned arrows are exactly symmetric.
+pub fn snap8(d: [f32; 2]) -> [f32; 2] {
+    let step = std::f32::consts::PI / 4.0;
+    let a = (d[1].atan2(d[0]) / step).round() * step;
+    let clean = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+    [clean(a.cos()), clean(a.sin())]
+}
+
+fn in_tri(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let s = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (p[0] - r[0]) * (q[1] - r[1]) - (q[0] - r[0]) * (p[1] - r[1]);
+    let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
+/// The first game's objective arrow: a chevron rasterised onto cells, pointing
+/// along `dir` (screen space, y down).
+pub fn arrow_cells(dir: [f32; 2]) -> Vec<(i32, i32)> {
+    let f = snap8(dir);
+    let r = [-f[1], f[0]];
+    let (tip, right, notch, left) = ([0.0, 5.5], [4.5, -3.5], [0.0, -0.5], [-4.5, -3.5]);
+    let mut out = Vec::new();
+    for y in -7..=7 {
+        for x in -7..=7 {
+            let (xf, yf) = (x as f32, y as f32);
+            let l = [xf * r[0] + yf * r[1], xf * f[0] + yf * f[1]];
+            if in_tri(l, tip, right, notch) || in_tri(l, tip, notch, left) {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
 /// The first game's rainbow (0..1 round the wheel), for the iris and its rays.
 pub fn hue(t: f32) -> [u8; 3] {
     let h = t.rem_euclid(1.0) * 6.0;
@@ -170,6 +206,10 @@ mod tests {
         let shut = eye_pixels(0.0, Some([1.0, 0.0]), false);
         assert!(shut.iter().all(|c| matches!(c.2, EyePx::Lid)), "shut: only the lid line");
         assert_eq!(blink(0.0), 1.0);
+        // The arrow's tip leads in the direction it points.
+        let right = arrow_cells([1.0, 0.0]);
+        assert!(right.iter().map(|c| c.0).max().unwrap() > 3 && right.iter().map(|c| c.0).min().unwrap() > -5);
+        assert_eq!(snap8([0.9, 0.1]), [1.0, 0.0]);
         assert!(blink(BLINK_LEN * 0.5) < 0.1);
     }
 }

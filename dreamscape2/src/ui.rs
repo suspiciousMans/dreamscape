@@ -237,11 +237,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     // The eye watches from the top, and says something in the first moments.
     // It looks toward what you are after (the shard, then the way out), as seen from the camera.
-    let goal = if sim.shard_taken { sim.portal_pos() } else { sim.shard_pos };
-    let d = dust_engine::glam::Vec2::new(goal.x - sim.p.pos.x, goal.z - sim.p.pos.z);
-    let fw = sim.last_view;
-    let rt = dust_engine::glam::Vec2::new(-fw.y, fw.x);
-    let gaze = (d.length() > 0.5).then(|| dust_engine::glam::Vec2::new(d.dot(rt), -d.dot(fw)).normalize()).map(|g| [g.x, g.y]);
+    let gaze = goal_dir(sim).filter(|g| g.1 > 0.5).map(|g| g.0);
     pixel_eye(p, Pos2::new(m.w * 0.5, 46.0 * u), 6.0 * u, t, gaze, sim.shard_taken, ink);
     const EYE_LINES: [&str; 6] = [
         "Don't be afraid. I'm only watching.",
@@ -352,26 +348,60 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     if sim.p.float_t > 0.0 {
         text(p, Pos2::new(m.w - 36.0 * u, 58.0 * u), Align2::RIGHT_TOP, "FLOATING", 20.0 * u, CYAN);
     }
-    // Direction hint: an arrow toward the portal once it is open and there is nothing else to do.
-    let goal = if !sim.shard_taken && !sim.dream.nightmare && !sim.shard_sealed() && sim.dream.hub.is_some() {
-        Some(sim.shard_pos)
-    } else if sim.portal_open() && (sim.shard_taken || sim.dream.nightmare) {
-        Some(sim.nearest_exit().map_or(sim.portal_pos(), |(i, _)| sim.exit_pos(i)))
-    } else {
-        None
-    };
-    if let Some(gp) = goal {
-        let to = Vec2::new(gp.x - sim.p.pos.x, gp.z - sim.p.pos.z);
-        if to.length() > 8.0 {
-            let d = to.normalized();
-            let c = Pos2::new(m.w * 0.5, m.h * 0.5) + Vec2::new(d.x, d.y * 0.6) * m.h * 0.38;
-            let rot = |v: Vec2, ang: f32| Vec2::new(v.x * ang.cos() - v.y * ang.sin(), v.x * ang.sin() + v.y * ang.cos());
-            let ang = d.y.atan2(d.x);
-            let pts = vec![c + rot(Vec2::new(16.0, 0.0), ang) * u, c + rot(Vec2::new(-10.0, 10.0), ang) * u, c + rot(Vec2::new(-10.0, -10.0), ang) * u];
-            p.add(Shape::convex_polygon(pts, a(CYAN, 0.6), Stroke::NONE));
+    // The first game's objective arrow: a rainbow pixel chevron (white-gold once the
+    // shard is yours) circling the dreamer toward the next thing to do,
+    // with a dotted trail and how far it is.
+    if let Some((dir, dist)) = goal_dir(sim) {
+        if dist > 6.0 {
+            use crate::eye::{arrow_cells, hue, snap8};
+            let px = (5.0 * u).round().max(2.0);
+            let fs = snap8(dir);
+            let fv = Vec2::new(fs[0], fs[1]);
+            let bob = ((t * 5.0).sin() * 1.5).round() * px;
+            // It circles the dreamer (low in the middle of the screen), not the screen's centre,
+            // so it reads as "go this way" and stays clear of the messages up top.
+            let fp = sim.dream.theme.first_person();
+            let centre = Pos2::new(m.w * 0.5, m.h * if fp { 0.5 } else { 0.64 });
+            let raw = centre + Vec2::new(dir[0], dir[1] * 0.7) * (m.h * 0.22) + fv * bob;
+            let at = Pos2::new((raw.x / px).round() * px, (raw.y / px).round() * px);
+            let cell = |o: Pos2, x: i32, y: i32, col: Color32| {
+                p.rect_filled(Rect::from_min_size(Pos2::new(o.x + x as f32 * px - px * 0.5, o.y + y as f32 * px - px * 0.5), Vec2::splat(px)), 0.0, col);
+            };
+            let rgb8 = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+            let cells = arrow_cells(dir);
+            for &(x, y) in &cells {
+                cell(at + Vec2::splat(px), x, y, Color32::from_rgba_unmultiplied(0, 0, 0, 140));
+            }
+            for k in 1..=3 {
+                if ((t * 8.0) as i32 + k) % 2 == 0 {
+                    let back = at - fv * (px * (6.0 + 3.0 * k as f32));
+                    cell(back, 0, 0, a(rgb8(hue(t * 0.5 + 0.1 * k as f32)), 0.8 - 0.2 * k as f32));
+                }
+            }
+            let lucid = sim.shard_taken;
+            for &(x, y) in &cells {
+                let c = if lucid {
+                    if (x + y + (t * 6.0) as i32) % 3 == 0 { [255, 255, 255] } else { [255, 210, 80] }
+                } else {
+                    hue(t * 0.6 - (x as f32 * fs[0] + y as f32 * fs[1]) * 0.06)
+                };
+                cell(at, x, y, a(rgb8(c), 0.95));
+            }
+            text(p, at + Vec2::new(0.0, 9.0 * px), Align2::CENTER_TOP, &format!("{dist:.0}m"), 20.0 * u, a(ink, 0.8));
         }
     }
     if f.screen == Screen::Playing { toasts(p, m, f); }
+}
+
+/// The way to the objective as seen from the camera (screen x right, y down), and how far.
+fn goal_dir(sim: &Sim) -> Option<([f32; 2], f32)> {
+    use dust_engine::glam::Vec2 as V;
+    let goal = sim.objective()?;
+    let d = V::new(goal.x - sim.p.pos.x, goal.z - sim.p.pos.z);
+    let fw = if sim.last_view.length() > 0.01 { sim.last_view.normalize() } else { V::new(0.0, -1.0) };
+    let rt = V::new(-fw.y, fw.x);
+    let s = V::new(d.dot(rt), -d.dot(fw));
+    (s.length() > 0.01).then(|| ([s.normalize().x, s.normalize().y], d.length()))
 }
 
 pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {

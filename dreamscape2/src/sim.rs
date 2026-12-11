@@ -661,6 +661,21 @@ impl Sim {
     pub fn exit_pos(&self, i: usize) -> Vec3 {
         v3(Dream::center(self.dream.exits[i].pos), 0.0)
     }
+    /// Where you should be heading: the nearest shard piece still out there,
+    /// then the shard, then the way out once it opens. `None` when there is
+    /// nothing to point at (a nightmare before its boss falls).
+    pub fn objective(&self) -> Option<Vec3> {
+        let me = self.p.pos;
+        let flat = |v: Vec3| (v - me).truncate_xz().length();
+        if !self.shard_taken && !self.dream.nightmare {
+            let piece = self.pieces_taken.iter().zip(&self.dream.pieces).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).min_by(|a, b| flat(*a).total_cmp(&flat(*b)));
+            return Some(piece.unwrap_or(self.shard_pos));
+        }
+        if self.portal_open() {
+            return Some(self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i)));
+        }
+        None
+    }
     /// The exit nearest to you.
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
         self.dream.exits.iter().enumerate().map(|(i, e)| (i, (v3(Dream::center(e.pos), 0.0) - self.p.pos).truncate_xz().length())).min_by(|a, b| a.1.total_cmp(&b.1))
@@ -3300,5 +3315,59 @@ mod turn_tests {
         assert_eq!(s.dream.caches.len(), n + 1);
         assert_eq!(s.caches_open.len(), n + 1);
         assert_eq!(s.dream.cache_plane.len(), n + 1);
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use crate::run::Run;
+
+    /// A playability sweep: the bot plays every dream at a spread of depths,
+    /// hopping planes now and then like a curious player. The dreamer must never
+    /// stay inside a wall, never leave the numbers, and always have something
+    /// to point the objective arrow at until the dream is done.
+    #[test]
+    fn every_dream_stays_playable_while_you_wander() {
+        let mut trouble = vec![];
+        for (n, t) in ALL_THEMES.iter().copied().enumerate() {
+            for depth in [2u32, 7] {
+                let seed = n as u64 * 13 + depth as u64;
+                let mut r = Run::new(seed, true, 0, false, vec![]);
+                r.depth = depth;
+                let mut sim = Sim::new(generate(t, depth, seed, false, false), Mods::from_run(&r, &[]), 3, seed, true, depth / 5);
+                let mut bot = crate::bot::Bot::new(true);
+                let dt = 1.0 / 30.0;
+                let mut inside = 0;
+                let mut secs = 0.0;
+                while !sim.reached && secs < 120.0 {
+                    let mut inp = bot.act(&sim, dt);
+                    // Shift sides every so often (the bot alone rarely does).
+                    inp.shift |= (secs as i32) % 17 == 5 && (secs * 30.0) as i32 % 30 == 0;
+                    sim.step(&inp, dt);
+                    sim.take_events();
+                    secs += dt;
+                    let p = sim.p.pos;
+                    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                        trouble.push(format!("{t:?} d{depth}: position broke at {secs:.1}s"));
+                        break;
+                    }
+                    if sim.p.grounded && sim.solid_at(p.x, p.z, cell_of(p.x, p.z)) {
+                        inside += 1;
+                    } else {
+                        inside = 0;
+                    }
+                    if inside > 15 {
+                        trouble.push(format!("{t:?} d{depth} plane {}: stuck in a wall at {secs:.1}s", sim.plane));
+                        break;
+                    }
+                    if !sim.shard_taken && sim.objective().is_none() {
+                        trouble.push(format!("{t:?} d{depth}: nothing to point at before the shard"));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(trouble.is_empty(), "{}", trouble.join("\n"));
     }
 }
