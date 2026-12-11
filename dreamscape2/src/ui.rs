@@ -69,12 +69,6 @@ fn diamond(p: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Option<Color32>)
     p.add(Shape::convex_polygon(pts, fill, stroke.map_or(Stroke::NONE, |s| Stroke::new(1.5, s))));
 }
 
-fn heart(p: &Painter, c: Pos2, r: f32, fill: Color32) {
-    p.circle_filled(c + Vec2::new(-r * 0.5, -r * 0.25), r * 0.55, fill);
-    p.circle_filled(c + Vec2::new(r * 0.5, -r * 0.25), r * 0.55, fill);
-    p.add(Shape::convex_polygon(vec![c + Vec2::new(-r * 1.02, 0.0), c + Vec2::new(r * 1.02, 0.0), c + Vec2::new(0.0, r * 1.15)], fill, Stroke::NONE));
-}
-
 pub fn vignette(p: &Painter, rect: Rect, strength: f32) {
     if strength <= 0.01 {
         return;
@@ -143,15 +137,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     let ink = ink(f);
     let spec = sim.dream.theme.spec();
-    // Top-left, one small cluster: nerve, depth, shard diamonds.
-    let hr = 7.5 * u;
-    for i in 0..sim.mods.nerve_max {
-        let c = Pos2::new(26.0 * u + i as f32 * 20.0 * u, 26.0 * u);
-        let full = i < sim.p.nerve;
-        let beat = if full && sim.p.nerve == 1 { 1.0 + 0.12 * (t * 8.0).sin() } else { 1.0 };
-        heart(p, c, hr * beat, if full { a(RED, 0.95) } else { a(RED, 0.2) });
-    }
-    let mut cx = 26.0 * u + sim.mods.nerve_max as f32 * 20.0 * u + 4.0 * u;
+    // Top-left, one small cluster: lucidity, depth, shard diamonds.
+    let mut cx = crate::moments::draw_lucid_meter(p, m, sim, t);
     let r = text(p, Pos2::new(cx, 26.0 * u), Align2::LEFT_CENTER, &format!("D{}", run.depth), 20.0 * u, a(ink, 0.9));
     cx = r.right() + 12.0 * u;
     for i in 0..run.need {
@@ -159,10 +146,10 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         diamond(p, Pos2::new(cx + i as f32 * 12.0 * u, 26.0 * u), 5.0 * u, if have { CYAN } else { a(CYAN, 0.15) }, Some(a(CYAN, 0.6)));
     }
     if sim.p.ward {
-        text(p, Pos2::new(20.0 * u, 44.0 * u), Align2::LEFT_TOP, "WARDED", 14.0 * u, GOLD);
+        text(p, Pos2::new(20.0 * u, 56.0 * u), Align2::LEFT_TOP, "WARDED", 14.0 * u, GOLD);
     }
     if sim.p.float_t > 0.0 {
-        text(p, Pos2::new(20.0 * u, if sim.p.ward { 58.0 } else { 44.0 } * u), Align2::LEFT_TOP, "FLOATING", 14.0 * u, CYAN);
+        text(p, Pos2::new(20.0 * u, if sim.p.ward { 70.0 } else { 56.0 } * u), Align2::LEFT_TOP, "FLOATING", 14.0 * u, CYAN);
     }
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
@@ -740,7 +727,7 @@ pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     let ink = ink(f);
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.8));
-    text(p, Pos2::new(m.w * 0.5, 50.0 * u), Align2::CENTER_TOP, "YOU WAKE UP", 56.0 * u, ink);
+    text(p, Pos2::new(m.w * 0.5, 50.0 * u), Align2::CENTER_TOP, if f.woke_early { "YOU SLIPPED OUT OF THE DREAM" } else { "YOU WAKE UP" }, 56.0 * u, ink);
     text(p, Pos2::new(m.w * 0.5, 110.0 * u), Align2::CENTER_TOP, &format!("depth {}{}", rep.depth, if rep.new_best { "   NEW BEST" } else { "" }), 30.0 * u, GOLD);
     if let Some(c) = f.last_code.as_ref() {
         text(p, Pos2::new(m.w - 40.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, &format!("dream code  {c}"), 22.0 * u, a(GOLD, 0.9));
@@ -1210,14 +1197,16 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     frame_title(p, m, "CONTROLS", "", f);
     let lines = [
         ("WASD / arrows / left stick", "move"),
-        ("SPACE / A", "jump (again in mid-air with DOUBLE JUMP or FLOAT)"),
-        ("F / B", "strike. Foes come undone. A touch costs one nerve."),
+        ("SPACE / A", "jump (again in mid-air with DOUBLE JUMP, FLOAT, or high lucidity)"),
+        ("F / B", "strike. Foes come undone. A touch shakes your lucidity."),
         ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
         ("Q / right stick", "shift sides in a dream with more than one"),
         ("hold TAB", "everything this dream holds"),
         ("F2", "toggle the overhead camera"),
         ("right-drag / Z C / right stick", "turn the camera (wheel zooms)"),
-        ("ESC / P / Start", "pause"),
+        ("ESC / Start", "pause"),
+        ("H", "stand still and look at your hands: you notice you are dreaming"),
+        ("P", "photo mode: orbit, pick a look, keep a postcard"),
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),
     ];
@@ -1265,7 +1254,9 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     let l = &f.save.lore;
     frame_title(p, m, "MEMORIES", &format!("{} notes found", l.notes.len()), f);
-    let id = f.memory_dreamer.min(crate::lore::DREAMERS - 1);
+    let id = f.memory_dreamer.min(crate::lore::DREAMERS);
+    let journal = id == crate::lore::DREAMERS;
+    let id = id.min(crate::lore::DREAMERS - 1);
     let d = crate::lore::dreamer(l.save_seed, id);
     let have = l.count(id);
     let total = crate::lore::notes_for(id);
@@ -1275,8 +1266,13 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         let di = crate::lore::dreamer(l.save_seed, i);
         let known = i == 0 || l.count(i) > 0 || l.dreamers.contains(&i);
         let label = if i == 0 { "YOU".to_string() } else if known { di.name.to_uppercase() } else { "?".to_string() };
-        let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, &label, 24.0 * u, if i == id { ink(f) } else { a(DIM, 0.9) });
+        let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, &label, 24.0 * u, if i == id && !journal { ink(f) } else { a(DIM, 0.9) });
         x += r.width() + 28.0 * u;
+    }
+    text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, "NIGHTS", 24.0 * u, if journal { GOLD } else { a(DIM, 0.9) });
+    if journal {
+        crate::moments::draw_journal_tab(p, m, f);
+        return;
     }
     let who = if id == 0 { "you".to_string() } else { d.name.clone() };
     let weight = if id == 0 || l.dreamers.contains(&id) { format!("   ·   weight: {}", d.weight.label()) } else { String::new() };

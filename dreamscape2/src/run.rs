@@ -136,7 +136,7 @@ impl Ability {
             Ability::Surge => "A longer, faster dash.",
             Ability::Haste => "You run half again as fast.",
             Ability::Echo => "Your next strike lands twice.",
-            Ability::Recall => "What sank comes drifting back: nerve returns.",
+            Ability::Recall => "What sank comes drifting back: your head clears.",
             Ability::Swap => "Trade places with the nearest foe.",
             Ability::Mulligan => "The pattern deals itself again.",
             Ability::Wager => "Even odds: mend yourself, or shake.",
@@ -242,10 +242,10 @@ impl Boon {
             Boon::WideEyes => "See 25% farther into the dark.",
             Boon::HeavyAir => "Every foe moves 8% slower.",
             Boon::ShardSense => "The shard shows through walls from farther away.",
-            Boon::DreamAnchor => "Once per dream, a catch leaves you standing with one nerve.",
+            Boon::DreamAnchor => "Once per dream, when lucidity runs out you stay, barely.",
             Boon::DustHoarder => "+15% dust when you wake.",
             Boon::LuckyMemory => "Remembered dreams become better cards.",
-            Boon::SecondHeartbeat => "One more nerve, now.",
+            Boon::SecondHeartbeat => "A steadier mind: every blow shakes you less.",
             Boon::DoubleJump => "One extra jump in mid-air.",
             Boon::Quicken => "Abilities recharge 15% faster.",
             Boon::SharpEdge => "Strikes bite deeper into a reeling foe.",
@@ -294,7 +294,7 @@ impl Bane {
             Bane::Dim => "Sight shrinks by 20%.",
             Bane::Heavy => "Run 10% slower.",
             Bane::Thin => "-25% dust.",
-            Bane::Brittle => "One less nerve.",
+            Bane::Brittle => "A shakier mind: every blow shakes you more.",
         }
     }
 }
@@ -552,6 +552,9 @@ pub struct Run {
     /// A collected dreamer's weight, carried this run.
     #[serde(default)]
     pub burden: Option<crate::lore::Weight>,
+    /// What happened this night, for the morning journal.
+    #[serde(default)]
+    pub log: crate::journal::NightLog,
 }
 
 impl Run {
@@ -560,7 +563,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None,
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(),
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;

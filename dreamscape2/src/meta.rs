@@ -136,7 +136,7 @@ pub struct StoreItem {
 
 pub const STORE: [StoreItem; 11] = [
     StoreItem { id: "first_light", name: "FIRST LIGHT", text: "Start the run with a random upgrade. 3 runs.", price: 45, perk: true },
-    StoreItem { id: "second_wind", name: "SECOND WIND", text: "One more nerve. 3 runs.", price: 60, perk: true },
+    StoreItem { id: "second_wind", name: "SECOND WIND", text: "A steadier mind: one more nerve unit. 3 runs.", price: 60, perk: true },
     StoreItem { id: "heavy_eyelids", name: "HEAVY EYELIDS", text: "Foes are slower for the first three dreams. 3 runs.", price: 50, perk: true },
     StoreItem { id: "dust_magnet", name: "DUST MAGNET", text: "+20% dust when you wake. 3 runs.", price: 70, perk: true },
     StoreItem { id: "long_stride", name: "LONG STRIDE", text: "Run 8% faster. 3 runs.", price: 50, perk: true },
@@ -402,6 +402,10 @@ pub struct SaveFile {
     pub lore: crate::lore::Lore,
     /// The eye's tutorial has been walked through once.
     pub tutorial_done: bool,
+    /// The morning journal: one page per night, newest last.
+    pub journal: Vec<crate::journal::Page>,
+    /// How many postcards have been taken (names the files).
+    pub postcards: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

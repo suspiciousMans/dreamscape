@@ -138,6 +138,8 @@ pub struct Input {
     /// Talk to whoever is near, or go on to the next line.
     pub talk: bool,
     pub ability: [bool; SLOTS],
+    /// Look at your hands (standing still).
+    pub hands: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -145,7 +147,12 @@ pub enum Ev {
     Jump,
     Land,
     Hit,
-    Caught,
+    /// Lucidity ran out: the dreamer wakes up.
+    Woke,
+    /// Stepped on air (high lucidity).
+    AirStep,
+    /// Finished looking at your hands.
+    Hands,
     Saved,
     Shard,
     Sigil,
@@ -370,7 +377,8 @@ pub struct Player {
     pub coyote: f32,
     pub jumps_left: u32,
     pub iframes: f32,
-    pub nerve: i32,
+    /// How clearly you know you are dreaming (replaces hearts).
+    pub lucid: crate::lucid::Lucid,
     pub dash: f32,
     pub phase: f32,
     pub float_t: f32,
@@ -431,6 +439,8 @@ pub struct Sim {
     pub events: Vec<Ev>,
     pub stats: DreamStats,
     pub reached: bool,
+    /// The dreamer ran out of lucidity and is waking up.
+    pub woke: bool,
     pub freeze: f32,
     pub call: f32,
     pub time_limit: Option<f32>,
@@ -576,14 +586,14 @@ impl Sim {
         let limit = if hasty { Some(28.0 + dream.route.len() as f32 * 0.5) } else { None };
         let p = Player {
             pos: start, vy: 0.0, dir: Vec2::new(0.0, -1.0), grounded: true, coyote: 0.0, jumps_left: mods.extra_jumps,
-            iframes: 1.0, nerve: nerve.clamp(1, mods.nerve_max), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
+            iframes: 1.0, lucid: crate::lucid::Lucid::new(nerve.clamp(1, mods.nerve_max) as f32 / mods.nerve_max.max(1) as f32), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
             ward: false, swing: 0.0, strike_cd: 0.0, cd: [0.0; SLOTS], last_safe: start, safe_t: 0.0,
             anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false, leech: None, shakes: 0, shake_t: 0.0,
         };
         let mut s = Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
-            reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
+            reached: false, woke: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
             field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
             pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
@@ -1198,7 +1208,7 @@ impl Sim {
                 self.events.push(Ev::Gift(kind));
             }
             (NpcKind::Sleeper, 0) => {
-                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                { let u = self.unit(); self.p.lucid.steady(u); }
                 self.npcs[i].stage = 2;
                 self.events.push(Ev::Gift(kind));
             }
@@ -1306,7 +1316,7 @@ impl Sim {
         let t = self.quests.talk(i)?;
         if let Some(ev) = t.ev {
             if let crate::quests::QuestEv::Done(_, r) = ev {
-                self.p.nerve = (self.p.nerve + r.nerve).min(self.mods.nerve_max);
+                { let u = self.unit() * r.nerve as f32; self.p.lucid.steady(u); }
             }
             self.events.push(Ev::Quest(ev));
         }
@@ -1361,6 +1371,10 @@ impl Sim {
         }
         self.refresh_field();
 
+        if inp.hands {
+            let moving = self.p.moving;
+            self.p.lucid.start_hands(moving);
+        }
         // ---- abilities and strike
         for slot in 0..SLOTS {
             if inp.ability[slot] {
@@ -1446,6 +1460,7 @@ impl Sim {
         self.update_beings(inp, dt);
         self.turns_step(dt);
         self.update_world(dt, feature);
+        self.lucid_step(dt);
 
         // ---- loop feature
         if feature == Feature::Loop {
@@ -1486,6 +1501,28 @@ impl Sim {
                 }
                 self.events.push(Ev::Reached);
             }
+        }
+    }
+
+    /// Lucidity for this tick: fear from what is near, the dark, the hands gesture.
+    fn lucid_step(&mut self, dt: f32) {
+        let me = self.p.pos;
+        let nightmare = self.dream.nightmare;
+        let mut near = f32::MAX;
+        for f in self.foes.iter().filter(|f| !f.dead && (f.harmful() || f.kind == FoeKind::Stalker)) {
+            near = near.min((f.pos - me).truncate_xz().length());
+        }
+        if let Some(b) = self.boss.as_ref().filter(|b| !b.dead) {
+            near = near.min((b.pos - me).truncate_xz().length());
+        }
+        let calmed = self.freeze > 0.0 || self.decoy_t > 0.0;
+        let dread = if calmed { 0.0 } else { crate::lucid::dread_of(near, if nightmare { 9.0 } else { 6.0 }) };
+        let dark = self.turn_is(crate::turns::TurnKind::Blackout) || (self.dream.theme.spec().feature == Feature::Lanterns && self.sight() < self.mods.sight * 0.8);
+        let moving = self.p.moving;
+        self.p.lucid.tick(dt, moving, dread, dark, nightmare);
+        self.check_zero();
+        if self.p.lucid.tick_hands(dt, moving) {
+            self.events.push(Ev::Hands);
         }
     }
 
@@ -1719,6 +1756,11 @@ impl Sim {
                 }
                 self.p.vy = JUMP_V * 0.85 * self.mods.jump;
                 self.events.push(Ev::Jump);
+            } else if self.p.lucid.power() && !self.p.lucid.air_used {
+                // Lucid enough to know the air will hold you.
+                self.p.lucid.air_used = true;
+                self.p.vy = JUMP_V * 0.9 * self.mods.jump;
+                self.events.push(Ev::AirStep);
             }
         }
         let mut g = GRAVITY * self.mods.gravity;
@@ -1737,6 +1779,7 @@ impl Sim {
             self.p.vy = 0.0;
             self.p.grounded = true;
             self.p.jumps_left = self.mods.extra_jumps;
+            self.p.lucid.air_used = false;
         } else {
             self.p.grounded = false;
         }
@@ -1911,7 +1954,7 @@ impl Sim {
             Ability::Haste => self.haste_t = 5.0,
             Ability::Echo => self.echo_t = 6.0,
             Ability::Recall => {
-                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                { let u = self.unit(); self.p.lucid.steady(u); }
             }
             Ability::Swap => {
                 let me = self.p.pos;
@@ -1933,7 +1976,7 @@ impl Sim {
             Ability::Mulligan => self.events.push(Ev::MulliganNow),
             Ability::Wager => {
                 if self.rng.chance(0.5) {
-                    self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                    { let u = self.unit(); self.p.lucid.steady(u); }
                     self.p.ward = true;
                     self.events.push(Ev::WagerWon);
                 } else {
@@ -2040,7 +2083,8 @@ impl Sim {
             self.events.push(Ev::WardBroke);
             return;
         }
-        p.nerve -= 1;
+        let unit = 1.0 / self.mods.nerve_max.max(1) as f32;
+        p.lucid.panic(unit);
         p.iframes = 1.2 + self.mods.grace;
         self.stats.hits += 1;
         // Knock back along the line from the foe.
@@ -2056,19 +2100,36 @@ impl Sim {
             }
         }
         self.events.push(Ev::Hit);
-        if self.p.nerve <= 0 {
-            if self.mods.anchor && !self.p.anchor_used {
-                self.p.anchor_used = true;
-                self.p.nerve = 1;
-                self.p.iframes = 2.0;
-                self.events.push(Ev::Saved);
-            } else {
-                self.stats.caught += 1;
-                self.events.push(Ev::Caught);
-                self.p.nerve = self.mods.nerve_max.min(2).max(1);
-                self.reset_positions();
-            }
+        self.check_zero();
+    }
+
+    /// At zero lucidity the dream lets go: the anchor holds you once, else you wake.
+    fn check_zero(&mut self) {
+        if !self.p.lucid.is_zero() || self.woke {
+            return;
         }
+        if self.mods.anchor && !self.p.anchor_used {
+            let unit = self.unit();
+            self.p.anchor_used = true;
+            self.p.lucid.v = unit;
+            self.p.lucid.shown = unit;
+            self.p.iframes = 2.0;
+            self.events.push(Ev::Saved);
+        } else {
+            // Not death: the dream simply lets go of you.
+            self.woke = true;
+            self.events.push(Ev::Woke);
+        }
+    }
+
+    /// One nerve unit as a share of the lucidity meter.
+    pub fn unit(&self) -> f32 {
+        1.0 / self.mods.nerve_max.max(1) as f32
+    }
+
+    /// Lucidity in whole nerve units, rounded (for the run's carry-over).
+    pub fn nerve_units(&self) -> i32 {
+        (self.p.lucid.v * self.mods.nerve_max as f32).round() as i32
     }
 
     // ------------------------------------------------------------ foes
@@ -2761,6 +2822,7 @@ impl Sim {
         if let (Some(c), false) = (self.note_at, self.note_taken) {
             if ground && self.plane == 0 && near(c, 1.5) {
                 self.note_taken = true;
+                self.p.lucid.notice(0.3);
                 self.events.push(Ev::Note);
             }
         }
@@ -2792,6 +2854,7 @@ impl Sim {
             if ground && !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
                 self.lit[i] = true;
                 self.checkpoint = v3(Dream::center(self.dream.lanterns[i]), 0.0);
+                self.p.lucid.notice(0.12);
                 self.events.push(Ev::Lantern);
             }
         }
@@ -2808,8 +2871,9 @@ impl Sim {
         while i < self.motes.len() {
             self.motes[i].life -= dt;
             let m = self.motes[i];
-            if (m.pos - self.p.pos).truncate_xz().length() < 1.1 && self.p.nerve < self.mods.nerve_max {
-                self.p.nerve += 1;
+            if (m.pos - self.p.pos).truncate_xz().length() < 1.1 && self.p.lucid.v < 1.0 {
+                let u = self.unit();
+                self.p.lucid.steady(u);
                 self.events.push(Ev::Calm);
                 self.motes.swap_remove(i);
             } else if m.life <= 0.0 {
@@ -2831,6 +2895,7 @@ impl Sim {
             if let Some(i) = now {
                 if !self.visited[i] {
                     self.visited[i] = true;
+                    self.p.lucid.notice(0.07);
                     self.events.push(Ev::District(i));
                 }
                 let a = self.dream.districts[i].anchor;
@@ -2982,7 +3047,7 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS], hands: false }
     }
 
     #[test]
@@ -2997,9 +3062,9 @@ mod foe_tests {
         let mut s = arena(FoeKind::Leech, 0.6);
         run(&mut s, 0.2, idle());
         assert_eq!(s.p.leech, Some(0));
-        let nerve = s.p.nerve;
+        let nerve = s.p.lucid.v;
         run(&mut s, 2.3, idle());
-        assert!(s.p.nerve < nerve, "a latched leech drains nerve");
+        assert!(s.p.lucid.v < nerve, "a latched leech drains nerve");
         let jump = Input { jump: true, ..idle() };
         for _ in 0..3 {
             run(&mut s, 0.02, jump.clone());
@@ -3465,6 +3530,141 @@ mod sweep_tests {
             let d = generate(t, 8, 5, false, false);
             assert!(d.spawns.iter().filter(|s| s.plane == 0).count() <= 9, "{t:?}: {}", d.spawns.len());
             assert!(d.spawns.len() <= 14, "{t:?}: {}", d.spawns.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod lucid_tests {
+    use super::*;
+
+    fn open_sim() -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        let d = generate(Theme::Garden, 2, 3, false, false);
+        let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        s.foes.clear();
+        s.parked.clear();
+        s.p.iframes = 0.0;
+        s
+    }
+
+    #[test]
+    fn a_hit_costs_one_nerve_unit_of_lucidity_and_the_last_one_wakes_you_once() {
+        let mut s = open_sim();
+        let unit = s.unit();
+        s.p.lucid = crate::lucid::Lucid::new(1.0);
+        s.p.iframes = 0.0;
+        let before = s.p.lucid.v;
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!((before - s.p.lucid.v - unit).abs() < 1e-4);
+        assert!(s.p.lucid.since_panic < 1.0, "being hit is a panic");
+        s.take_events();
+        for _ in 0..8 {
+            s.p.iframes = 0.0;
+            s.damage(Vec3::new(50.0, 0.0, 50.0));
+        }
+        let evs = s.take_events();
+        assert!(s.p.lucid.is_zero());
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Woke)).count(), 1, "wakes exactly once");
+        assert!(s.woke);
+    }
+
+    #[test]
+    fn the_dream_anchor_holds_you_once_before_you_wake() {
+        let mut s = open_sim();
+        s.mods.anchor = true;
+        s.p.lucid = crate::lucid::Lucid::new(0.2);
+        s.p.iframes = 0.0;
+        s.p.lucid.panic(1.0);
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::Saved)));
+        assert!(!s.woke && s.p.lucid.v > 0.0);
+        s.p.iframes = 0.0;
+        s.p.lucid.v = 0.0;
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!(s.woke);
+    }
+
+    #[test]
+    fn reading_a_note_and_finding_a_landmark_raise_lucidity() {
+        let mut s = open_sim();
+        s.place_note();
+        let c = s.note_at.expect("a note");
+        s.p.lucid = crate::lucid::Lucid::new(0.4);
+        s.p.pos = v3(Dream::center(c), 0.0);
+        s.step(&Input::default(), 0.05);
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::Note)));
+        assert!(s.p.lucid.v >= 0.69, "noticing a note lifts it: {}", s.p.lucid.v);
+    }
+
+    #[test]
+    fn high_lucidity_lets_you_step_on_air_once_per_jump() {
+        let mut s = open_sim();
+        s.mods.extra_jumps = 0;
+        s.p.lucid = crate::lucid::Lucid::new(0.95);
+        let jump = Input { jump: true, ..Input::default() };
+        s.step(&jump, 1.0 / 60.0);
+        s.take_events();
+        for _ in 0..10 {
+            s.step(&Input::default(), 1.0 / 60.0);
+        }
+        assert!(!s.p.grounded);
+        s.p.lucid.v = 0.95;
+        s.step(&jump, 1.0 / 60.0);
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::AirStep)), "a second jump in the air");
+        s.p.lucid.v = 0.95;
+        s.step(&Input::default(), 1.0 / 60.0);
+        s.step(&jump, 1.0 / 60.0);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::AirStep)), "only once until you land");
+    }
+
+    #[test]
+    fn without_lucidity_there_is_no_air_to_step_on() {
+        let mut s = open_sim();
+        s.mods.extra_jumps = 0;
+        s.p.lucid = crate::lucid::Lucid::new(0.5);
+        let jump = Input { jump: true, ..Input::default() };
+        s.step(&jump, 1.0 / 60.0);
+        for _ in 0..10 {
+            s.step(&Input::default(), 1.0 / 60.0);
+        }
+        s.p.lucid.v = 0.5;
+        s.step(&jump, 1.0 / 60.0);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::AirStep)));
+    }
+
+    #[test]
+    fn standing_still_and_looking_at_your_hands_pays_in_lucidity() {
+        let mut s = open_sim();
+        s.p.lucid = crate::lucid::Lucid::new(0.5);
+        let look = Input { hands: true, ..Input::default() };
+        s.step(&look, 1.0 / 60.0);
+        assert!(s.p.lucid.hands > 0.0);
+        let mut done = false;
+        for _ in 0..200 {
+            s.step(&Input::default(), 1.0 / 60.0);
+            done |= s.take_events().iter().any(|e| matches!(e, Ev::Hands));
+        }
+        assert!(done, "the gesture completes");
+        assert!(s.p.lucid.v > 0.6);
+        // Walking away from it does nothing.
+        let mut w = open_sim();
+        w.p.lucid = crate::lucid::Lucid::new(0.5);
+        let walk = Input { mv: Vec2::new(0.0, 1.0), hands: true, ..Input::default() };
+        w.step(&Input::default(), 1.0 / 60.0);
+        w.step(&walk, 1.0 / 60.0);
+        for _ in 0..200 {
+            w.step(&Input { mv: Vec2::new(0.0, 1.0), ..Input::default() }, 1.0 / 60.0);
+        }
+        assert!(!w.take_events().iter().any(|e| matches!(e, Ev::Hands)));
+    }
+
+    #[test]
+    fn nerve_units_convert_both_ways() {
+        let mut s = open_sim();
+        for n in 1..=s.mods.nerve_max {
+            s.p.lucid = crate::lucid::Lucid::new(n as f32 / s.mods.nerve_max as f32);
+            assert_eq!(s.nerve_units(), n);
         }
     }
 }

@@ -198,12 +198,14 @@ impl Scene {
             Ev::Shift => self.burst(p + Vec3::Y, acc, 36, 6.0, 31),
             Ev::Turn(_) => self.burst(p + Vec3::Y, acc, 60, 9.0, 37),
             Ev::Flee => self.burst(sim.shard_pos, [0.6, 1.0, 1.0], 26, 6.0, 38),
+            Ev::AirStep => self.burst(p, [0.85, 0.97, 1.0], 28, 3.5, 40),
+            Ev::Hands => self.burst(p + Vec3::Y, [1.0, 0.93, 0.7], 34, 3.0, 41),
             Ev::Rise => self.burst(p, [0.8, 0.95, 1.0], 30, 5.0, 32),
             Ev::Sink => self.burst(p + Vec3::Y * 2.0, [0.5, 0.4, 0.8], 24, 4.0, 33),
             Ev::Quest(crate::quests::QuestEv::Done(..)) => self.burst(p + Vec3::Y, QUEST_COL, 40, 6.0, 34),
             Ev::Quest(_) => self.burst(p + Vec3::Y, QUEST_COL, 22, 4.5, 35),
             Ev::Reached => self.burst(sim.portal_pos() + Vec3::Y, [1.0, 1.0, 1.0], 30, 6.0, 11),
-            Ev::Fell | Ev::Caught => self.burst(p, [0.7, 0.3, 0.9], 20, 4.0, 12),
+            Ev::Fell | Ev::Woke => self.burst(p, [0.7, 0.3, 0.9], 20, 4.0, 12),
             Ev::BossHurt | Ev::BossDown => {
                 if let Some(b) = &sim.boss {
                     self.burst(b.pos + Vec3::Y, [1.0, 0.8, 0.4], 26, 5.0, 13)

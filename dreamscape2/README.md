@@ -21,7 +21,17 @@ Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev lib
 
 ## Controls
 WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
-Shift/E and X/Y abilities, F2 overhead camera, Esc/P pause, 1-3 / arrows / Enter to pick, R reroll, X skip.
+Shift/E and X/Y abilities, F2 overhead camera, Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
+
+## Lucidity, postcards, journal
+Lucidity replaces hearts: fear drains it (hits, nightmares, the dark), noticing raises it (notes, landmarks, H to look at
+your hands). Above 80% you can jump once more in mid-air; at zero you wake up and the night is written in the morning
+journal (kept in the save, leaf through it under MEMORIES > NIGHTS). P is photo mode: orbit, pick a look, Enter to keep a
+postcard (a `Postcards` folder beside the save; in the browser it downloads). Reading a note first plays a short sepia
+flashback through the place (Enter skips; reduced motion turns it off).
+Debug env: `DREAMSCAPE_LUCID=0..1`, `DREAMSCAPE_HANDS=1`, `DREAMSCAPE_PHOTO=0..4`, `DREAMSCAPE_PHOTO_AT=frame`,
+`DREAMSCAPE_PHOTO_SAVE=1`, `DREAMSCAPE_POSTCARDS=dir`, `DREAMSCAPE_SCREEN=journal` (`DREAMSCAPE_EARLY=1`),
+`DREAMSCAPE_SCREEN=memories DREAMSCAPE_NIGHTS=1`.
 
 ## Features
 55 dream themes in four sizes, 6 foe kinds, 9 dream mechanics, 12 twists, 8 abilities, 15 boons, 5 banes, combos,

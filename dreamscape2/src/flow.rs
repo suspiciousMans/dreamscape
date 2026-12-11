@@ -31,6 +31,12 @@ pub enum Screen {
     Ending,
     /// Reading a note found in a dream.
     Note,
+    /// A short sepia sweep through the place a note lay, before it is read.
+    Flashback,
+    /// The morning journal page, writing itself.
+    Journal,
+    /// Photo mode: the dream stilled, the camera yours.
+    Photo,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,6 +120,11 @@ pub struct Flow {
     /// What the note's reader is told once they put it away.
     pub after_note: Vec<(String, String)>,
     pub memory_dreamer: u32,
+    /// The journal page on view (index into the save's pages), and the one just written.
+    pub journal_page: usize,
+    pub photo: crate::postcard::Photo,
+    /// The run ended because lucidity ran out, not because you chose to wake.
+    pub woke_early: bool,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
@@ -131,7 +142,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, note_ending: false, after_note: vec![], memory_dreamer: 0,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false,
             chosen_next: None, last_rating: None,
         }
     }
@@ -365,6 +376,9 @@ impl Flow {
         if self.sim.as_ref().map_or(false, |s| s.note_at.is_some()) && self.chapter.is_none() {
             self.toast("SOMETHING IS WRITTEN DOWN HERE", "The marker leads to it.", 4.0);
         }
+        if depth == 1 && self.save.settings.hints {
+            self.toast("LUCIDITY, NOT HEARTS", "Fear drains it; noticing restores it (H: look at your hands). At zero you only wake up.", 6.0);
+        }
         if nightmare {
             self.toast("A NIGHTMARE", "Collect three sigils, or make the hunter come undone while it rests.", 5.0);
         }
@@ -390,6 +404,9 @@ impl Flow {
             act: n.act.clone(),
             eye: crate::story::eye_line(own).to_string(),
         });
+        if let Some(r) = self.run.as_mut() {
+            r.log.notes.push(n.title.clone());
+        }
         self.note_found = Some((n.title, n.body));
         if found.collected {
             self.after_note.push((format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label())));
@@ -400,7 +417,12 @@ impl Flow {
         self.chapter = None;
         self.sfx.push(Sfx::Confirm);
         self.persist();
-        self.set_screen(Screen::Note);
+        // A memory of the place first, unless the player would rather not have the camera move.
+        if self.save.settings.reduced_motion {
+            self.set_screen(Screen::Note);
+        } else {
+            self.set_screen(Screen::Flashback);
+        }
     }
 
     /// Put the page away and go on dreaming.
@@ -454,6 +476,7 @@ impl Flow {
         }
         let evs = sim.take_events();
         let mut reached = false;
+        let mut woke = false;
         for ev in evs {
             self.sfx.push(Sfx::Sim(ev));
             if let Some(t) = self.tutorial.as_mut() {
@@ -476,15 +499,12 @@ impl Flow {
                     let (have, need) = (run.shards, run.need);
                     self.toast("A LUCIDITY SHARD", format!("{have} / {need}"), 2.5);
                 }
-                Ev::Caught => {
-                    run.stats.caught += 1;
-                    let mut sub = "Back to the start of this dream.".to_string();
-                    if run.asc().caught_costs_shard && run.shards > 0 {
-                        run.shards -= 1;
-                        sub = "It cost you a shard.".into();
-                    }
-                    self.toast("CAUGHT", sub, 3.0);
+                Ev::Woke => woke = true,
+                Ev::Hands => {
+                    run.log.hands += 1;
+                    self.toast("YOUR HANDS ARE YOUR OWN", "you are dreaming, and you know it", 3.0);
                 }
+                Ev::AirStep => {}
                 Ev::Hit => run.stats.hits += 1,
                 Ev::Fell => run.stats.falls += 1,
                 Ev::Kill => run.stats.kills += 1,
@@ -547,6 +567,7 @@ impl Flow {
                     self.toast("WISH GRANTED", sub, 3.5);
                 }
                 Ev::District(i) => {
+                    run.log.landmarks += 1;
                     let sim = self.sim.as_ref().unwrap();
                     let name = sim.dream.districts[i].name.clone();
                     let (seen, n) = (sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len());
@@ -566,6 +587,12 @@ impl Flow {
                     self.toast(name, sub, 1.8);
                 }
                 Ev::Quest(qe) => self.quest_event(qe),
+                Ev::Talk => {
+                    if let Some(n) = self.sim.as_ref().and_then(|s| s.talk.as_ref().map(|t| s.npcs[t.npc].kind)) {
+                        self.run.as_mut().unwrap().log.met(n.name());
+                    }
+                }
+
                 Ev::Gift(k) => {
                     use crate::beings::NpcKind;
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
@@ -576,7 +603,7 @@ impl Flow {
                             run.dust_bonus += 8 * pay;
                             ("A KEEPSAKE RETURNED", format!("the lost one can wake now · +{} dust", 8 * pay))
                         }
-                        NpcKind::Sleeper => ("A MOMENT'S REST", "+1 nerve".to_string()),
+                        NpcKind::Sleeper => ("A MOMENT'S REST", "your head clears a little".to_string()),
                         NpcKind::Ferryman => ("WHAT WAITS OVER THERE", "the other planes' treasures are on your map".to_string()),
                     };
                     self.toast(title, sub, 3.0);
@@ -609,11 +636,12 @@ impl Flow {
                             sim.dream.exits[last].theme = pick;
                         }
                     }
+                    self.run.as_mut().unwrap().log.turns.push(title.clone());
                     self.toast(title, line, 4.0);
                 }
                 Ev::Flee => self.toast("IT RUNS", "follow the glow", 1.2),
                 Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
-                Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
+                Ev::Lantern => self.toast("A LANTERN LIT", "A place to steady yourself. It will be here if you fall.", 2.5),
                 Ev::Mapped => {
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
                     run.dust_bonus += 5 * pay;
@@ -627,7 +655,9 @@ impl Flow {
             run.stats.seconds += dt;
         }
         self.sync_hand();
-        if reached {
+        if woke && !reached {
+            self.wake_early();
+        } else if reached {
             if let Some(sim) = self.sim.as_ref() {
                 self.chosen_next = sim.dream.exits.get(sim.reached_exit).map(|e| e.theme);
             }
@@ -639,7 +669,7 @@ impl Flow {
         let sim = self.sim.as_ref().unwrap();
         let (nightmare, hasty_bonus, gilded) = (sim.dream.nightmare, sim.stats.time_bonus, sim.mods.has_twist(Twist::Gilded));
         let boss_killed = sim.boss.as_ref().map_or(false, |b| b.dead);
-        let nerve = sim.p.nerve;
+        let nerve = sim.nerve_units().max(0);
         let kills = sim.stats.kills;
         let pct = self.hand_rank.pct();
         let clean_dream = self.sim.as_ref().map_or(false, |s| s.stats.hits == 0);
@@ -748,6 +778,7 @@ impl Flow {
                 let dust = r.dust * mult;
                 if let Some(run) = self.run.as_mut() {
                     run.dust_bonus += dust;
+                    run.log.errands.push(t.clone());
                 }
                 let mut sub = format!("+{dust} dust");
                 if r.tickets > 0 {
@@ -755,7 +786,7 @@ impl Flow {
                     sub.push_str(" and a ticket");
                 }
                 if r.nerve > 0 {
-                    sub.push_str(" · a breath of nerve");
+                    sub.push_str(" · a clearer head");
                 }
                 self.toast(format!("ERRAND DONE: {t}"), sub, 3.2);
             }
@@ -784,9 +815,10 @@ impl Flow {
             let dust = (10 + r.below(7) as i32) * mult;
             run.dust_bonus += dust;
             let sim = self.sim.as_mut().unwrap();
-            let healed = sim.p.nerve < sim.mods.nerve_max;
-            sim.p.nerve = (sim.p.nerve + 1).min(sim.mods.nerve_max);
-            self.toast("AN UNCOMMON MEMORY", format!("+{dust} dust{}{chain}", if healed { " and a breath of nerve" } else { "" }), 2.6);
+            let healed = sim.p.lucid.v < 1.0;
+            let u = sim.unit();
+            sim.p.lucid.steady(u);
+            self.toast("AN UNCOMMON MEMORY", format!("+{dust} dust{}{chain}", if healed { " and a clearer head" } else { "" }), 2.6);
         } else {
             let dust = (4 + r.below(5) as i32) * mult;
             run.dust_bonus += dust;
@@ -1029,7 +1061,7 @@ impl Flow {
                     if ok {
                         run.nerve = (run.nerve + n).min(run.nerve_max());
                     }
-                    msg = "+1 nerve".into();
+                    msg = "a clearer head".into();
                 }
                 Outcome::Shard => {
                     run.shards += 1;
@@ -1103,10 +1135,30 @@ impl Flow {
         let ach = report.new_achievements.clone();
         self.report = Some(report);
         self.reveal = 0;
+        // The night, written down.
+        let night = self.save.journal.last().map_or(1, |p| p.night + 1);
+        self.woke_early = run.log.early;
+        let page = crate::journal::compose(&run, &self.date, night);
+        self.save.journal.push(page);
+        if self.save.journal.len() > crate::journal::KEEP {
+            let extra = self.save.journal.len() - crate::journal::KEEP;
+            self.save.journal.drain(..extra);
+        }
+        self.journal_page = self.save.journal.len() - 1;
         self.persist();
         self.sfx.push(Sfx::Wake);
-        self.set_screen(Screen::Summary);
+        self.set_screen(Screen::Journal);
         self.announce(ach);
+    }
+
+    /// Lucidity ran out: the dream lets go. The same waking as any other, said gently.
+    pub fn wake_early(&mut self) {
+        if let Some(run) = self.run.as_mut() {
+            run.log.early = true;
+            run.stats.caught += 1;
+        }
+        self.toast("YOU SLIP OUT OF THE DREAM", "it was too much to hold. you are waking up.", 3.0);
+        self.do_wake();
     }
 
     pub fn to_title(&mut self) {
@@ -1141,6 +1193,8 @@ impl Flow {
             Screen::Event => self.choose_event(false),
             Screen::WakeDoor => self.wake_door(false),
             Screen::Summary | Screen::Cards => self.to_title(),
+            Screen::Journal => self.set_screen(Screen::Summary),
+            Screen::Flashback => self.set_screen(Screen::Note),
             Screen::Note => self.close_note(),
             _ => {}
         }
@@ -1381,6 +1435,112 @@ mod tests {
         let mut c = Flow::new(None);
         c.code_buf = "00000".into();
         assert!(!c.start_from_code() && !c.code_msg.is_empty() && c.run.is_none());
+    }
+
+    #[test]
+    fn running_out_of_lucidity_wakes_you_gently_into_the_journal() {
+        let mut f = Flow::new(Some(tmp()));
+        f.start_run(false, 0, false, Some(21));
+        f.sim.as_mut().unwrap().p.lucid.v = 0.0;
+        f.sim.as_mut().unwrap().p.iframes = 0.0;
+        f.sim.as_mut().unwrap().damage(dust_engine::glam::Vec3::new(500.0, 0.0, 500.0));
+        f.update_play(&Input::default(), 1.0 / 30.0);
+        assert_eq!(f.screen, Screen::Journal, "the night is written down first");
+        assert!(f.woke_early);
+        assert!(f.run.is_none() && f.report.is_some(), "the run ended like any other waking");
+        let page = f.save.journal.last().expect("a page");
+        assert!(page.early);
+        assert_eq!(f.journal_page, f.save.journal.len() - 1);
+        let words = format!("{} {}", page.lines.join(" "), page.closing).to_lowercase();
+        assert!(!words.contains("death") && !words.contains("died") && !words.contains("caught"));
+        // Then the usual summary.
+        f.auto_decide();
+        assert_eq!(f.screen, Screen::Summary);
+    }
+
+    #[test]
+    fn what_happens_in_a_night_ends_up_on_its_page() {
+        let mut f = Flow::new(Some(tmp()));
+        f.start_run(false, 0, false, Some(5));
+        {
+            let r = f.run.as_mut().unwrap();
+            r.log.notes.push("Seed packet".into());
+            r.log.hands = 1;
+            r.log.met("THE FERRYMAN");
+        }
+        f.do_wake();
+        let page = f.save.journal.last().unwrap().clone();
+        assert!(!page.early);
+        let all = page.lines.join(" ");
+        assert!(all.contains("Seed packet") && all.contains("the ferryman") && all.contains("once"));
+        // The page is in the save file and comes back from it.
+        let path = f.path.clone().unwrap();
+        let back = load(&path);
+        assert_eq!(back.journal.last(), Some(&page));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn nights_number_up_and_the_journal_keeps_a_limited_number() {
+        let mut f = Flow::new(Some(tmp()));
+        for i in 0..(crate::journal::KEEP + 5) {
+            f.start_run(false, 0, false, Some(i as u64));
+            f.do_wake();
+        }
+        assert_eq!(f.save.journal.len(), crate::journal::KEEP);
+        let nights: Vec<u32> = f.save.journal.iter().map(|p| p.night).collect();
+        assert!(nights.windows(2).all(|w| w[1] == w[0] + 1), "consecutive nights");
+        assert_eq!(*nights.last().unwrap() as usize, crate::journal::KEEP + 5);
+        if let Some(p) = f.path.clone() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn touching_a_note_plays_a_flashback_first_unless_motion_is_reduced() {
+        for reduced in [false, true] {
+            let mut f = Flow::new(Some(tmp()));
+            f.save.settings.reduced_motion = reduced;
+            // Find a seed with a note waiting.
+            let mut seed = 1;
+            loop {
+                f.start_run(false, 0, false, Some(seed));
+                if f.sim.as_ref().unwrap().note_at.is_some() {
+                    break;
+                }
+                seed += 1;
+                assert!(seed < 200, "no note in 200 seeds");
+            }
+            f.read_note();
+            assert_eq!(f.screen, if reduced { Screen::Note } else { Screen::Flashback });
+            assert!(f.reading.is_some(), "the page is ready either way");
+            if !reduced {
+                f.auto_decide();
+                assert_eq!(f.screen, Screen::Note);
+            }
+            f.close_note();
+            assert_eq!(f.screen, Screen::Playing);
+            assert_eq!(f.run.as_ref().unwrap().log.notes.len(), 1);
+            if let Some(p) = f.path.clone() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    #[test]
+    fn bots_mostly_finish_their_nights_without_losing_the_thread() {
+        let mut early = 0;
+        let mut total = 0;
+        for seed in 0..16u64 {
+            for long in [false, true] {
+                let (f, _) = full_run(long, 0, seed * 13 + 1);
+                total += 1;
+                let e = f.save.journal.last().map_or(false, |p| p.early);
+                early += e as i32;
+            }
+        }
+        eprintln!("early wakes: {early} of {total}");
+        assert!(early * 2 <= total, "{early} of {total} runs ended early");
     }
 }
 
