@@ -390,6 +390,12 @@ pub struct Lore {
     /// Times the shadow has been seen from afar, and whether you have spoken with it.
     pub shadow_seen: u32,
     pub shadow_spoke: bool,
+    /// The basement: rooms (0..11 your notes, 12 the deepest) you have walked into,
+    /// and the ones that already stood the last time you went down.
+    pub basement_visited: Vec<u32>,
+    pub basement_known: Vec<u32>,
+    /// Which dream each of your own notes was found in (note, index into `ALL_THEMES`).
+    pub found_in: Vec<(u32, u32)>,
 }
 
 impl Lore {

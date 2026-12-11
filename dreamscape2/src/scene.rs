@@ -258,7 +258,7 @@ impl Scene {
         let id = sim.dream.seed ^ sim.dream.depth as u64;
         if id != self.last_dream {
             self.last_dream = id;
-            let tiled = matches!(spec.feature, Feature::Crumble | Feature::Dissolve | Feature::Sinking);
+            let tiled = matches!(spec.feature, Feature::Crumble | Feature::Dissolve | Feature::Sinking) || sim.basement.is_some();
             if tiled {
                 self.gfx.set_grounds(gl, vec![]);
             } else {
@@ -340,6 +340,11 @@ impl Scene {
             lights.push((m.pos + Vec3::Y, 4.0, [0.5, 0.8, 1.0]));
         }
         // The last dream: the room's own ceiling lights, evenly spaced.
+        if let Some(b) = sim.basement.as_ref() {
+            for (at, r, c) in b.lights(sim.p.pos, 11) {
+                lights.push((at, r, c));
+            }
+        }
         if sim.final_room {
             let g = &sim.dream.grid;
             for x in (3..g.w - 2).step_by(5) {
@@ -419,7 +424,7 @@ impl Scene {
         g.begin_meshes(gl, &frame);
         let (giant_cam, look) = giant_view.unwrap_or((cam.pos, (cam.target - cam.pos).normalize_or_zero()));
         // The last dream is a plain room: no giants, no floating fragments.
-        if !sim.final_room {
+        if !sim.final_room && sim.basement.is_none() {
             self.draw_sky_pieces(gl, sim, &spec, t);
             self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
             self.draw_fragments(gl, sim, &spec, t);
@@ -431,6 +436,7 @@ impl Scene {
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
         self.draw_place(gl, sim, &spec, t, far);
+        self.draw_basement(gl, sim, &spec, t, far);
         self.draw_shadow(gl, sim, t);
         self.draw_beings(gl, sim, &spec, t, far);
         if !sim.dream.theme.first_person() {
@@ -622,6 +628,11 @@ impl Scene {
             for cx in (pc.0 - rad).max(0)..=(pc.0 + rad).min(grid.w as i32 - 1) {
                 let (wx, wz) = Dream::center((cx as usize, cz as usize));
                 let idx = grid.idx(cx as usize, cz as usize);
+                if let Some(b) = sim.basement.as_ref() {
+                    if !b.cell_built(cx as usize, cz as usize) {
+                        continue;
+                    }
+                }
                 match grid.cells[idx] {
                     Cell::Floor => {
                         if sim.gone(cx, cz) {
@@ -674,7 +685,7 @@ impl Scene {
                             let s = ((sim.t * 0.55 + h).sin() - 0.7).max(0.0);
                             drop = -s * 1.5;
                         }
-                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: style.pattern(), breathe: false });
+                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: if sim.basement.is_some() { 0.0 } else { style.pattern() }, breathe: false });
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Wall => {
@@ -698,9 +709,9 @@ impl Scene {
                             g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
                         }
                         let low = h < 1.0;
-                        if sim.final_room {
+                        if sim.final_room || sim.basement.is_some() {
                             // The real place: plain, square walls, a skirting board in the accent.
-                            let hh = if low { h } else { 3.4 };
+                            let hh = if low { h } else if sim.basement.is_some() { 4.6 } else { 3.4 };
                             g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, hh * 0.5, wz), Vec3::new(CELL, hh, CELL)), &Look::flat(col));
                             if !low {
                                 g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
@@ -2617,6 +2628,95 @@ impl Scene {
             }
         }
         g.set_fog_cap(gl, 1.0);
+    }
+
+
+    /// The basement: whatever stands in the rooms that are built, its dust, and the stairs down in a Lobby.
+    fn draw_basement(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
+        let g = &self.gfx;
+        if let Some(st) = sim.stairs.filter(|_| sim.basement.is_none()) {
+            let at = crate::place::world(st);
+            if (at - sim.p.pos).length() < far + 6.0 {
+                // A stairway going down into a lit hole in the floor.
+                g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.03, Vec3::new(3.6, 0.1, 3.6)), &Look::flat([0.05, 0.03, 0.04]));
+                for i in 0..5 {
+                    let w = 3.2 - i as f32 * 0.5;
+                    g.draw(gl, Mesh::Cube, &xform(at + Vec3::new(0.0, 0.1 - i as f32 * 0.07, 0.0), Vec3::new(w, 0.08, w)), &Look::glow(mix([0.9, 0.55, 0.3], [0.35, 0.2, 0.2], i as f32 / 5.0), 0.6 - i as f32 * 0.1));
+                }
+                g.draw(gl, Mesh::Torus, &xform_rot(at + Vec3::Y * 0.2, Vec3::new(4.0, 4.0, 0.14), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow([1.0, 0.8, 0.5], 0.9));
+                g.set_blend(gl, true);
+                let k = 0.5 + 0.5 * (t * 1.3).sin();
+                g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 2.0, Vec3::new(2.6, 4.0, 2.6)), &Look::glow([1.0, 0.75, 0.45], 0.8).alpha(0.1 + 0.05 * k));
+                g.set_blend(gl, false);
+            }
+        }
+        let Some(b) = sim.basement.as_ref() else { return };
+        let info = &crate::place::INFOS[sim.place_idx.min(crate::place::INFOS.len() - 1)];
+        let dark = scale3(info.col, 0.3);
+        for f in b.furn.iter().flatten() {
+            for it in &f.items {
+                if (it.pos - sim.p.pos).length() > far + 8.0 {
+                    continue;
+                }
+                let lift = it.bob * (t * 0.9 + it.pos.x * 0.7).sin();
+                let yaw = it.yaw + it.spin * t;
+                let m = xform_rot(it.pos + Vec3::Y * lift, it.size, yaw, it.pitch, 0.0);
+                if it.alpha < 0.99 {
+                    g.set_blend(gl, true);
+                    g.draw(gl, it.mesh, &m, &Look { color: [it.color[0], it.color[1], it.color[2], it.alpha], emissive: it.emissive, pattern: 0.0, breathe: false });
+                    g.set_blend(gl, false);
+                } else {
+                    g.draw(gl, it.mesh, &m, &Look { color: [it.color[0], it.color[1], it.color[2], 1.0], emissive: it.emissive, pattern: 0.0, breathe: false });
+                }
+            }
+            // Pieces of your place, bent less the deeper you are.
+            for (pp, coh) in &f.place {
+                let at = crate::place::world(pp.cell);
+                if (at - sim.p.pos).length() > far + 6.0 {
+                    continue;
+                }
+                let w = (1.0 - coh).clamp(0.0, 1.0) * 0.6;
+                let tone = |k: u8| -> ([f32; 3], f32) {
+                    match k {
+                        0 => (mix(info.col, spec.accent, w * 0.3), 0.1 + w * 0.3),
+                        1 => (mix(info.accent, spec.accent, w * 0.3), 0.25 + w * 0.4),
+                        2 => (mix(dark, spec.floor, w * 0.3), 0.0),
+                        _ => (info.accent, 1.4),
+                    }
+                };
+                let s = (pp.cell.0 * 31 + pp.cell.1 * 17) as f32;
+                let hover = w * 0.8 * (0.6 + 0.4 * (t * 0.6 + s).sin());
+                let base = Mat4::from_scale_rotation_translation(Vec3::splat(1.0), dust_engine::glam::Quat::from_rotation_y(pp.yaw + w * 0.4 * (t * 0.2 + s).sin()), at + Vec3::Y * hover);
+                for pt in crate::place::parts(pp.motif).iter() {
+                    let local = Mat4::from_scale_rotation_translation(pt.size, dust_engine::glam::Quat::from_rotation_x(pt.pitch), pt.off);
+                    let (c, e) = tone(pt.tone);
+                    g.draw(gl, pt.mesh, &(base * local), &Look { color: [c[0], c[1], c[2], 1.0], emissive: e, pattern: 0.0, breathe: false });
+                }
+            }
+        }
+        // The shadow sits at the far end of the deepest room.
+        if let Some((cx, cz)) = b.shadow_spot().filter(|_| b.stream.loaded[b.layout.region_of_room(crate::basement::DEEPEST).unwrap_or(0)]) {
+            let at = crate::place::world((cx, cz));
+            let centre = at + Vec3::Y * (1.0 + (t * 1.2).sin() * 0.05);
+            g.set_fog_cap(gl, 0.45);
+            g.set_blend(gl, true);
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, Vec3::new(1.05, 1.45, 1.05), t * 0.5, 0.0, 0.0), &Look::glow([0.4, 0.25, 0.8], 0.9).alpha(0.35));
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, Vec3::new(0.9, 1.25, 0.9), t * 0.5, 0.0, 0.0), &Look::flat([0.015, 0.01, 0.04]).alpha(0.94));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        // Dust in the lamplight, drifting slowly through the air around you.
+        g.set_blend(gl, true);
+        for i in 0..46u32 {
+            let h = |k: f32| ((i as f32 * 12.9898 + k * 78.233).sin() * 43758.547).fract().abs();
+            let ang = h(1.0) * 6.283 + t * (0.03 + 0.04 * h(2.0));
+            let rad = 3.0 + h(3.0) * 15.0;
+            let y = 0.5 + ((h(4.0) * 4.5 + t * 0.12 * (0.4 + h(5.0))) % 4.5);
+            let at = sim.p.pos + Vec3::new(ang.cos() * rad + (t * 0.3 + h(6.0) * 9.0).sin() * 0.6, 0.0, ang.sin() * rad);
+            let a = (0.25 + 0.2 * (t * 0.8 + h(7.0) * 6.0).sin()).max(0.05);
+            g.draw(gl, Mesh::Sphere, &xform(Vec3::new(at.x, y, at.z), Vec3::splat(0.07 + 0.05 * h(8.0))), &Look::glow([1.0, 0.82, 0.55], 1.0).alpha(a));
+        }
+        g.set_blend(gl, false);
     }
 
     /// The shadow you, and the motes it leaves behind.

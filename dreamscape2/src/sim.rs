@@ -548,6 +548,9 @@ pub struct Sim {
     pub place_coh: f32,
     pub place_idx: usize,
     pub final_room: bool,
+    /// The stairway down in a Lobby dream, and the basement itself when you are in it.
+    pub stairs: Option<Pos>,
+    pub basement: Option<crate::basement::Basement>,
 }
 
 /// A turn under way.
@@ -649,7 +652,7 @@ impl Sim {
             talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![],
-            place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false,
+            place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
             dream,
         };
         s.sort_foes();
@@ -740,6 +743,9 @@ impl Sim {
     }
     /// Where the unread note lies, for the direction marker to lead to.
     pub fn story_target(&self) -> Option<Vec3> {
+        if let Some(b) = self.basement.as_ref() {
+            return b.next_step().map(|(_, at)| at);
+        }
         let c = self.note_at.filter(|_| !self.note_taken)?;
         Some(v3(Dream::center(c), 0.0))
     }
@@ -747,6 +753,9 @@ impl Sim {
     /// it and the direction marker points at it. Priority: a story beat, shard pieces,
     /// the shard at the beacon, the nightmare's sigils, errands under way, then the way out.
     pub fn next_step(&self) -> Option<(String, Vec3)> {
+        if let Some(b) = self.basement.as_ref() {
+            return b.next_step();
+        }
         if let Some(at) = self.story_target() {
             return Some(("a note is waiting: find it".to_string(), at));
         }
@@ -806,6 +815,10 @@ impl Sim {
     /// The dream's spec, dressed in the current plane's colours.
     pub fn look_spec(&self) -> Spec {
         let real = self.dream.theme.spec();
+        if let Some(b) = self.basement.as_ref() {
+            let (floor, wall, light, fog) = crate::basement::wing_palette(b.wing_f);
+            return Spec { floor, wall, accent: light, fog, sky_top: [fog[0] * 0.6, fog[1] * 0.6, fog[2] * 0.8], sky: false, ..real };
+        }
         if self.final_room {
             // The place as it really is: its own colours, a warm dim room, a dark sky.
             let info = &crate::place::INFOS[self.place_idx.min(crate::place::INFOS.len() - 1)];
@@ -1402,6 +1415,10 @@ impl Sim {
             return;
         }
         self.t += dt;
+        if let Some(b) = self.basement.as_mut() {
+            b.update(self.p.pos, dt);
+            self.p.lucid.v = self.p.lucid.v.max(0.8);
+        }
         self.field_age += dt;
         if inp.view.length() > 0.01 {
             self.last_view = inp.view;
