@@ -87,6 +87,32 @@ impl Camera {
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
 
+/// How far each kind of giant's face is above its root (in its own scale).
+const FACE: [f32; 5] = [-14.0, -22.0, -21.0, -19.5, -4.0];
+
+/// Debug: DREAMSCAPE_GIANT_VIEW=rise,tilt,turn lifts the camera `rise` and looks out tilted
+/// down by `tilt` and turned by `turn` radians, for portraits of a giant stood there with DREAMSCAPE_GIANT.
+fn giant_view_cfg() -> Option<(f32, f32, f32)> {
+    static V: std::sync::OnceLock<Option<(f32, f32, f32)>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("DREAMSCAPE_GIANT_VIEW").ok().map(|v| {
+            let mut it = v.split(',').map(|x| x.trim().parse::<f32>().ok());
+            (it.next().flatten().unwrap_or(30.0), it.next().flatten().unwrap_or(0.0), it.next().flatten().unwrap_or(0.0))
+        })
+    })
+}
+
+fn giant_view_on() -> bool {
+    giant_view_cfg().is_some()
+}
+
+fn giant_view(cam: &Camera) -> Option<(Vec3, Vec3)> {
+    let (rise, tilt, turn) = giant_view_cfg()?;
+    let y = cam.yaw + turn;
+    let f = Vec3::new(y.sin(), 0.0, -y.cos());
+    Some((cam.pos + Vec3::Y * rise, (f * tilt.cos() - Vec3::Y * tilt.sin()).normalize()))
+}
+
 fn hash2(x: i32, z: i32) -> f32 {
     let h = (x.wrapping_mul(374_761_393) ^ z.wrapping_mul(668_265_263)) as u32;
     let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
@@ -285,6 +311,11 @@ impl Scene {
             (force.unwrap_or(pat), [amt, r.range(0.6, 2.4), r.range(0.0, 6.28)], pat != spec.pattern && r.chance(0.6))
         };
         let mut view = cam.view(t);
+        // Debug (DREAMSCAPE_GIANT_VIEW): a camera lifted clear of the islands, for portraits of the giants.
+        let giant_view = giant_view(cam);
+        if let Some((p, d)) = giant_view {
+            view = Mat4::look_at_rh(p, p + d, Vec3::Y);
+        }
         if sim.mods.has_twist(Twist::Inverted) || spec.feature == Feature::Upside {
             view = Mat4::from_rotation_z(std::f32::consts::PI) * view;
         }
@@ -329,7 +360,8 @@ impl Scene {
         g.draw_sky(gl, &frame, scale3(mix(spec.fog, [1.0, 1.0, 1.0], 0.15), dk), scale3(spec.sky_top, dk), if spec.sky { 1.0 } else { 0.4 });
         g.begin_meshes(gl, &frame);
         self.draw_sky_pieces(gl, sim, &spec, t);
-        self.draw_colossi(gl, sim, &spec, t);
+        let (giant_cam, look) = giant_view.unwrap_or((cam.pos, (cam.target - cam.pos).normalize_or_zero()));
+        self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
         self.draw_fragments(gl, sim, &spec, t);
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
@@ -1401,23 +1433,40 @@ impl Scene {
         }
     }
 
-    /// The giants: huge, slow shapes on the horizon. They never come closer.
-    fn draw_colossi(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+    /// The giants: huge, slow shapes out past the edge of the dream, half sunk in the fog
+    /// of the abyss. They never come closer, but their eyes follow you.
+    fn draw_colossi(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, cam_pos: Vec3, cam_look: Vec3) {
+        use crate::models::{curl, twitch, wave, Basis, Colossus, Kit};
+        use std::f32::consts::PI;
         let g = &self.gfx;
-        let kit = crate::models::Kit { g, gl };
         let d = &sim.dream;
         let style = sim.look().style();
         let mut r = crate::rng::Rng::new(d.seed ^ 0xC0105);
-        let n = if d.nightmare { 1 } else { match d.size { Size::Small => 1, Size::Medium => 2, _ => 3 } };
-        // They live in the deep beyond the islands, ahead of where you look,
-        // drifting slowly across from one side of the world to the other.
+        // Debug: DREAMSCAPE_GIANT=kind[,distance[,turn]] stands one giant of that kind in front
+        // of the camera (turned `turn` radians off to the side).
+        static FORCE_GIANT: std::sync::OnceLock<Option<(u8, f32, f32)>> = std::sync::OnceLock::new();
+        let force = *FORCE_GIANT.get_or_init(|| {
+            std::env::var("DREAMSCAPE_GIANT").ok().and_then(|v| {
+                let mut it = v.split(',');
+                let k = it.next()?.trim().parse().ok()?;
+                let mut num = |d: f32| it.next().and_then(|x| x.trim().parse().ok()).unwrap_or(d);
+                let dist = num(110.0);
+                Some((k, dist, num(0.0)))
+            })
+        });
+        let portrait = force.is_some() && giant_view_on();
+        let cam_fwd = Vec3::new(cam_look.x, 0.0, cam_look.z).normalize_or_zero();
+        let n = if force.is_some() { 1 } else if d.nightmare { 2 } else { match d.size { Size::Small => 1, Size::Medium => 2, _ => 3 } };
+        // They live in the deep beyond the islands, drifting slowly round the dream.
         let world_mid = Vec3::new(0.5 * CELL * d.grid.w as f32, 0.0, 0.5 * CELL * d.grid.h as f32);
         let lv = sim.level() as f32 * crate::planes::LEVEL_H;
-        let dark = scale3(mix(spec.fog, [0.0, 0.0, 0.0], 0.6), 0.6);
-        let eye = if d.nightmare { [1.0, 0.25, 0.2] } else { mix(spec.accent, [1.0, 0.95, 0.8], 0.5) };
-        let half = std::f32::consts::FRAC_PI_2;
+        let dark = scale3(mix(spec.fog, [0.0, 0.0, 0.0], 0.65), 0.5);
+        let bone = scale3(mix(spec.fog, [0.0, 0.0, 0.0], 0.45), 0.75);
+        let eye = if d.nightmare { [1.0, 0.16, 0.1] } else { mix(spec.accent, [1.0, 0.72, 0.28], 0.65) };
+        let skin = Look::flat(dark);
+        let bones = Look::flat(bone);
         let pick: &[u8] = if d.nightmare {
-            &[1]
+            &[2, 3, 1]
         } else if spec.sky {
             &[0, 4, 2]
         } else {
@@ -1429,12 +1478,11 @@ impl Scene {
                 Style::Trippy => &[3, 4, 2],
             }
         };
-        g.set_fog_cap(gl, 0.62);
         for i in 0..n {
             let kind = pick[(i + r.below(2)) % pick.len()];
-            let a0 = r.f() * std::f32::consts::TAU;
+            let a0 = r.f() * TAU;
             let dir = if r.chance(0.5) { 1.0 } else { -1.0 };
-            let depth = 120.0 + i as f32 * 22.0 + r.range(0.0, 14.0);
+            let depth = if d.nightmare { 70.0 } else { 95.0 } + i as f32 * 26.0 + r.range(0.0, 14.0);
             let speed = r.range(0.9, 1.6);
             // Fixed in the world, circling the dream far out past its edge, so turning the
             // camera or walking shows them from new sides instead of dragging them along.
@@ -1443,183 +1491,361 @@ impl Scene {
             let out = Vec3::new(th.cos(), 0.0, th.sin());
             let at = world_mid + out * ring - Vec3::Y * lv;
             let tan = Vec3::new(-th.sin(), 0.0, th.cos()) * dir;
-            let yaw = tan.x.atan2(tan.z);
-            let s = r.range(0.9, 1.3);
+            let (kind, at, tan) = match force {
+                Some((k, dist, turn)) => {
+                    let f = dust_engine::glam::Quat::from_rotation_y(-turn) * cam_fwd;
+                    let tan = Vec3::new(-f.z, 0.0, f.x);
+                    if portrait {
+                        // A portrait: its face where the camera looks, `dist` away.
+                        (k, cam_pos + cam_look * dist - Vec3::Y * FACE[k.min(4) as usize], tan)
+                    } else {
+                        // Where it would really be, straight ahead `dist` away.
+                        (k, Vec3::new(cam_pos.x, -lv, cam_pos.z) + f * dist, tan)
+                    }
+                }
+                None => (kind, at, tan),
+            };
+            let mut s = r.range(1.0, 1.25) * if d.nightmare { 1.2 } else { 1.0 };
+            let mut at = at;
+            if !portrait {
+                // Sink or raise it so its face sits a little below the level of your eyes,
+                // just under the top of the usual view: it watches from out of the abyss,
+                // its body lost below. Further ones are bigger, so they all loom alike.
+                let far = Vec3::new(at.x - cam_pos.x, 0.0, at.z - cam_pos.z).length();
+                s *= (far / 150.0).clamp(0.85, 1.5);
+                // In a nightmare it stands taller, peering in over the walls.
+                let dip = if d.nightmare { 0.14 } else { 0.22 };
+                at.y = cam_pos.y - far * dip - FACE[kind.min(4) as usize] * s;
+            }
+            // The fog takes everything hanging low: they rise out of it, never quite whole.
+            let c = Colossus {
+                kit: Kit { g, gl },
+                cam: cam_pos,
+                top: at.y - 4.0 * s,
+                bottom: at.y - 70.0 * s,
+                cap_hi: 0.32,
+                cap_lo: 0.96,
+                last_cap: std::cell::Cell::new(-1.0),
+            };
+            let to_cam = Vec3::new(cam_pos.x - at.x, 0.0, cam_pos.z - at.z).normalize_or_zero();
+            let b = Basis::facing(to_cam, 0.0);
+            let seed = a0 * 3.7;
             match kind {
                 0 => {
-                    // The leviathan: a whale-serpent swimming through the air.
-                    let y0 = r.range(3.0, 9.0);
-                    let segs = 24;
-                    let mut prev = None;
+                    // The leviathan: a long skull with a hanging jaw full of needles, swimming
+                    // through the abyss trailing tendrils, turning its head to look as it passes.
+                    let segs = 20;
+                    let mut pts = [Vec3::ZERO; 20];
+                    let yh = -14.0 * s + 6.0 * s * (t * 0.11 + a0).sin();
                     for k in 0..segs {
                         let kf = k as f32;
-                        let pk = at - tan * kf * 3.1 * s + out * 3.0 * (t * 0.2 - kf * 0.24).sin() + Vec3::Y * (y0 + 3.5 * (t * 0.25 - kf * 0.27).sin());
-                        let girth = s * (5.5 - kf * 0.2).max(1.0) * if k == 0 { 0.85 } else { 1.0 };
-                        g.draw(gl, Mesh::Sphere, &xform_rot(pk, Vec3::new(girth, girth * 0.8, girth * 1.6), yaw, 0.0, 0.0), &Look::flat(dark));
-                        // A pale belly, a ridge of spines, and lights along its flanks.
-                        g.draw(gl, Mesh::Sphere, &xform_rot(pk - Vec3::Y * girth * 0.35, Vec3::new(girth * 0.8, girth * 0.45, girth * 1.4), yaw, 0.0, 0.0), &Look::flat(scale3(dark, 1.6)));
-                        if k % 2 == 0 && k > 1 {
-                            kit.limb(Mesh::Cone, pk + Vec3::Y * girth * 0.6, pk + Vec3::Y * girth * (1.5 + 0.3 * (kf * 0.9).sin()) - tan * girth * 0.6, girth * 0.22, &Look::flat(scale3(dark, 0.8)));
+                        pts[k] = at - tan * kf * 4.0 * s
+                            + Vec3::new(-tan.z, 0.0, tan.x) * 5.0 * s * (t * 0.3 - kf * 0.36).sin()
+                            + Vec3::Y * (yh + 4.0 * s * (t * 0.2 - kf * 0.3).sin() - kf * 0.5 * s);
+                    }
+                    let girth = |k: usize| -> f32 {
+                        let u = k as f32 / (segs - 1) as f32;
+                        s * (0.5 + 4.2 * (1.0 - u).powf(1.3) * if k == 0 { 0.8 } else { 1.0 })
+                    };
+                    for k in 0..segs - 1 {
+                        c.bone(pts[k], pts[k + 1], girth(k), &skin);
+                        // Bony spines down the back, raked backwards.
+                        if k % 2 == 1 && k < segs - 4 {
+                            let up = pts[k] + Vec3::Y * girth(k) * 0.8;
+                            c.kit.limb(Mesh::Cone, up, up + Vec3::Y * girth(k) * 1.6 - tan * girth(k) * 1.4, girth(k) * 0.28, &bones);
                         }
-                        for sd in [-1.0f32, 1.0] {
-                            if k % 2 == 1 {
-                                g.draw(gl, Mesh::Sphere, &xform(pk + out * sd * girth * 0.95, Vec3::splat(girth * 0.12)), &Look::glow(eye, 0.9 + 0.6 * (t * 1.3 - kf * 0.5).sin().max(0.0)));
-                            }
-                        }
-                        if k % 3 == 1 {
-                            g.draw(gl, Mesh::Torus, &xform_rot(pk, Vec3::new(girth * 1.9, girth * 1.6, 0.4), yaw, 0.0, 0.0), &Look::glow(scale3(eye, 0.5), 0.35));
-                        }
-                        if k == 3 {
+                        // Pale lights along its flanks, rippling tailward.
+                        if k % 3 == 2 && k < segs - 4 {
+                            let side = Vec3::new(-tan.z, 0.0, tan.x);
                             for sd in [-1.0f32, 1.0] {
-                                let fin = pk + out * sd * girth * 1.6 - Vec3::Y * girth * 0.3;
-                                g.draw(gl, Mesh::Gem, &xform_rot(fin, Vec3::new(girth * 2.2, girth * 0.15, girth * 1.4), yaw, 0.0, sd * (0.4 + 0.25 * (t * 0.5).sin())), &Look::flat(dark));
+                                let gl_e = 1.1 + 1.2 * (t * 1.1 - k as f32 * 0.6).sin().max(0.0);
+                                c.part(Mesh::Sphere, &b, pts[k] + side * sd * girth(k) * 0.92, Vec3::splat(girth(k) * 0.22), &Look::glow(eye, gl_e));
                             }
                         }
-                        if k == segs - 1 {
-                            g.draw(gl, Mesh::Gem, &xform_rot(pk, Vec3::new(s * 8.0, s * 0.4, s * 3.0), yaw, 0.0, 0.35 * (t * 0.3).sin()), &Look::flat(dark));
+                    }
+                    // Long tendrils trail from its belly, rippling behind it.
+                    let fwd0 = (pts[0] - pts[1]).normalize_or_zero();
+                    for k in (3..segs - 4).step_by(3) {
+                        let back = (pts[k + 1] - pts[k]).normalize_or_zero();
+                        let side = back.cross(Vec3::Y).normalize_or_zero();
+                        let p = wave(pts[k] - Vec3::Y * girth(k) * 0.7, back * 0.7 - Vec3::Y * 0.7, side, 6, 4.5 * s, 0.0, 0.35, t * 0.7 - k as f32 * 0.5, 0.95);
+                        c.tube(&p, girth(k) * 0.18, 0.12 * s, true, &skin);
+                    }
+                    // The head turns a little toward you as it passes.
+                    let hs = s * 1.35;
+                    let look = (fwd0 * 0.45 + (cam_pos - pts[0]).normalize_or_zero() * 0.55).normalize_or_zero();
+                    let tw = twitch(t, 5.0, seed);
+                    let hb = Basis::facing(look, 0.15 * (t * 0.2).sin() + 0.25 * tw);
+                    let head = pts[0];
+                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 0.8 * hs, 2.0 * hs), Vec3::new(11.0, 9.0, 15.0) * hs, &skin);
+                    // The upper jaw: a long narrow snout ending in a hook.
+                    let snout0 = hb.p(head, 0.0, 0.2 * hs, 7.0 * hs);
+                    let snout1 = hb.p(head, 0.0, -2.2 * hs, 16.0 * hs);
+                    c.kit.limb(Mesh::Cone, snout0, snout1, 3.6 * hs, &skin);
+                    // The jaw hangs open, and now and then snaps shut.
+                    let snap = (twitch(t, 4.0, seed + 2.0)).abs();
+                    let gape = (0.7 + 0.25 * (t * 0.25 + a0).sin()) * (1.0 - snap.min(1.0));
+                    let hinge = hb.p(head, 0.0, -2.6 * hs, 3.0 * hs);
+                    let jd = (hb.f * gape.cos() - hb.u * gape.sin()).normalize();
+                    let jaw_end = hinge + jd * 14.0 * hs;
+                    c.kit.limb(Mesh::Cone, hinge, jaw_end, 2.8 * hs, &skin);
+                    // A dim light deep in its throat.
+                    let throat = hinge.lerp(snout0, 0.5) + hb.f * 2.5 * hs;
+                    c.part(Mesh::Sphere, &hb, throat, Vec3::new(3.6, 3.0 * (0.4 + gape), 4.0) * hs, &Look::glow(mix(eye, [1.0, 0.3, 0.15], 0.5), 1.1 + 0.4 * (t * 0.8).sin()));
+                    for k in 0..6 {
+                        let u = 0.2 + k as f32 * 0.13;
+                        let up_t = snout0.lerp(snout1, u) - hb.u * 1.4 * hs;
+                        c.kit.limb(Mesh::Cone, up_t, up_t - hb.u * (2.4 - u) * hs * 1.4 + hb.f * 0.3 * hs, 0.35 * hs, &bones);
+                        let lo_t = hinge.lerp(jaw_end, u) + hb.u * 0.8 * hs;
+                        let ud = (hb.u * gape.cos() + hb.f * gape.sin()).normalize();
+                        c.kit.limb(Mesh::Cone, lo_t, lo_t + ud * (2.6 - u) * hs * 1.4, 0.35 * hs, &bones);
+                    }
+                    // A row of small eyes down each side of the skull, all turned on you.
+                    for sd in [-1.0f32, 1.0] {
+                        for k in 0..2 {
+                            let kf = k as f32;
+                            c.eye(hb.p(head, sd * (3.7 - kf * 0.4) * hs, (1.6 - kf * 0.3) * hs, (6.0 - kf * 3.2) * hs), (1.5 - kf * 0.5) * hs, eye, 1.3, if k == 0 { 0.18 } else { 0.0 }, t, seed + kf + sd * 5.0);
                         }
-                        if k == 0 {
-                            for sd in [-1.0f32, 1.0] {
-                                g.draw(gl, Mesh::Sphere, &xform(pk + tan * girth * 1.2 + out * sd * girth * 0.6 + Vec3::Y * girth * 0.2, Vec3::splat(s * 0.6)), &Look::glow(eye, 2.0));
-                            }
-                            // A slow jaw, opening and closing, and whiskers trailing back.
-                            let gape = 0.15 + 0.15 * (t * 0.35).sin().max(0.0);
-                            g.draw(gl, Mesh::Gem, &xform_rot(pk + tan * girth * 0.9 - Vec3::Y * girth * 0.45, Vec3::new(girth * 0.9, girth * 0.25, girth * 1.3), yaw, gape, 0.0), &Look::flat(scale3(dark, 1.2)));
-                            for sd in [-1.0f32, 1.0] {
-                                let root = pk + tan * girth * 1.3 + out * sd * girth * 0.5;
-                                kit.limb(Mesh::Cylinder, root, root - tan * girth * 3.0 + out * sd * girth * 1.5 - Vec3::Y * girth * (1.0 + 0.4 * (t * 0.5 + sd).sin()), girth * 0.06, &Look::glow(scale3(eye, 0.6), 0.5));
-                            }
-                        }
-                        let _ = prev.replace(pk);
+                    }
+                    // Tendrils hanging from the jaw and the tail, drifting behind.
+                    for sd in [-1.0f32, 1.0] {
+                        let root = hb.p(head, sd * 2.5 * hs, -2.0 * hs, 8.0 * hs);
+                        let dir = -hb.f - Vec3::Y * 0.25 + hb.r * sd * 0.5;
+                        let p = wave(root, dir, hb.u, 7, 6.0 * hs, 0.0, 0.3, t * 0.7 + sd, 0.95);
+                        c.tube(&p, 0.4 * hs, 0.12 * hs, false, &skin);
+                        c.part(Mesh::Sphere, &hb, p[7], Vec3::splat(0.7 * hs), &Look::glow(eye, 1.4));
+                    }
+                    let tail = pts[segs - 1];
+                    let tdir = (pts[segs - 1] - pts[segs - 2]).normalize_or_zero();
+                    for k in 0..2 {
+                        let kf = k as f32 - 0.5;
+                        let p = curl(tail, tdir + Vec3::new(-tan.z, 0.0, tan.x) * kf * 0.5, Vec3::Y, 5, 5.0 * s, 0.25 * (t * 0.4 + kf).sin() + kf * 0.1, 0.9);
+                        c.tube(&p, 0.8 * s, 0.15 * s, true, &skin);
                     }
                 }
                 1 => {
-                    // The behemoth: a mountain that walks, ruins on its back, legs into the abyss.
-                    let body = at + Vec3::Y * (-4.0 + 0.6 * (t * 0.3).sin());
-                    g.draw(gl, Mesh::Sphere, &xform_rot(body, Vec3::new(18.0, 11.0, 32.0) * s, yaw, 0.0, 0.0), &Look::flat(dark));
-                    for k in 0..4 {
-                        let kf = k as f32;
-                        let fx = if k < 2 { 10.0 } else { -10.0 } * s;
-                        let sx = if k % 2 == 0 { 1.0 } else { -1.0 };
-                        let swing = 4.0 * (t * 0.22 + kf * 1.6).sin() * s;
-                        let hip = body + tan * fx + out * sx * 7.0 * s - Vec3::Y * 3.0;
-                        let foot = at + tan * (fx + swing) + out * sx * 10.0 * s - Vec3::Y * 70.0;
-                        let knee = hip.lerp(foot, 0.35) + out * sx * 3.0 * s + tan * 2.0 * s;
-                        kit.limb(Mesh::Cylinder, hip, knee, 3.2 * s, &Look::flat(scale3(dark, 0.9)));
-                        kit.limb(Mesh::Cylinder, knee, foot, 2.6 * s, &Look::flat(scale3(dark, 0.9)));
-                        g.draw(gl, Mesh::Sphere, &xform(knee, Vec3::splat(4.2 * s)), &Look::flat(scale3(dark, 1.1)));
-                        // Plates of rock down each leg, lit by glowing seams.
-                        for q in 1..4 {
-                            let at_q = knee.lerp(foot, q as f32 * 0.12);
-                            g.draw(gl, Mesh::Torus, &xform_rot(at_q, Vec3::new(3.4, 3.4, 0.7) * s, yaw, half, 0.0), &Look::glow(scale3(eye, 0.35), 0.3));
-                        }
-                    }
-                    // A ridge of broken spires down its spine.
+                    // The hollow one: a starved thing crawling through the abyss on long arms,
+                    // its back a ribcage of arches you can see the fog through, its head
+                    // hanging low on a long neck, and a cluster of eyes turned on you.
+                    let bb = Basis::facing(tan, 0.0);
+                    let step = t * 0.16 + a0;
+                    let bob = 1.5 * s * (step * 2.0).sin();
+                    let base = at + Vec3::Y * (-6.0 * s + bob);
+                    // The spine arches from the haunches up over a hump and down to the shoulders.
+                    let mut sp = [Vec3::ZERO; 9];
                     for k in 0..9 {
-                        let kf = k as f32;
-                        let o = body + tan * (kf * 3.6 - 16.0) * s + Vec3::Y * (9.5 - (kf - 4.0).abs() * 0.6) * s;
-                        kit.limb(Mesh::Cone, o, o + Vec3::Y * (3.0 + (kf * 1.3).sin().abs() * 3.0) * s - tan * 1.5 * s, 1.1 * s, &Look::flat(scale3(dark, 0.8)));
+                        let u = k as f32 / 8.0;
+                        sp[k] = bb.p(base, 0.0, -10.0 * s + 22.0 * s * (PI * (0.15 + u * 0.7)).sin() - u * 4.0 * s, (-38.0 + u * 52.0) * s);
                     }
-                    let head = body + tan * 18.0 * s - Vec3::Y * 3.0;
-                    // Tusks curling forward.
-                    for sd in [-1.0f32, 1.0] {
-                        let r0 = head + tan * 5.0 * s + out * sd * 2.5 * s - Vec3::Y * 2.0 * s;
-                        kit.limb(Mesh::Cone, r0, r0 + tan * 7.0 * s + out * sd * 2.0 * s + Vec3::Y * 3.0 * s, 0.9 * s, &Look::flat(scale3(dark, 2.2)));
+                    c.tube(&sp, 2.4 * s, 2.0 * s, false, &bones);
+                    for k in (1..8).step_by(2) {
+                        c.kit.limb(Mesh::Cone, sp[k], sp[k] + Vec3::Y * 4.5 * s - bb.f * 1.5 * s, 0.7 * s, &bones);
                     }
-                    g.draw(gl, Mesh::Sphere, &xform_rot(head, Vec3::new(7.0, 6.0, 8.0) * s, yaw, 0.0, 0.0), &Look::flat(dark));
-                    for sd in [-1.0f32, 1.0] {
-                        kit.limb(Mesh::Cone, head + out * sd * 4.0 * s + Vec3::Y * 2.0 * s, head + out * sd * 9.0 * s + Vec3::Y * 9.0 * s - tan * 3.0 * s, 1.2 * s, &Look::flat(scale3(dark, 1.2)));
-                        g.draw(gl, Mesh::Sphere, &xform(head + tan * 3.8 * s + out * sd * 2.4 * s + Vec3::Y * 1.0 * s, Vec3::splat(0.9 * s)), &Look::glow(eye, 2.2));
-                    }
-                    // A small dead town riding its back.
-                    for k in 0..6 {
-                        let kf = k as f32;
-                        let o = tan * (kf * 4.5 - 12.0) * s + out * ((kf * 1.7).sin() * 4.0) * s + Vec3::Y * 10.0 * s;
-                        g.draw(gl, Mesh::Cone, &xform_rot(body + o, Vec3::new(2.0, 6.0 + (kf * 2.3).sin().abs() * 6.0, 2.0) * s, yaw + kf, 0.0, 0.0), &Look::flat(scale3(dark, 1.3)));
-                        if k % 2 == 0 {
-                            g.draw(gl, Mesh::Sphere, &xform(body + o + Vec3::Y * 2.0 * s, Vec3::splat(0.45 * s)), &Look::glow([1.0, 0.75, 0.4], 1.4));
+                    // Ribs: arches springing from the spine, curling down and in.
+                    for k in 2..7 {
+                        let kf = k as f32 + 0.5;
+                        let len = (4.5 + 3.5 * (PI * (kf - 1.0) / 7.0).sin()) * s;
+                        for sd in [-1.0f32, 1.0] {
+                            let breathe = 0.05 * (t * 0.5).sin();
+                            let p = curl(sp[k], bb.r * sd + Vec3::Y * 0.5 - bb.f * 0.1, (bb.f * sd + Vec3::Y * 0.45 * sd).normalize(), 4, len * 1.05, 0.68 + breathe, 0.95);
+                            c.tube(&p, 0.75 * s, 0.4 * s, false, &bones);
                         }
+                    }
+                    // Haunches sinking into the fog.
+                    for sd in [-1.0f32, 1.0] {
+                        let hip = bb.p(sp[0], sd * 4.0 * s, 0.0, 0.0);
+                        let knee = bb.p(hip, sd * 7.0 * s, -14.0 * s, 6.0 * s + 3.0 * s * (step + sd).sin());
+                        let foot = bb.p(knee, sd * 2.0 * s, -26.0 * s, -6.0 * s);
+                        c.tube(&[hip, knee, foot], 2.6 * s, 1.6 * s, false, &skin);
+                    }
+                    // Long arms with the elbows high above the shoulders, like a mantis,
+                    // the hands reaching forward and planting in the fog.
+                    let shoulders = sp[8];
+                    for sd in [-1.0f32, 1.0] {
+                        let ph = step + if sd > 0.0 { 0.0 } else { PI };
+                        let lift = ph.sin().max(0.0);
+                        let sh = bb.p(shoulders, sd * 5.0 * s, -1.0 * s, 0.0);
+                        let elbow = bb.p(sh, sd * 10.0 * s, 14.0 * s + 5.0 * s * lift, 8.0 * s + 6.0 * s * ph.cos());
+                        let wrist = bb.p(elbow, sd * 3.0 * s, -30.0 * s + 8.0 * s * lift, 16.0 * s + 8.0 * s * ph.cos());
+                        c.tube(&[sh, elbow], 1.9 * s, 1.5 * s, false, &skin);
+                        c.tube(&[elbow, wrist], 1.5 * s, 1.0 * s, false, &skin);
+                        c.part(Mesh::Sphere, &bb, elbow, Vec3::splat(3.2 * s), &bones);
+                        let hb = Basis::facing(bb.f * 0.6 - Vec3::Y * 0.8 + bb.r * sd * 0.3, 0.0);
+                        c.hand(wrist, &hb, 6.0 * s, 0.35 + 0.3 * lift, 0.0, seed + sd, &skin);
+                    }
+                    // The neck hangs down from the shoulders; the head lifts to look at you.
+                    let tw = twitch(t, 6.5, seed);
+                    let n1 = bb.p(shoulders, 0.0, -3.0 * s, 7.0 * s);
+                    let n2 = bb.p(shoulders, 0.0, -9.0 * s, 12.0 * s);
+                    let head = bb.p(shoulders, 2.0 * s * tw, -12.0 * s + 1.5 * s * (t * 0.3).sin(), 17.0 * s);
+                    c.tube(&[shoulders, n1, n2, head], 2.2 * s, 1.5 * s, false, &skin);
+                    let look = (cam_pos - head).normalize_or_zero();
+                    let hb = Basis::facing(bb.f.lerp(look, 0.8), 0.5 * tw + 0.2 * (t * 0.13).sin());
+                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 0.0, 2.0 * s), Vec3::new(7.5, 6.5, 9.0) * s, &skin);
+                    // A long thin jaw hanging slack.
+                    let jaw = hb.p(head, 0.0, -2.5 * s, 3.0 * s);
+                    c.kit.limb(Mesh::Cone, jaw, jaw - hb.u * 9.0 * s + hb.f * 3.0 * s, 1.4 * s, &bones);
+                    // Eyes clustered over the face like eggs, not quite in rows.
+                    let spots: [(f32, f32, f32); 7] = [(0.0, 1.4, 1.5), (-2.3, 0.7, 1.0), (2.4, 0.9, 1.1), (-1.2, -1.0, 0.8), (1.3, -0.9, 0.75), (-0.6, 3.0, 0.65), (1.8, 2.8, 0.6)];
+                    for (k, (x, y, er)) in spots.iter().enumerate() {
+                        c.eye(hb.p(head, x * s, y * s, 5.4 * s), er * s, eye, 1.3, if k == 0 { 0.2 } else { 0.0 }, t, seed + k as f32 * 1.9);
                     }
                 }
                 2 => {
-                    // The strider: a small body on legs far too long, stepping over the void.
-                    let body = at + Vec3::Y * (12.0 + 1.5 * (t * 0.4).sin());
-                    g.draw(gl, Mesh::Gem, &xform_rot(body, Vec3::new(6.0, 4.0, 6.0) * s, t * 0.05, 0.0, 0.0), &Look::flat(dark));
-                    for k in 0..4 {
-                        let la = k as f32 * half + t * 0.05;
-                        let step = 6.0 * (t * 0.3 + k as f32 * 1.57).sin();
-                        let knee = body + Vec3::new(la.cos(), 0.0, la.sin()) * 16.0 * s + Vec3::Y * 10.0 * s;
-                        let foot = at + Vec3::new(la.cos(), 0.0, la.sin()) * 22.0 * s + tan * step - Vec3::Y * 60.0;
-                        kit.limb(Mesh::Cylinder, body, knee, 0.5 * s, &Look::flat(dark));
-                        kit.limb(Mesh::Cylinder, knee, foot, 0.4 * s, &Look::flat(dark));
-                        g.draw(gl, Mesh::Sphere, &xform(knee, Vec3::splat(1.3 * s)), &Look::flat(scale3(dark, 1.3)));
-                        g.draw(gl, Mesh::Sphere, &xform(knee + Vec3::Y * 0.9 * s, Vec3::splat(0.35 * s)), &Look::glow(eye, 1.2));
-                        // Silk threads hanging from each knee, swaying.
-                        let sway = out * (t * 0.5 + la).sin() * 1.5 * s;
-                        kit.limb(Mesh::Cylinder, knee, knee - Vec3::Y * 14.0 * s + sway, 0.06 * s, &Look::glow(scale3(eye, 0.4), 0.3));
+                    // The tall one: a thin figure far too tall, standing in the abyss and
+                    // stooped toward the islands; arms that hang past its knees and bend the
+                    // wrong way, one of them slowly lifting to reach for you; a small smooth
+                    // head with one eye and a thin, too-wide smile, tilting as it watches.
+                    let sway = (t * 0.11 + a0).sin();
+                    let tw = twitch(t, 6.0, seed);
+                    let base = at + Vec3::Y * (-14.0 * s);
+                    // The spine stoops: upright at the hips, bowed forward over the chest.
+                    let sp = |y: f32| {
+                        let u = ((y + 60.0) / 60.0).clamp(0.0, 1.2);
+                        b.p(base, sway * (y + 70.0) * 0.05 * s, y * s - u * u * 6.0 * s, u * u * 16.0 * s)
+                    };
+                    let pelvis = sp(-58.0);
+                    let waist = sp(-44.0);
+                    let chest = sp(-26.0);
+                    let sc = sp(-8.0);
+                    c.tube(&[pelvis, waist, chest, sc], 1.5 * s, 1.9 * s, false, &skin);
+                    // A narrow ribcage and a pelvis, the waist between them far too thin.
+                    let tb = Basis::aim(b.f, (sc - waist).normalize());
+                    c.part(Mesh::Sphere, &tb, chest.lerp(sc, 0.3), Vec3::new(9.0, 19.0, 7.0) * s, &skin);
+                    c.part(Mesh::Sphere, &tb, pelvis, Vec3::new(8.0, 5.0, 5.0) * s, &skin);
+                    for sd in [-1.0f32, 1.0] {
+                        let hip = b.p(pelvis, sd * 3.0 * s, -1.0 * s, 0.0);
+                        let knee = b.p(hip, sd * 2.5 * s, -26.0 * s, 4.0 * s);
+                        let foot = b.p(knee, sd * 1.0 * s, -32.0 * s, -4.0 * s);
+                        c.tube(&[hip, knee, foot], 1.9 * s, 1.1 * s, false, &skin);
+                        c.part(Mesh::Sphere, &b, knee, Vec3::splat(3.0 * s), &skin);
                     }
-                    // A cluster of eyes hanging underneath.
-                    for k in 0..7 {
-                        let o = Vec3::new((k as f32 * 2.4).cos(), -(k as f32 * 0.7) - 2.0, (k as f32 * 2.4).sin()) * 1.6 * s;
-                        g.draw(gl, Mesh::Sphere, &xform(body + o, Vec3::splat((0.5 + 0.2 * (k % 3) as f32) * s)), &Look::glow(eye, 1.6 + (t * 0.7 + k as f32).sin() * 0.5));
+                    // The neck comes out of the front of its chest, and the head hangs at its
+                    // shoulders, tipped over at an angle no neck allows.
+                    let n1 = b.p(sc, 0.0, 3.0 * s, 4.0 * s);
+                    let head = b.p(sc, tw * 1.5 * s + sway * s, 3.5 * s + 0.6 * s * (t * 0.27).sin(), 8.5 * s);
+                    c.tube(&[sc, n1, head], 1.3 * s, 0.9 * s, false, &skin);
+                    let look = (cam_pos - head).normalize_or_zero();
+                    let hb = Basis::facing(b.f.lerp(look, 0.9), 0.5 + 0.6 * tw + 0.1 * (t * 0.09 + a0).sin());
+                    let hc = hb.p(head, 0.0, 2.2 * s, 0.5 * s);
+                    c.part(Mesh::Sphere, &hb, hc, Vec3::new(4.6, 9.5, 5.4) * s, &skin);
+                    c.eye(hb.p(hc, 0.0, 1.0 * s, 2.25 * s), 0.95 * s, eye, 1.6, 0.18, t, seed);
+                    for sd in [-1.0f32, 1.0] {
+                        // One arm hangs to its knees; the other lifts, slowly, to reach for you.
+                        let raise = if sd > 0.0 { (0.5 + 0.5 * (t * 0.05 + a0).sin()).powf(2.0) } else { 0.0 };
+                        let swing = (t * 0.13 + a0 + sd).sin();
+                        let sh = b.p(sc, sd * 8.0 * s, -3.5 * s, -2.0 * s);
+                        c.bone(b.p(sc, 0.0, 0.5 * s, -1.0 * s), sh, 1.2 * s, &skin);
+                        c.part(Mesh::Sphere, &b, sh, Vec3::splat(3.0 * s), &skin);
+                        // The elbow bends out and back, the wrong way.
+                        let hang_e = b.p(sh, sd * 6.0 * s, -28.0 * s, -6.0 * s + swing * s);
+                        let hang_w = b.p(hang_e, -sd * 2.0 * s, -30.0 * s, 6.0 * s + swing * 1.5 * s);
+                        let reach_e = b.p(sh, sd * 13.0 * s, -8.0 * s, -8.0 * s);
+                        let reach_w = b.p(reach_e, -sd * 6.0 * s, 6.0 * s, 28.0 * s);
+                        let e1 = hang_e.lerp(reach_e, raise);
+                        let wrist = hang_w.lerp(reach_w, raise);
+                        c.tube(&[sh, e1], 1.4 * s, 1.1 * s, false, &skin);
+                        c.tube(&[e1, wrist], 1.1 * s, 0.8 * s, false, &skin);
+                        c.part(Mesh::Sphere, &b, e1, Vec3::splat(2.4 * s), &skin);
+                        let hang_f = (wrist - e1).normalize_or_zero();
+                        let reach_f = (b.f * 0.8 + Vec3::Y * 0.2 - b.r * sd * 0.2).normalize();
+                        let hf = hang_f.lerp(reach_f, raise);
+                        let hb = Basis::aim(hf, b.f * (1.0 - raise) * -1.0 + Vec3::Y * raise + b.r * sd * 0.3);
+                        let flex = twitch(t, 3.5, seed + sd * 4.0).abs();
+                        c.hand(wrist, &hb, 7.5 * s, 0.22 + 0.2 * (1.0 - raise) + 0.1 * (t * 0.3 + sd).sin(), flex, seed + sd, &skin);
                     }
                 }
                 3 => {
-                    // The coil: a serpent so long that only its arches break through the mist.
-                    for hump in 0..3 {
-                        let hf = hump as f32;
-                        for k in 0..12 {
-                            let th = k as f32 / 11.0 * std::f32::consts::PI;
-                            let along = hf * 36.0 * s + th / std::f32::consts::PI * 26.0 * s;
-                            let pk = at - tan * along + Vec3::Y * (-24.0 + th.sin() * 32.0 * s);
-                            let girth = 3.2 * s * (1.0 - hf * 0.18);
-                            g.draw(gl, Mesh::Sphere, &xform(pk, Vec3::splat(girth * 2.0)), &Look::flat(dark));
-                            if k % 3 == 0 {
-                                g.draw(gl, Mesh::Torus, &xform_rot(pk, Vec3::new(girth * 2.1, girth * 2.1, girth * 0.25), yaw, 0.0, 0.0), &Look::glow(scale3(eye, 0.45), 0.35));
-                            }
-                            if k % 2 == 0 {
-                                kit.limb(Mesh::Cone, pk + Vec3::Y * girth * 0.8, pk + Vec3::Y * girth * 2.4 + out * girth * 0.4, girth * 0.35, &Look::flat(scale3(dark, 1.3)));
-                            }
-                        }
-                    }
-                    let head = at + tan * 6.0 + Vec3::Y * (2.0 + 2.0 * (t * 0.3).sin());
-                    g.draw(gl, Mesh::Gem, &xform_rot(head, Vec3::new(5.0, 4.0, 8.0) * s, yaw, 0.2, 0.0), &Look::flat(dark));
-                    // A frill fanned out behind the head.
-                    for k in 0..7 {
-                        let fa = (k as f32 / 6.0 - 0.5) * 2.4;
-                        let tip = head - tan * 2.0 * s + (out * fa.sin() + Vec3::Y * fa.cos()) * (7.0 + 0.6 * (t * 0.8 + k as f32).sin()) * s;
-                        kit.limb(Mesh::Cone, head - tan * 1.5 * s, tip, 0.7 * s, &Look::glow(mix(dark, eye, 0.3), 0.35));
-                    }
+                    // The one behind the horizon: a long head risen out of the fog only as far
+                    // as its eyes, its hands raised either side of its face with fingers far
+                    // too long hooked over the edge of the world, as if peering over a wall.
+                    // It tilts its head as it watches; now and then a finger taps.
+                    let rise = 3.0 * s * (t * 0.05 + a0).sin();
+                    let tw = twitch(t, 7.0, seed);
+                    let base = at + Vec3::Y * (-14.0 * s + rise);
+                    let look = (cam_pos - base).normalize_or_zero();
+                    let hb = Basis::facing(b.f.lerp(look, 0.8), 0.15 * (t * 0.06 + a0).sin() + 0.45 * tw);
+                    let head = hb.p(base, 0.0, -14.0 * s, 0.0);
+                    c.part(Mesh::Sphere, &hb, head, Vec3::new(30.0, 46.0, 30.0) * s, &skin);
+                    // A heavy brow over sunken eyes, cheekbones, and a long crack of a nose.
+                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 13.0 * s, 10.5 * s), Vec3::new(26.0, 6.0, 9.0) * s, &skin);
                     for sd in [-1.0f32, 1.0] {
-                        g.draw(gl, Mesh::Sphere, &xform(head + tan * 3.0 * s + out * sd * 2.0 * s + Vec3::Y * 1.0 * s, Vec3::splat(0.8 * s)), &Look::glow(eye, 2.0));
+                        c.part(Mesh::Sphere, &hb, hb.p(head, sd * 9.0 * s, 1.5 * s, 10.0 * s), Vec3::new(9.0, 6.0, 9.0) * s, &skin);
+                    }
+                    c.kit.limb(Mesh::Cone, hb.p(head, 0.0, 10.0 * s, 13.0 * s), hb.p(head, 0.0, -2.0 * s, 16.0 * s), 1.6 * s, &skin);
+                    // Two eyes, and a third, smaller, not where it should be.
+                    for sd in [-1.0f32, 1.0] {
+                        c.eye(hb.p(head, sd * 6.5 * s, 8.5 * s, 12.0 * s), 2.6 * s, eye, 1.4, 0.18, t, seed + sd);
+                    }
+                    c.eye(hb.p(head, 3.0 * s, 17.5 * s, 10.0 * s), 1.3 * s, eye, 1.4, 0.18, t, seed + 4.0);
+                    // Long hair falling over its face and down into the fog.
+                    for k in 0..5 {
+                        let kf = (k as f32 - 2.0) * 1.4;
+                        let root = hb.p(head, kf * 3.4 * s, 22.0 * s - kf.abs() * 1.2 * s, 2.0 * s);
+                        let p = wave(root, hb.f * 0.45 - hb.u * 0.55 + hb.r * kf * 0.1, hb.r, 5, 7.0 * s, -0.2, 0.12, t * 0.4 + kf, 1.0);
+                        c.tube(&p, 0.9 * s, 0.5 * s, false, &skin);
+                    }
+                    // Hands up either side of the face, palms out, fingers hooked over the edge.
+                    for sd in [-1.0f32, 1.0] {
+                        let wrist = b.p(base, sd * (22.0 + 1.0 * (t * 0.1 + sd).sin()) * s, -6.0 * s, 14.0 * s);
+                        let elbow = b.p(wrist, sd * 10.0 * s, -26.0 * s, -8.0 * s);
+                        c.tube(&[b.p(elbow, sd * 3.0 * s, -20.0 * s, -6.0 * s), elbow, wrist], 2.6 * s, 1.8 * s, false, &skin);
+                        let hb = Basis::aim(Vec3::Y - b.r * sd * 0.18, -b.f);
+                        let tap = twitch(t, 2.8, seed + sd * 3.0).abs();
+                        c.hand(wrist, &hb, 9.0 * s, 0.42, tap, seed + sd * 2.0 + (t / 2.8).floor(), &skin);
                     }
                 }
                 _ => {
-                    // The drifting titan: a jellyfish the size of a district.
-                    let pulse = 1.0 + 0.06 * (t * 0.6 + a0).sin();
-                    let bell = at + Vec3::Y * (9.0 + 2.0 * (t * 0.2).sin());
-                    g.set_blend(gl, true);
-                    g.draw(gl, Mesh::Sphere, &xform(bell, Vec3::new(22.0 * pulse, 11.0, 22.0 * pulse) * s), &Look::glow(mix(dark, eye, 0.25), 0.25).alpha(0.75));
-                    g.set_blend(gl, false);
-                    g.draw(gl, Mesh::Torus, &xform_rot(bell - Vec3::Y * 4.0 * s, Vec3::new(22.0 * pulse, 22.0 * pulse, 2.0) * s, t * 0.05, half, 0.0), &Look::glow(scale3(eye, 0.6), 0.6));
-                    kit.cluster(bell - Vec3::Y * 2.0 * s, 5.0 * s, 5, a0, t, eye, 0.9);
-                    // Organs drifting inside the bell.
-                    for k in 0..4 {
-                        let ka = a0 + k as f32 * 1.57 + t * 0.1;
-                        g.draw(gl, Mesh::Sphere, &xform(bell + Vec3::new(ka.cos() * 6.0, 1.0 + (t * 0.4 + k as f32).sin(), ka.sin() * 6.0) * s, Vec3::splat(2.2 * s)), &Look::glow(eye, 0.6 + 0.4 * (t + k as f32).sin().max(0.0)));
+                    // The watcher: a dark bell drifting through the abyss, its dome grown over
+                    // with eyes and a mass of them hanging beneath, every one turned on you,
+                    // trailing a skirt of torn flaps and long tendrils curled at their tips.
+                    let pulse = 1.0 + 0.07 * (t * 0.5 + a0).sin();
+                    let bell = at + Vec3::Y * (-6.0 * s + 2.0 * s * (t * 0.17).sin());
+                    let up = Basis::facing(Vec3::new(1.0, 0.0, 0.0), 0.0);
+                    let (bw, bh) = (15.0 * s * pulse, 11.0 * s / pulse.sqrt());
+                    c.part(Mesh::Sphere, &up, bell, Vec3::new(bw * 2.0, bh * 2.0, bw * 2.0), &skin);
+                    let mut k = 0;
+                    // Eyes over the dome, in two rings and one at the crown.
+                    for ring in 0..3 {
+                        let m = [1, 5, 7][ring];
+                        let el: f32 = [1.45, 0.95, 0.45][ring];
+                        for j in 0..m {
+                            let a = j as f32 / m as f32 * TAU + ring as f32 * 0.6 + a0;
+                            let n = Vec3::new(a.cos() * el.cos(), el.sin(), a.sin() * el.cos());
+                            let p = bell + Vec3::new(n.x * bw, n.y * bh, n.z * bw) * 0.93;
+                            let er = [2.2, 1.7, 1.3][ring] * s * (0.8 + 0.4 * ((k as f32 * 2.3).sin() * 0.5 + 0.5));
+                            c.eye(p, er, eye, 1.3, if ring < 2 { 0.2 } else { 0.0 }, t, seed + k as f32 * 1.3);
+                            k += 1;
+                        }
                     }
-                    // A skirt of thin glowing threads with lights at their ends.
-                    for k in 0..16 {
-                        let ta = k as f32 / 16.0 * std::f32::consts::TAU + 0.2;
-                        let top = bell + Vec3::new(ta.cos(), 0.0, ta.sin()) * 19.0 * s * pulse - Vec3::Y * 4.0 * s;
-                        let end = top - Vec3::Y * (28.0 + 6.0 * (t * 0.3 + k as f32).sin()) * s + Vec3::new(ta.cos(), 0.0, ta.sin()) * 3.0 * s;
-                        kit.limb(Mesh::Cylinder, top, end, 0.18 * s, &Look::glow(scale3(eye, 0.5), 0.4));
-                        g.draw(gl, Mesh::Sphere, &xform(end, Vec3::splat(0.6 * s)), &Look::glow(eye, 1.5));
+                    // The mass beneath, with more eyes.
+                    let core = bell - Vec3::Y * 7.0 * s;
+                    c.part(Mesh::Sphere, &up, core, Vec3::new(13.0, 9.0, 13.0) * s, &skin);
+                    for j in 0..4 {
+                        let a = j as f32 / 4.0 * TAU + a0 + 0.4;
+                        let p = core + Vec3::new(a.cos() * 4.0 * s, -3.0 * s, a.sin() * 4.0 * s);
+                        c.eye(p, 1.5 * s, eye, 1.3, 0.0, t, seed + 20.0 + j as f32);
                     }
-                    for k in 0..8 {
-                        let ta = k as f32 / 8.0 * std::f32::consts::TAU;
-                        let top = bell + Vec3::new(ta.cos(), 0.0, ta.sin()) * 8.0 * s - Vec3::Y * 4.0 * s;
-                        g.draw(gl, Mesh::Helix, &xform_rot(top - Vec3::Y * 22.0 * s, Vec3::new(3.0 * s, 44.0 * s, 3.0 * s), t * 0.2 + k as f32, 0.08 * (t * 0.4 + k as f32).sin(), 0.0), &Look::flat(mix(dark, eye, 0.2)));
+                    // Torn flaps hanging from the rim, then long tendrils.
+                    for j in 0..10 {
+                        let a = j as f32 / 10.0 * TAU + 0.3;
+                        let o = Vec3::new(a.cos(), 0.0, a.sin());
+                        let root = bell + o * bw * 0.95 - Vec3::Y * 1.0 * s;
+                        let side = Vec3::new(-a.sin(), 0.0, a.cos());
+                        if j % 2 == 0 {
+                            let p = wave(root, o * 0.4 - Vec3::Y, side, 2, 4.5 * s, 0.0, 0.3, t * 0.9 + j as f32, 0.9);
+                            c.tube(&p, 2.0 * s, 1.2 * s, true, &skin);
+                        } else {
+                            let p = wave(root, -Vec3::Y + o * 0.1, side, 7, 7.0 * s, 0.04, 0.32, t * 0.6 + j as f32 * 1.1, 0.93);
+                            c.tube(&p, 0.65 * s, 0.18 * s, true, &skin);
+                        }
+                    }
+                    for j in 0..3 {
+                        let a = j as f32 / 3.0 * TAU + a0;
+                        let root = core + Vec3::new(a.cos() * 3.0 * s, -4.0 * s, a.sin() * 3.0 * s);
+                        let side = Vec3::new(-a.sin(), 0.0, a.cos());
+                        let p = wave(root, -Vec3::Y, side, 8, 8.0 * s, 0.0, 0.25, t * 0.5 + j as f32 * 2.0, 0.95);
+                        c.tube(&p, 1.0 * s, 0.25 * s, true, &skin);
                     }
                 }
             }
