@@ -9,7 +9,7 @@ description = "Dreamscape, rebuilt from scratch on the Dust engine."
 [workspace]
 
 [dependencies]
-dust_engine = { git = "https://github.com/suspiciousMans/dust-engine", rev = "dbf137b03e038897ff2a0b1e04dd2727eda77941" }
+dust_engine = { git = "https://github.com/suspiciousMans/dust-engine", rev = "5e9bb6ed6166951cf0c24c093616382decf2db46" }
 anyhow = "1.0"
 log = "0.4"
 env_logger = "0.11"

@@ -54,3 +54,12 @@ Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck 
 
 ## Not carried over yet
 Co-op (skipped for now), Steam, the extra hard-mode rules (shard rules, tunnel vision, pressure, tactics), secret rooms and the moth shop, pack merge and fusion.
+
+## Look per mood
+
+Each dream mood borrows a render style from the engine (`src/mood.rs`): Uncanny is PSX (vertex snap, swimming
+textures, fat texels), Playful is toon (cel bands, ink outline), Vast is lightmapped (half-lambert, Blinn, bloom),
+nightmares are noir (greyscale, red kept, hard shadows, grain). Spirit and Trippy keep the game's own look. The
+strength fades with the lore act (100/70/40/15%). Settings > DREAM LOOK: MOOD / OFF / PSX / TOON / NOIR / LIGHTMAP /
+PIXEL. It is one `uStyle` uniform in the mesh shaders plus the composite grade, so no extra passes (web-cheap).
+Debug: `DREAMSCAPE_STYLE=psx|toon|noir|lightmap|pixel|off`, `DREAMSCAPE_ACT=0..3`.

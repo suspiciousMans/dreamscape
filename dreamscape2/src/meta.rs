@@ -119,11 +119,13 @@ pub struct Settings {
     /// The glowing thread toward the next step, and the hum that leads to it.
     pub thread: bool,
     pub hum: bool,
+    /// The mood look: 0 follows the dream, 1 off, 2.. force one (see mood.rs).
+    pub look_style: u8,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true }
+        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0 }
     }
 }
 

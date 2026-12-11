@@ -13,12 +13,18 @@ uniform float uTintStrength;
 uniform float uTime;
 uniform float uExposure;      // reused: kaleidoscope amount 0..1
 
-// The picture's grade (src/look.rs). The pinned engine has no grade uniforms, so it rides in
-// the screen overlay's alpha table, which the engine uploads as uOvRing[]:
-//   0 saturation  1 contrast  2-4 tint rgb  5 vignette  6 grain  7 blur (pixels)  8 colour drift
+// The picture's grade (src/look.rs). The engine's ColorGrade uniforms carry most of it:
+//   uGradeSatCon (saturation, contrast), uGradeTint, uGradeFx (keep_red, vignette, grain, edge),
+//   uGradeTexel (1 / source size). Blur and colour drift are ours: they ride in the screen
+//   overlay's table (uOvRing[7], [8]) and only when they are in use.
+uniform vec2 uGradeSatCon;
+uniform vec3 uGradeTint;
+uniform vec4 uGradeFx;
+uniform vec2 uGradeTexel;
+uniform int uGradeTonemap;    // unused: the dream shaders are already display-referred
+uniform vec2 uGradeQuant;     // unused: the game quantises with uColorLevels
 uniform int uOvOn;
 uniform float uOvRing[11];
-float gr(int i, float neutral) { return uOvOn != 0 ? uOvRing[i] : neutral; }
 
 float bayer(vec2 p) {
     ivec2 i = ivec2(mod(p, 4.0));
@@ -32,6 +38,8 @@ float hash(vec2 p) {
     p += dot(p, p.yx + 19.19);
     return fract((p.x + p.y) * p.x);
 }
+
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
 // Turn the hue about the grey axis.
 vec3 hueTurn(vec3 c, float a) {
@@ -63,8 +71,9 @@ void main() {
     vec2 c = uv - 0.5;
     float r2 = dot(c, c);
     // Colours that wander pull the channels apart a little more.
-    float sat = gr(0, 1.0), con = gr(1, 1.0), vig = gr(5, 0.0), grain = gr(6, 0.0), blur = gr(7, 0.0), drift = gr(8, 0.0);
-    vec3 tint = uOvOn != 0 ? vec3(uOvRing[2], uOvRing[3], uOvRing[4]) : vec3(1.0);
+    float sat = uGradeSatCon.x, con = uGradeSatCon.y, vig = uGradeFx.y, grain = uGradeFx.z;
+    float blur = uOvOn != 0 ? uOvRing[7] : 0.0, drift = uOvOn != 0 ? uOvRing[8] : 0.0;
+    vec3 tint = uGradeTint;
     vec2 off = c * (0.0015 + r2 * 0.01) * (1.0 + drift * 5.0);
     vec3 col;
     if (blur > 0.05) {
@@ -78,7 +87,20 @@ void main() {
     if (drift > 0.001) {
         col = hueTurn(col, drift * 0.55 * sin(uTime * 0.7 + r2 * 6.0));
     }
-    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    if (uGradeFx.w > 0.0) {
+        // Ink: dark lines where the light changes sharply (toon).
+        vec2 t = uGradeTexel;
+        float tl = lum(texture(uSourceTex, uv + t * vec2(-1.0, 1.0)).rgb), tc = lum(texture(uSourceTex, uv + t * vec2(0.0, 1.0)).rgb);
+        float tr = lum(texture(uSourceTex, uv + t * vec2(1.0, 1.0)).rgb), ml = lum(texture(uSourceTex, uv + t * vec2(-1.0, 0.0)).rgb);
+        float mr = lum(texture(uSourceTex, uv + t * vec2(1.0, 0.0)).rgb), bl = lum(texture(uSourceTex, uv + t * vec2(-1.0, -1.0)).rgb);
+        float bc = lum(texture(uSourceTex, uv + t * vec2(0.0, -1.0)).rgb), br = lum(texture(uSourceTex, uv + t * vec2(1.0, -1.0)).rgb);
+        float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl), gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
+        col *= 1.0 - smoothstep(0.2, 0.5, length(vec2(gx, gy))) * uGradeFx.w;
+    }
+    float luma = lum(col);
+    // Selective colour (noir): strongly red pixels resist the desaturation.
+    float redness = clamp((col.r - max(col.g, col.b)) * 3.0, 0.0, 1.0);
+    sat = mix(sat, max(sat, 1.1), redness * uGradeFx.x);
     col = mix(vec3(luma), col, sat);
     col = (col - 0.5) * con + 0.5;
     col *= tint;

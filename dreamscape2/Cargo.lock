@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "dust_engine"
 version = "0.1.0"
-source = "git+https://github.com/suspiciousMans/dust-engine?rev=dbf137b03e038897ff2a0b1e04dd2727eda77941#dbf137b03e038897ff2a0b1e04dd2727eda77941"
+source = "git+https://github.com/suspiciousMans/dust-engine?rev=5e9bb6ed6166951cf0c24c093616382decf2db46#5e9bb6ed6166951cf0c24c093616382decf2db46"
 dependencies = [
  "anyhow",
  "bincode",

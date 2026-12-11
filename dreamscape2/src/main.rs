@@ -13,6 +13,7 @@ mod flow;
 mod gfx;
 mod journal;
 mod look;
+mod mood;
 mod lucid;
 mod ground;
 mod forms;
@@ -707,6 +708,10 @@ impl Dreamscape {
                         6 => s.hints = !s.hints,
                         7 => s.thread = !s.thread,
                         8 => s.hum = !s.hum,
+                        9 => {
+                            let n = crate::mood::CHOICES.len() as i32;
+                            s.look_style = (s.look_style as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(n) as u8;
+                        }
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -715,7 +720,7 @@ impl Dreamscape {
                             }
                         }
                     }
-                    if dx != 0.0 || f.cursor < 9 {
+                    if dx != 0.0 || f.cursor < 10 {
                         f.sfx.push(Sfx::Select);
                     }
                 }
@@ -1510,10 +1515,21 @@ impl Game for Dreamscape {
         let gl = &*gl;
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let settings = self.flow.save.settings.clone();
-        let res = settings.res_scale;
-        let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
         let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings | Screen::Note | Screen::Shadow | Screen::Flashback | Screen::Photo);
+        // The look of this dream's mood; the lore act clears it as you near your subconscious.
+        let mood = match self.flow.sim.as_ref() {
+            Some(sim) if in_dream => {
+                let act = mood::act_override().unwrap_or_else(|| self.flow.save.lore.act());
+                mood::Mood::pick(sim.look().style(), sim.dream.nightmare, act, mood::choice_override().unwrap_or(settings.look_style))
+            }
+            _ => mood::Mood::default(),
+        };
+        let res = settings.res_scale.min(mood.max_res());
+        let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
         let mut renderer = self.renderer.take().unwrap();
+        if (res - renderer.resolution_scale()).abs() > 1e-3 {
+            renderer.set_resolution_scale(res);
+        }
         renderer.resize_if_needed(gl, size)?;
         renderer.set_time(self.wall);
         renderer.begin_scene(gl);
@@ -1548,7 +1564,7 @@ impl Game for Dreamscape {
         let mut grade = look::Grade::default();
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
-                grade = look::Grade::from_lucid(sim.p.lucid.look());
+                grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
             }
         }
         match self.flow.screen {
@@ -1560,6 +1576,7 @@ impl Game for Dreamscape {
         if in_dream {
             let sim = self.flow.sim.as_ref().unwrap();
             scene.show_thread = settings.thread;
+            scene.mood = mood;
             scene.spot_k = (0.35 + 0.8 * settings.vignette).min(0.96);
             scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
             if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {
@@ -1585,6 +1602,7 @@ impl Game for Dreamscape {
             self.cam.target = Vec3::new(cx, 1.5, cz);
             let bg = &self.menu_sim.as_ref().unwrap().0;
             scene.spot_k = 0.0;
+            scene.mood = Default::default();
             scene.render(gl, bg, &self.cam, aspect, internal, t, dt, true, t);
             trails = bg_theme.spec().mood.trails * 0.5;
         }
@@ -1598,15 +1616,12 @@ impl Game for Dreamscape {
         }
         renderer.set_exposure(kaleido);
         renderer.set_trails(trails);
-        // The pinned engine has no grade API: the grade rides in the overlay's uniforms.
-        renderer.set_overlay(if grade.is_neutral() {
-            None
-        } else {
-            Some(ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha: grade.to_ring(), grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 })
-        });
+        renderer.set_color_grade(grade.to_engine());
+        // Blur and colour drift have no slot in the engine's grade: they ride in the overlay table.
+        renderer.set_overlay(grade.to_ring().map(|ring_alpha| ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
         renderer.set_bloom(gl, Some(BloomSettings { intensity: BLOOM.intensity + 0.55 * grade.bloom, threshold: BLOOM.threshold - 0.3 * grade.bloom, ..BLOOM }));
         let dither = 0.5 + settings.grain * 0.8;
-        let post = PostParams { color_levels: 26.0, dither_strength: dither, tint_color: tint, tint_strength };
+        let post = PostParams { color_levels: mood.color_levels(26.0), dither_strength: dither, tint_color: tint, tint_strength };
         renderer.present(gl, size, &post);
         self.renderer = Some(renderer);
         self.scene = Some(scene);

@@ -1,9 +1,10 @@
 //! How the whole picture is graded this frame: lucidity, photo filters and
-//! the sepia of a flashback all end up as one `Grade` for the composite shader.
+//! the sepia of a flashback and the dream's mood style all end up as one `Grade` for the composite shader.
 
 use crate::lucid::Look;
+use dust_engine::renderer::ColorGrade;
 
-/// Numbers in the overlay table the grade is packed into (the engine's VIGNETTE_RINGS).
+/// Numbers in the overlay table that still carries blur and drift (the engine's VIGNETTE_RINGS).
 pub const RING: usize = 11;
 
 /// What the composite shader is told (see assets/shaders/post.frag).
@@ -20,26 +21,43 @@ pub struct Grade {
     pub drift: f32,
     /// Extra bloom on top of the dream's own.
     pub bloom: f32,
+    /// 0..1: red pixels keep their colour while the rest greys out (noir).
+    pub keep_red: f32,
+    /// 0..1: ink lines where the light changes sharply (toon).
+    pub edge: f32,
 }
 
 impl Default for Grade {
     fn default() -> Self {
-        Grade { saturation: 1.0, contrast: 1.0, tint: [1.0; 3], vignette: 0.0, grain: 0.0, blur: 0.0, drift: 0.0, bloom: 0.0 }
+        Grade { saturation: 1.0, contrast: 1.0, tint: [1.0; 3], vignette: 0.0, grain: 0.0, blur: 0.0, drift: 0.0, bloom: 0.0, keep_red: 0.0, edge: 0.0 }
     }
 }
 
 impl Grade {
-    /// The grade as the eleven numbers the composite shader reads (see post.frag).
-    pub fn to_ring(&self) -> [f32; crate::look::RING] {
+    /// What the engine's composite uniforms (`uGrade*`) are given.
+    pub fn to_engine(&self) -> ColorGrade {
+        ColorGrade {
+            saturation: self.saturation,
+            contrast: self.contrast,
+            tint: self.tint,
+            keep_red: self.keep_red,
+            vignette: self.vignette,
+            grain: self.grain,
+            edge: self.edge,
+            ..ColorGrade::default()
+        }
+    }
+
+    /// Blur and colour drift, the two things the engine's grade has no slot for
+    /// (the composite shader reads them from the overlay table).
+    pub fn to_ring(&self) -> Option<[f32; RING]> {
+        if self.blur <= 0.0 && self.drift <= 0.0 {
+            return None;
+        }
         let mut r = [0.0; RING];
-        r[0] = self.saturation;
-        r[1] = self.contrast;
-        r[2..5].copy_from_slice(&self.tint);
-        r[5] = self.vignette;
-        r[6] = self.grain;
         r[7] = self.blur;
         r[8] = self.drift;
-        r
+        Some(r)
     }
 
     pub fn is_neutral(&self) -> bool {
@@ -54,7 +72,7 @@ impl Grade {
     pub fn sepia(k: f32) -> Grade {
         let k = k.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * k;
-        Grade { saturation: lerp(1.0, 0.22), contrast: lerp(1.0, 1.08), tint: [lerp(1.0, 1.18), lerp(1.0, 0.98), lerp(1.0, 0.74)], vignette: lerp(0.0, 0.55), grain: lerp(0.0, 0.22), blur: 0.0, drift: 0.0, bloom: lerp(0.0, 0.05) }
+        Grade { saturation: lerp(1.0, 0.22), contrast: lerp(1.0, 1.08), tint: [lerp(1.0, 1.18), lerp(1.0, 0.98), lerp(1.0, 0.74)], vignette: lerp(0.0, 0.55), grain: lerp(0.0, 0.22), blur: 0.0, drift: 0.0, bloom: lerp(0.0, 0.05), keep_red: 0.0, edge: 0.0 }
     }
 
     /// Lay `top` over `self`: saturations and contrasts multiply, tints multiply,
@@ -69,6 +87,8 @@ impl Grade {
             blur: self.blur.max(top.blur),
             drift: self.drift.max(top.drift),
             bloom: self.bloom.max(top.bloom),
+            keep_red: self.keep_red.max(top.keep_red),
+            edge: self.edge.max(top.edge),
         }
     }
 }
@@ -94,11 +114,14 @@ mod tests {
     }
 
     #[test]
-    fn the_grade_packs_into_the_table_the_shader_reads() {
+    fn the_grade_reaches_the_shader() {
         assert_eq!(RING, dust_engine::renderer::VIGNETTE_RINGS);
-        let g = Grade { saturation: 0.5, contrast: 1.2, tint: [1.1, 1.0, 0.9], vignette: 0.3, grain: 0.2, blur: 2.0, drift: 0.7, bloom: 0.0 };
-        let r = g.to_ring();
-        assert_eq!(&r[..9], &[0.5, 1.2, 1.1, 1.0, 0.9, 0.3, 0.2, 2.0, 0.7]);
+        let g = Grade { saturation: 0.5, contrast: 1.2, tint: [1.1, 1.0, 0.9], vignette: 0.3, grain: 0.2, blur: 2.0, drift: 0.7, bloom: 0.0, ..Grade::default() };
+        let r = g.to_ring().unwrap();
+        assert_eq!((r[7], r[8]), (2.0, 0.7));
+        let e = g.to_engine();
+        assert_eq!((e.saturation, e.contrast, e.tint, e.vignette, e.grain), (0.5, 1.2, [1.1, 1.0, 0.9], 0.3, 0.2));
+        assert!(Grade::default().to_ring().is_none());
     }
 
     #[test]

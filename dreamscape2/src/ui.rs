@@ -1252,6 +1252,7 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "HINTS".into(), value: onoff(s.hints), enabled: true },
         Row { label: "GUIDE THREAD".into(), value: onoff(s.thread), enabled: true },
         Row { label: "GUIDE HUM".into(), value: onoff(s.hum), enabled: true },
+        Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)]), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }

@@ -138,6 +138,8 @@ pub struct Scene {
     pub dark: f32,
     /// How dark the world is beyond your sight (0 = not at all).
     pub spot_k: f32,
+    /// The look of this dream's mood (set each frame by the caller).
+    pub mood: crate::mood::Mood,
     last_dream: u64,
     /// What each giant out in the fog makes of you (see `notice`).
     giants: std::cell::RefCell<[crate::notice::Attention; 3]>,
@@ -165,7 +167,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 
 impl Scene {
     pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
-        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
+        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, mood: Default::default(), last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
     }
 
     pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
@@ -405,9 +407,9 @@ impl Scene {
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
             sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }),
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
-            fog_color: fog, fog_start, fog_end, snap: [internal.0, internal.1], accent,
+            fog_color: fog, fog_start, fog_end, snap: self.mood.snap(internal), accent,
             pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
-            pulse, lights,
+            pulse, lights, style: self.mood.shader_mode(), style_k: self.mood.k,
         };
         unsafe {
             gl.clear_color(fog[0], fog[1], fog[2], 1.0);
