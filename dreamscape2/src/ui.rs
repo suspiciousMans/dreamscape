@@ -234,6 +234,9 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
         let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
         text(p, r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{more} · {}/{}", tk.line + 1, tk.lines.len()), 14.0 * u, a(ink, 0.6 + 0.3 * (t * 3.0).sin().abs()));
+    } else if let Some(fg) = sim.figure_near() {
+        let who = if fg.talked { fg.name.clone() } else { "someone".to_string() };
+        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · speak with {who}"), 20.0 * u, a(Color32::from_rgb((fg.look.glow[0] * 255.0) as u8, (fg.look.glow[1] * 255.0) as u8, (fg.look.glow[2] * 255.0) as u8), 0.7 + 0.25 * (t * 3.0).sin().abs()));
     } else if sim.shadow_near() {
         text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, "T · speak to the shadow", 20.0 * u, a(Color32::from_rgb(200, 180, 255), 0.6 + 0.35 * (t * 3.0).sin().abs()));
     } else if let Some(i) = sim.npc_near() {
@@ -1431,12 +1434,25 @@ pub fn draw_ending(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
 
 /// The last conversation: the dream behind, the shadow's words and your choices in front.
 pub fn draw_shadow(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
-    let u = m.u;
     let Some(tk) = f.shadow_talk.as_ref() else { return };
-    let dark = (f.screen_t / 1.2).clamp(0.0, 1.0);
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(6, 3, 14), 0.42 * dark));
-    let v = tk.runner.view(&tk.story, 1);
-    let shadow_col = Color32::from_rgb(190, 165, 255);
+    draw_dialogue(p, m, f.screen_t, t, &tk.story, &tk.runner, Color32::from_rgb(190, 165, 255), 0.42, 1.2);
+}
+
+/// A conversation with another dreamer: the dream stays bright behind it, and
+/// the panel takes the colour of their glow.
+pub fn draw_meet(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(tk) = f.meet_talk.as_ref() else { return };
+    let c = tk.glow;
+    let col = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+    draw_dialogue(p, m, f.screen_t, t, &tk.story, &tk.runner, col, 0.2, 0.6);
+}
+
+/// The dialogue panel: speaker, typewriter text and choices over a dimmed dream.
+fn draw_dialogue(p: &Painter, m: &Metrics, screen_t: f32, t: f32, story: &dust_engine::dialogue::Story, runner: &dust_engine::dialogue::Runner, shadow_col: Color32, dim: f32, fade: f32) {
+    let u = m.u;
+    let dark = (screen_t / fade).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(6, 3, 14), dim * dark));
+    let v = runner.view(story, 1);
     let w = (m.w * 0.7).min(980.0 * u);
     let x0 = (m.w - w) * 0.5;
     let line: String = v.text.chars().take(v.visible.min(v.text.chars().count())).collect();
@@ -1445,7 +1461,7 @@ pub fn draw_shadow(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let choices_h = v.choices.len() as f32 * 44.0 * u + if v.choices.is_empty() { 0.0 } else { 20.0 * u };
     let h = 66.0 * u + body_h + choices_h + 44.0 * u;
     let r = Rect::from_min_size(Pos2::new(x0, m.h - h - 50.0 * u), Vec2::new(w, h));
-    let k = (f.screen_t / 0.6).clamp(0.0, 1.0);
+    let k = (screen_t / 0.6).clamp(0.0, 1.0);
     p.rect_filled(r, 6.0 * u, a(Color32::from_rgb(8, 5, 20), 0.88 * k));
     p.rect_stroke(r, 6.0 * u, Stroke::new(2.0 * u, a(if is_you { GOLD } else { shadow_col }, 0.8 * k)));
     text(p, r.min + Vec2::new(30.0 * u, 18.0 * u), Align2::LEFT_TOP, &v.speaker, 20.0 * u, a(if is_you { GOLD } else { shadow_col }, k));

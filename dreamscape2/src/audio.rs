@@ -775,6 +775,7 @@ impl AudioOut {
                 Ev::ShadowSeen => "seen",
                 Ev::ShadowGone => "teleport",
                 Ev::ShadowTalk => "select",
+                Ev::Meet(_) => "select",
                 Ev::Turn(k) => match k {
                     crate::turns::TurnKind::Bloom => "shard",
                     crate::turns::TurnKind::Reshuffle | crate::turns::TurnKind::Bleed => "teleport",

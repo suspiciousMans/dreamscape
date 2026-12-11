@@ -390,6 +390,12 @@ pub struct Lore {
     /// Times the shadow has been seen from afar, and whether you have spoken with it.
     pub shadow_seen: u32,
     pub shadow_spoke: bool,
+    /// Other dreamers you have spoken with inside their own dreams.
+    pub met: Vec<u32>,
+    /// Favours done: (dreamer, the note it revealed).
+    pub helped: Vec<(u32, u32)>,
+    /// Dreamers who have said goodbye (their arc is done and they will not come again).
+    pub farewell: Vec<u32>,
 }
 
 impl Lore {
@@ -423,6 +429,39 @@ impl Lore {
     pub fn next_note(&self, id: u32, depth: u32) -> Option<u32> {
         let k = (0..notes_for(id)).find(|&k| !self.has(id, k))?;
         (id == 0 || depth >= depth_for(k)).then_some(k)
+    }
+
+    /// The note a favour for `id` would reveal at `depth`: their next unread one,
+    /// a little before its depth would normally allow (helping is a shortcut of
+    /// one step, never more).
+    pub fn favour_note(&self, id: u32, depth: u32) -> Option<u32> {
+        if id == 0 {
+            return None;
+        }
+        let k = (0..notes_for(id)).find(|&k| !self.has(id, k))?;
+        (depth + 3 >= depth_for(k)).then_some(k)
+    }
+
+    /// Helping `id` reveals their next note right there. If the dream's own
+    /// note was that one, it is spent (the page is not found twice).
+    pub fn reveal(&mut self, id: u32, dream_seed: u64, depth: u32) -> Option<Found> {
+        let k = self.favour_note(id, depth)?;
+        let was_pending = self.pending(dream_seed, depth) == Some((id, k));
+        self.found(id, k);
+        self.helped.push((id, k));
+        if !self.met.contains(&id) {
+            self.met.push(id);
+        }
+        if was_pending {
+            self.last_read = dream_seed;
+            self.dry = 0;
+        }
+        let mut collected = false;
+        if self.dreamer_complete(id) && !self.dreamers.contains(&id) {
+            self.dreamers.push(id);
+            collected = true;
+        }
+        Some(Found { id, k, collected, ending: false })
     }
 
     /// The companion riding along, if they're still a collected dreamer.

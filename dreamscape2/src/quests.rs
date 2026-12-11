@@ -111,6 +111,13 @@ impl QuestLog {
         QuestLog { quests, stage: vec![Stage::Offered; n] }
     }
 
+    /// Add one errand (a dreamer's favour); it starts offered.
+    pub fn push(&mut self, q: Quest) -> usize {
+        self.quests.push(q);
+        self.stage.push(Stage::Offered);
+        self.quests.len() - 1
+    }
+
     /// The errand this giver has, if any.
     pub fn of_giver(&self, giver: usize) -> Option<usize> {
         self.quests.iter().position(|q| q.giver == giver)
@@ -362,6 +369,75 @@ pub fn make_quests(d: &Dream, givers: &[Giver], seed: u64) -> Vec<Quest> {
         out.push(q);
     }
     out
+}
+
+// ------------------------------------------------------------ a dreamer's favour
+
+/// What a dreamer asks, in their own weight's terms. Placeholders: `{p}` their
+/// person, `{rel}` who that is to them, `{place}`.
+struct Favour {
+    kind: Kind,
+    item: &'static str,
+    label: &'static str,
+    ask: &'static str,
+    nudge: &'static str,
+    thanks: &'static str,
+    marks: usize,
+}
+
+fn favour_for(w: crate::lore::Weight) -> Favour {
+    use crate::lore::Weight::*;
+    match w {
+        Grief => Favour { kind: Kind::Deliver, item: "A KEEPSAKE", label: "TAKE IT TO A QUIET BENCH", ask: "I have something of {p}'s and nowhere to keep it. Would you carry it to a quiet bench somewhere and leave it there?", nudge: "A bench with some light on it, if you can. No hurry.", thanks: "You left it where the light is good. Thank you. It feels lighter already." , marks: 1 },
+        Burnout => Favour { kind: Kind::Fetch, item: "A BLANKET", label: "A BLANKET", ask: "I keep standing up when I should sit down. There's a blanket somewhere in here. Would you bring it? I'd like to sit for a bit.", nudge: "Somewhere soft. I can wait. That's new for me.", thanks: "Oh, it's warm. I'm sitting down. Look at that.", marks: 1 },
+        Anxiety => Favour { kind: Kind::Trail, item: "", label: "A STEADY STONE", ask: "There are a couple of steady stones out there. If you touch them I think it will help me. I'd like to know they've been touched. Then come and tell me.", nudge: "Not all of them yet. They'll stay where they are. They're stones.", thanks: "They held still for you. That's all I wanted to know. Thank you.", marks: 2 },
+        Loneliness => Favour { kind: Kind::Deliver, item: "A MESSAGE", label: "TAKE IT TO A LIT WINDOW", ask: "I wrote something to {p} and never sent it. Could you leave it at a lit window? Somewhere someone might see it.", nudge: "Any window with a light on. I'm not in a rush. I'll just be here.", thanks: "A light was on. I could tell from here. Thank you for taking it.", marks: 1 },
+        Guilt => Favour { kind: Kind::Deliver, item: "AN APOLOGY", label: "TAKE IT TO THE OTHER END", ask: "I wrote an apology to {p}. I can't take it myself. Would you carry it to the far end of this place and leave it?", nudge: "It's a long way. That seems right, somehow.", thanks: "It got there. I felt it set down. Thank you.", marks: 1 },
+        Insomnia => Favour { kind: Kind::Fetch, item: "A QUIET LANTERN", label: "A QUIET LANTERN", ask: "I can't seem to turn the dark off, or on. There's a lantern here somewhere that doesn't glare. Could you bring it?", nudge: "Small and low. It'll be somewhere out of the way.", thanks: "That's the right kind of light. I think I could close my eyes beside it.", marks: 1 },
+        Heartbreak => Favour { kind: Kind::Fetch, item: "A MUSIC BOX", label: "A MUSIC BOX", ask: "A song keeps almost playing. It was {p}'s. Could you find where it comes from and bring it to me? I'd like to hear it all the way through once.", nudge: "I can hear a bit of it from here. It's somewhere out there.", thanks: "That's the whole song. It's only a song. Thank you for finding it.", marks: 1 },
+        Pressure => Favour { kind: Kind::Fetch, item: "A BLANK PAGE", label: "A BLANK PAGE", ask: "I've got a list for everything. I'd like one page with nothing on it. Could you find me one?", nudge: "Nothing written on it. Not even a title.", thanks: "It's empty. It's lovely. I'm not going to write anything on it.", marks: 1 },
+    }
+}
+
+fn fill_favour(t: &str, person: &str, rel: &str) -> String {
+    t.replace("{p}", person).replace("{rel}", rel)
+}
+
+/// The small favour a dreamer asks, built like any errand: its marks sit on
+/// ground you can reach in the dream itself (plane 0), a walk away from them.
+/// `taken` are cells already used. None when the dream has no room for it.
+pub fn favour(d: &Dream, giver: usize, at: Pos, dr: &crate::lore::Dreamer, taken: &[Pos], seed: u64) -> Option<Quest> {
+    let f = favour_for(dr.weight);
+    let dist = d.grid.dists(at);
+    let w = d.grid.w;
+    let mut rng = Rng::new(seed ^ 0xFA70_0001 ^ dr.id as u64);
+    let mut used: Vec<Pos> = taken.to_vec();
+    let mut marks = vec![];
+    for k in 0..f.marks {
+        let (lo, hi) = if k == 0 { (10, 36) } else { (6, 48) };
+        let mut c: Vec<Pos> = (0..dist.len()).filter(|&i| dist[i] >= lo && dist[i] <= hi).map(|i| (i % w, i / w)).filter(|p| d.grid.floor(p.0 as i32, p.1 as i32) && open_cell(&d.grid, *p) && !used.iter().any(|t| near(*p, *t, 3))).collect();
+        if c.is_empty() {
+            c = (0..dist.len()).filter(|&i| dist[i] >= 5).map(|i| (i % w, i / w)).filter(|p| d.grid.floor(p.0 as i32, p.1 as i32) && !used.iter().any(|t| near(*p, *t, 2))).collect();
+        }
+        if c.is_empty() {
+            return None;
+        }
+        let p = c[rng.below(c.len())];
+        used.push(p);
+        marks.push(Mark { plane: 0, cell: p, label: f.label.to_string() });
+    }
+    let title = if f.item.is_empty() { format!("{}S", f.label.trim_start_matches("A ")) } else { f.item.to_string() };
+    Some(Quest {
+        giver,
+        kind: f.kind,
+        title,
+        ask: fill_favour(f.ask, &dr.person, dr.relation),
+        nudge: fill_favour(f.nudge, &dr.person, dr.relation),
+        thanks: fill_favour(f.thanks, &dr.person, dr.relation),
+        item: f.item.to_string(),
+        marks,
+        reward: Reward { dust: 10, tickets: 0, nerve: 1 },
+    })
 }
 
 fn cap(s: &str) -> String {

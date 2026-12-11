@@ -31,6 +31,7 @@ mod relics;
 mod retention;
 mod run;
 mod seedcode;
+mod meet;
 mod shadow;
 mod shapes;
 mod shop;
@@ -773,7 +774,7 @@ impl Dreamscape {
                     f.close_note();
                 }
             }
-            Screen::Shadow => {}
+            Screen::Shadow | Screen::Meet => {}
             Screen::Playing => {}
         }
     }
@@ -975,6 +976,46 @@ impl Dreamscape {
                 }
                 if std::env::var("DREAMSCAPE_NOTUT").is_ok() {
                     f.tutorial = None;
+                }
+                // Debug: another dreamer stands here. MEET=id, MEET_NOTES=notes read, MEET_NEAR=1 walk up, MEET_TALK=1 begin the talk,
+                // MEET_DO=1 do their favour (the errand), MEET_BYE=1 skip to the farewell.
+                if let Some(id) = std::env::var("DREAMSCAPE_MEET").ok().and_then(|v| v.parse::<u32>().ok()) {
+                    if f.save.lore.save_seed == 0 {
+                        f.save.lore.save_seed = 7;
+                    }
+                    let n = std::env::var("DREAMSCAPE_MEET_NOTES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                    for k in 0..n.min(6) {
+                        f.save.lore.found(id, k);
+                    }
+                    let dr = crate::lore::dreamer(f.save.lore.save_seed, id);
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.meeting = None;
+                        sim.add_dreamer(&dr, true);
+                        if std::env::var("DREAMSCAPE_MEET_NEAR").is_ok() {
+                            if let Some(fg) = sim.meeting.as_ref() {
+                                let g = &sim.dream.grid;
+                                let c = fg.cell;
+                                let mut at = fg.pos;
+                                'f: for r in [3i32, 2, 4, 5] {
+                                    for (dx, dz) in [(0, r), (r, 0), (-r, 0), (0, -r), (r, r), (-r, -r)] {
+                                        if g.floor(c.0 as i32 + dx, c.1 as i32 + dz) {
+                                            at = sim::v3(Dream::center(((c.0 as i32 + dx) as usize, (c.1 as i32 + dz) as usize)), 0.0);
+                                            break 'f;
+                                        }
+                                    }
+                                }
+                                sim.p.pos = at;
+                                let to = fg.pos - at;
+                                sim.p.dir = dust_engine::glam::Vec2::new(to.x, to.z).normalize_or_zero();
+                            }
+                        }
+                    }
+                    if std::env::var("DREAMSCAPE_MEET_TALK").is_ok() {
+                        f.begin_meet();
+                        for _ in 0..(std::env::var("DREAMSCAPE_TALK_STEPS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)) {
+                            f.meet_step(10.0, true, 0);
+                        }
+                    }
                 }
                 if std::env::var("DREAMSCAPE_READ").is_ok() {
                     f.read_note();
@@ -1307,7 +1348,12 @@ impl Game for Dreamscape {
             let nav = n.down as i32 - n.up as i32;
             self.flow.shadow_step(dt, (n.ok || click) && self.flow.screen_t > 0.4, nav);
         }
-        if matches!(self.flow.screen, Screen::Shadow | Screen::Note) {
+        if self.flow.screen == Screen::Meet && !self.opts.autopilot {
+            let click = ctx.input.button_just_pressed(dust_engine::sdl2::mouse::MouseButton::Left);
+            let nav = n.down as i32 - n.up as i32;
+            self.flow.meet_step(dt, (n.ok || click) && self.flow.screen_t > 0.3, nav);
+        }
+        if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
             // The dream stays behind the page and the talk.
             if let Some(sim) = self.flow.sim.as_ref() {
                 self.cam.fp = sim.dream.theme.first_person();
@@ -1512,7 +1558,7 @@ impl Game for Dreamscape {
         let settings = self.flow.save.settings.clone();
         let res = settings.res_scale;
         let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
-        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings | Screen::Note | Screen::Shadow | Screen::Flashback | Screen::Photo);
+        let in_dream = self.flow.sim.is_some() && matches!(self.flow.screen, Screen::Playing | Screen::Pick | Screen::Moth | Screen::Event | Screen::WakeDoor | Screen::Pause | Screen::Help | Screen::Settings | Screen::Note | Screen::Shadow | Screen::Meet | Screen::Flashback | Screen::Photo);
         let mut renderer = self.renderer.take().unwrap();
         renderer.resize_if_needed(gl, size)?;
         renderer.set_time(self.wall);
@@ -1674,6 +1720,7 @@ impl Game for Dreamscape {
                 Screen::Memories => ui::draw_memories(&p, &m, flow, wall),
                 Screen::Ending => ui::draw_ending(&p, &m, flow, wall),
                 Screen::Shadow => ui::draw_shadow(&p, &m, flow, wall),
+                Screen::Meet => ui::draw_meet(&p, &m, flow, wall),
                 Screen::Pause => {
                     ui::draw_hud(&p, &m, flow, wall);
                     ui::draw_pause(&p, &m, flow, wall);

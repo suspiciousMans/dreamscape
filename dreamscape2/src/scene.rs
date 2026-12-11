@@ -433,6 +433,7 @@ impl Scene {
         self.draw_place(gl, sim, &spec, t, far);
         self.draw_shadow(gl, sim, t);
         self.draw_beings(gl, sim, &spec, t, far);
+        self.draw_dreamers(gl, sim, t, far);
         if !sim.dream.theme.first_person() {
             self.draw_player(gl, sim, t, settings_motion);
         }
@@ -2616,6 +2617,188 @@ impl Scene {
                 g.set_blend(gl, false);
             }
         }
+        g.set_fog_cap(gl, 1.0);
+    }
+
+    /// Another dreamer standing in the dream, and a companion walking beside you at the start.
+    fn draw_dreamers(&self, gl: &glow::Context, sim: &Sim, t: f32, far: f32) {
+        let g = &self.gfx;
+        if let Some(f) = sim.meeting.as_ref().filter(|f| f.visible() && sim.plane == 0 && (f.pos - sim.p.pos).length() < far + 10.0) {
+            self.draw_person(gl, &f.look, f.pos, f.face, t, f.fade, f.id as f32);
+            // A sign that they have something to say: three dots, or one gold one when you are owed a word.
+            let owed = sim.quests.of_giver(f.giver).map_or(false, |q| sim.quests.stage[q] == crate::quests::Stage::Return);
+            if (!f.talked || owed) && !f.leaving && sim.talk.is_none() {
+                let top = f.pos + Vec3::Y * (f.look.height + 0.9);
+                let c = if owed { [1.0, 0.85, 0.3] } else { f.look.glow };
+                g.set_fog_cap(gl, 0.5);
+                for k in 0..3 {
+                    g.draw(gl, Mesh::Sphere, &xform(top + Vec3::new((k as f32 - 1.0) * 0.3, 0.1 * (t * 4.0 + k as f32).sin(), 0.0), Vec3::splat(0.15)), &Look::glow(c, 1.4));
+                }
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
+        if let Some(w) = sim.walker.as_ref().filter(|w| w.alpha() > 0.01) {
+            self.draw_person(gl, &w.look, w.pos, w.face, t, w.alpha() * 0.85, w.id as f32 + 3.0);
+        }
+    }
+
+    /// A person: a robe cut to how they carry themselves, a head, arms, the tool of their
+    /// trade, and a soft glow of their weight's colour.
+    fn draw_person(&self, gl: &glow::Context, l: &crate::meet::Look, at: Vec3, face: f32, t: f32, alpha: f32, seed: f32) {
+        use crate::meet::Prop;
+        let g = &self.gfx;
+        let kit = crate::models::Kit { g, gl };
+        let fwd = Vec3::new(face.sin(), 0.0, face.cos());
+        let side = Vec3::new(fwd.z, 0.0, -fwd.x);
+        let tremble = if l.tremor > 0.0 { Vec3::new((t * 37.0 + seed).sin(), 0.0, (t * 31.0).cos()) * 0.025 } else { Vec3::ZERO };
+        let p = at + tremble;
+        let breathe = 1.0 + 0.025 * (t * 1.5 + seed).sin();
+        let (h, w) = (l.height, l.width);
+        let cloth = l.body;
+        let light = mix(cloth, [1.0, 0.95, 0.9], 0.35);
+        let skin = [0.88, 0.76, 0.66];
+        let dark = scale3(cloth, 0.35);
+        let fading = alpha < 0.99;
+        g.set_fog_cap(gl, 0.5);
+        g.set_blend(gl, true);
+        // Their glow, and the ring it makes on the floor.
+        g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * h * 0.55, Vec3::new(2.4 * w, h * 1.25, 2.4 * w)), &Look::glow(l.glow, 0.5).alpha(0.07 * alpha));
+        g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.x, 0.05, p.z), Vec3::new(2.4, 2.4, 0.1), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(l.glow, 0.8).alpha(0.4 * alpha));
+        g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, 0.03, p.z), Vec3::new(1.2, 0.02, 1.2)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.35 * alpha));
+        g.set_blend(gl, fading);
+        let top = p + Vec3::Y * h * 0.84;
+        let lean = fwd * l.stoop * 0.55;
+        // The robe, shoulders, head.
+        g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * h * 0.42 + lean * 0.3 * 0.0, Vec3::new(0.95 * w * breathe, h * 0.84, 0.95 * w * breathe), face, 0.0, 0.0), &Look::flat(cloth).alpha(alpha));
+        g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * h * 0.74 + lean * 0.6, Vec3::new(0.95 * w, 0.42, 0.62 * w), face, 0.0, 0.0), &Look::flat(light).alpha(alpha));
+        let head = top + Vec3::Y * 0.28 + lean;
+        g.draw(gl, Mesh::Sphere, &xform(head, Vec3::splat(0.56)), &Look::flat(skin).alpha(alpha));
+        // Hair or a hood, so each has a silhouette of their own.
+        let hair = mix(dark, l.glow, 0.15);
+        g.draw(gl, Mesh::Sphere, &xform(head + Vec3::Y * 0.1 - fwd * 0.07, Vec3::new(0.6, 0.42, 0.6)), &Look::flat(hair).alpha(alpha));
+        for s in [-1.0f32, 1.0] {
+            let eye = head + fwd * 0.23 + side * 0.11 * s + Vec3::Y * 0.02;
+            if l.glow[2] > 0.99 && cloth[2] < 0.6 && cloth[0] < 0.3 {
+                g.draw(gl, Mesh::Sphere, &xform(eye, Vec3::splat(0.09)), &Look::glow([0.95, 0.95, 1.0], 1.6).alpha(alpha));
+            } else {
+                g.draw(gl, Mesh::Sphere, &xform(eye, Vec3::splat(0.06)), &Look::flat([0.08, 0.06, 0.1]).alpha(alpha));
+            }
+        }
+        // Arms: one at the side, one holding the tool of their trade.
+        let shoulder_l = p + Vec3::Y * h * 0.72 + lean * 0.6 - side * 0.5 * w;
+        let shoulder_r = p + Vec3::Y * h * 0.72 + lean * 0.6 + side * 0.5 * w;
+        let hand_l = p + Vec3::Y * h * 0.42 + fwd * 0.2 - side * 0.62 * w + lean * 0.5;
+        let hand_r = p + Vec3::Y * h * 0.5 + fwd * 0.55 + side * 0.5 * w;
+        kit.limb(Mesh::Cylinder, shoulder_l, hand_l, 0.07, &Look::flat(light).alpha(alpha));
+        kit.limb(Mesh::Cylinder, shoulder_r, hand_r, 0.07, &Look::flat(light).alpha(alpha));
+        for hnd in [hand_l, hand_r] {
+            g.draw(gl, Mesh::Sphere, &xform(hnd, Vec3::splat(0.17)), &Look::flat(skin).alpha(alpha));
+        }
+        // The tool of their trade.
+        let warm = [1.0, 0.85, 0.55];
+        match l.prop {
+            Prop::Lantern => {
+                g.draw(gl, Mesh::Cylinder, &xform(hand_r - Vec3::Y * 0.2, Vec3::new(0.2, 0.28, 0.2)), &Look::flat(dark).alpha(alpha));
+                g.draw(gl, Mesh::Sphere, &xform(hand_r - Vec3::Y * 0.2, Vec3::splat(0.22)), &Look::glow(warm, 1.6).alpha(alpha));
+            }
+            Prop::Book => g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.08, Vec3::new(0.34, 0.07, 0.44), face, 0.25, 0.0), &Look::flat([0.55, 0.3, 0.25]).alpha(alpha)),
+            Prop::Tray => {
+                g.draw(gl, Mesh::Cylinder, &xform(hand_r + Vec3::Y * 0.05, Vec3::new(0.7, 0.04, 0.7)), &Look::flat([0.75, 0.75, 0.78]).alpha(alpha));
+                g.draw(gl, Mesh::Sphere, &xform(hand_r + Vec3::Y * 0.2, Vec3::splat(0.2)), &Look::flat([0.95, 0.9, 0.85]).alpha(alpha));
+            }
+            Prop::Tool => {
+                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.35, hand_r + Vec3::Y * 0.35, 0.035, &Look::flat([0.5, 0.35, 0.2]).alpha(alpha));
+                g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.38, Vec3::new(0.3, 0.12, 0.1), face, 0.0, 0.0), &Look::flat([0.7, 0.72, 0.75]).alpha(alpha));
+            }
+            Prop::Flowers => {
+                for k in 0..3 {
+                    let o = (k as f32 - 1.0) * 0.1;
+                    kit.limb(Mesh::Cylinder, hand_r, hand_r + Vec3::new(0.0, 0.5, 0.0) + side * o * 2.0, 0.02, &Look::flat([0.3, 0.55, 0.3]).alpha(alpha));
+                    g.draw(gl, Mesh::Sphere, &xform(hand_r + Vec3::new(0.0, 0.55, 0.0) + side * o * 2.0, Vec3::splat(0.16)), &Look::glow([[1.0, 0.6, 0.7], [1.0, 0.85, 0.4], [0.9, 0.7, 1.0]][k], 0.7).alpha(alpha));
+                }
+            }
+            Prop::Satchel => {
+                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * h * 0.38 + side * 0.62 * w, Vec3::new(0.2, 0.42, 0.5), face, 0.0, 0.0), &Look::flat([0.5, 0.38, 0.25]).alpha(alpha));
+                kit.limb(Mesh::Cylinder, shoulder_r, p + Vec3::Y * h * 0.5 + side * 0.62 * w, 0.03, &Look::flat(dark).alpha(alpha));
+            }
+            Prop::Headset => {
+                g.draw(gl, Mesh::Torus, &xform_rot(head + Vec3::Y * 0.12, Vec3::new(0.75, 0.75, 0.12), face, 0.0, 0.0), &Look::flat([0.2, 0.2, 0.25]).alpha(alpha));
+                g.draw(gl, Mesh::Sphere, &xform(head + fwd * 0.18 - side * 0.12 - Vec3::Y * 0.12, Vec3::splat(0.07)), &Look::glow([0.5, 1.0, 0.8], 1.2).alpha(alpha));
+            }
+            Prop::Clipboard => g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.12, Vec3::new(0.34, 0.46, 0.04), face, 0.0, 0.0), &Look::flat([0.85, 0.82, 0.7]).alpha(alpha)),
+            Prop::Bucket => {
+                g.draw(gl, Mesh::Cylinder, &xform(hand_r - Vec3::Y * 0.3, Vec3::new(0.34, 0.34, 0.34)), &Look::flat([0.4, 0.55, 0.65]).alpha(alpha));
+                g.draw(gl, Mesh::Torus, &xform_rot(hand_r - Vec3::Y * 0.1, Vec3::new(0.34, 0.34, 0.05), face, 0.0, 0.0), &Look::flat([0.6, 0.6, 0.62]).alpha(alpha));
+            }
+            Prop::Instrument => {
+                g.draw(gl, Mesh::Sphere, &xform_rot(hand_r - Vec3::Y * 0.15, Vec3::new(0.34, 0.42, 0.12), face, 0.0, 0.0), &Look::flat([0.7, 0.42, 0.2]).alpha(alpha));
+                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.1, hand_r + Vec3::Y * 0.7 + side * 0.1, 0.03, &Look::flat([0.4, 0.28, 0.18]).alpha(alpha));
+            }
+            Prop::Brush => {
+                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.2, hand_r + Vec3::Y * 0.4, 0.03, &Look::flat([0.45, 0.35, 0.25]).alpha(alpha));
+                g.draw(gl, Mesh::Cone, &xform(hand_r + Vec3::Y * 0.5, Vec3::new(0.1, 0.2, 0.1)), &Look::glow(l.glow, 1.0).alpha(alpha));
+            }
+        }
+        // How they carry the weight (a hint, never a label).
+        g.set_blend(gl, true);
+        let w_acc = l.glow;
+        match (l.tremor > 0.0, l.stoop > 0.25, l.width > 1.2, l.height < 2.1, cloth[2] < 0.56 && cloth[0] < 0.3, cloth[0] > 0.6 && cloth[1] < 0.45) {
+            // Anxiety: quick sparks round them.
+            (true, ..) => {
+                for k in 0..4 {
+                    let a = k as f32 * 1.57 + t * 5.0;
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::new(a.cos() * 0.9, h * 0.6 + (t * 7.0 + k as f32).sin() * 0.15, a.sin() * 0.9), Vec3::splat(0.07), t * 4.0, 0.0, 0.0), &Look::glow(w_acc, 1.6).alpha(0.8 * alpha));
+                }
+            }
+            // Guilt: a stone on a cord.
+            (_, true, ..) => {
+                kit.limb(Mesh::Cylinder, top + lean, p + Vec3::Y * h * 0.52 + fwd * 0.35 + lean, 0.015, &Look::flat(dark).alpha(alpha));
+                g.draw(gl, Mesh::Gem, &xform(p + Vec3::Y * h * 0.48 + fwd * 0.38 + lean, Vec3::splat(0.2)), &Look::flat([0.25, 0.22, 0.3]).alpha(alpha));
+            }
+            // Pressure: a stack balanced overhead.
+            (_, _, true, ..) => {
+                for k in 0..3 {
+                    let wob = (t * 1.3 + k as f32).sin() * 0.03 * (k as f32 + 1.0);
+                    g.draw(gl, Mesh::Cube, &xform_rot(head + Vec3::new(wob, 0.55 + k as f32 * 0.2, 0.0), Vec3::new(0.5 - k as f32 * 0.06, 0.18, 0.4), face + wob * 3.0, 0.0, 0.0), &Look::glow(mix(w_acc, [1.0, 1.0, 1.0], 0.3), 0.5).alpha(alpha));
+                }
+            }
+            // Loneliness: a second glass of light beside them, set for no one.
+            (_, _, _, true, ..) => {
+                let seat = p + side * 1.7 + fwd * 0.2;
+                g.draw(gl, Mesh::Cylinder, &xform(seat + Vec3::Y * 0.5, Vec3::new(0.7, 0.05, 0.7)), &Look::glow(w_acc, 0.5).alpha(0.35 * alpha));
+                g.draw(gl, Mesh::Cylinder, &xform(seat + Vec3::Y * 0.25, Vec3::new(0.1, 0.5, 0.1)), &Look::glow(w_acc, 0.5).alpha(0.3 * alpha));
+            }
+            // Insomnia: a thin moon turning near the head, and stars.
+            (_, _, _, _, true, _) => {
+                g.draw(gl, Mesh::Torus, &xform_rot(head + Vec3::new(0.0, 0.9, 0.0), Vec3::new(0.7, 0.7, 0.07), t * 0.6, 0.5, 0.0), &Look::glow([0.9, 0.92, 1.0], 1.3).alpha(0.9 * alpha));
+                for k in 0..4 {
+                    let a = k as f32 * 1.6 + t * 0.4;
+                    g.draw(gl, Mesh::Octahedron, &xform_rot(head + Vec3::new(a.cos() * 0.9, 0.5 + 0.4 * (a * 2.0).sin(), a.sin() * 0.9), Vec3::splat(0.08), t, 0.0, 0.0), &Look::glow([0.9, 0.92, 1.0], 1.6).alpha(0.8 * alpha));
+                }
+            }
+            // Heartbreak: a gem, split in two, held apart at the chest.
+            (_, _, _, _, _, true) => {
+                for sgn in [-1.0f32, 1.0] {
+                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * h * 0.58 + fwd * 0.6 + side * 0.14 * sgn, Vec3::new(0.16, 0.26, 0.16), t * 0.5 * sgn, 0.0, 0.3 * sgn), &Look::glow(w_acc, 1.4).alpha(alpha));
+                }
+            }
+            // Grief and burnout: small things falling, cold and warm.
+            _ => {
+                for k in 0..4 {
+                    let fall = (t * 0.45 + k as f32 * 0.27 + seed) % 1.0;
+                    let a = k as f32 * 1.9 + seed;
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(a.cos() * 0.55, h * 0.95 - fall * h * 0.9, a.sin() * 0.55), Vec3::splat(0.07)), &Look::glow(w_acc, 1.5).alpha((1.0 - fall) * alpha));
+                }
+            }
+        }
+        // Motes rising from them.
+        for k in 0..5 {
+            let kf = k as f32;
+            let rise = (t * 0.35 + kf * 0.2 + seed * 0.1) % 1.0;
+            let an = kf * 1.9 + t * 0.4;
+            g.draw(gl, Mesh::Octahedron, &xform_rot(p + Vec3::new(an.cos() * 0.8 * (1.0 - rise * 0.4), 0.3 + rise * h * 1.3, an.sin() * 0.8 * (1.0 - rise * 0.4)), Vec3::splat(0.06), t * 3.0 + kf, 0.4, 0.0), &Look::glow(l.glow, 1.4).alpha(0.65 * (1.0 - rise) * alpha));
+        }
+        g.set_blend(gl, false);
         g.set_fog_cap(gl, 1.0);
     }
 
