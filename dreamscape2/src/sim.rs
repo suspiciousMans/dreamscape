@@ -197,6 +197,8 @@ pub enum Ev {
     WagerLost,
     /// You touched the dream's note.
     Note,
+    /// You picked up a sealed packet.
+    Packet,
     /// A shard piece; the last one breaks the seal.
     Piece,
     /// The dream turns.
@@ -530,6 +532,11 @@ pub struct Sim {
     /// The note this dream holds, and whether you have read it.
     pub note_at: Option<Pos>,
     pub note_taken: bool,
+    /// A sealed card packet lying in this dream, and whether you hold it.
+    pub packet_at: Option<Pos>,
+    pub packet_taken: bool,
+    /// Seconds before a packet you could not carry can be touched again.
+    pub packet_refused: f32,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -654,7 +661,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -3163,6 +3170,13 @@ impl Sim {
                 self.note_taken = true;
                 self.p.lucid.notice(0.3);
                 self.events.push(Ev::Note);
+            }
+        }
+        self.packet_refused = (self.packet_refused - dt).max(0.0);
+        if let (Some(c), false) = (self.packet_at, self.packet_taken) {
+            if ground && self.plane == 0 && self.packet_refused <= 0.0 && near(c, 1.3) {
+                self.packet_taken = true;
+                self.events.push(Ev::Packet);
             }
         }
         for i in 0..self.caches_open.len() {

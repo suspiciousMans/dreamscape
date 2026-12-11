@@ -876,8 +876,7 @@ pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     line("the run", format!("+{}", rep.run_dust), ink);
     line("dreams you forgot, as dust", format!("+{}", rep.card_dust), ink);
     line("TOTAL DUST", format!("+{}", rep.dust), GOLD);
-    let cards = rep.flips.iter().filter(|x| x.1.is_some()).count();
-    line("dreams remembered", format!("{cards} / {}", rep.flips.len()), CYAN);
+    line("packs waiting", format!("{}", f.offers.len()), CYAN);
     y += 12.0 * u;
     for id in &rep.new_achievements {
         if let Some(ac) = ACHIEVEMENTS.iter().find(|a| a.id == *id) {
@@ -885,49 +884,15 @@ pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             y += 26.0 * u;
         }
     }
-    text(p, Pos2::new(m.w * 0.5, m.h - 60.0 * u), Align2::CENTER_BOTTOM, if (t * 2.0) as i32 % 2 == 0 { "ENTER: turn over your dreams" } else { "" }, 26.0 * u, a(PAPER, 0.9));
+    text(p, Pos2::new(m.w * 0.5, m.h - 60.0 * u), Align2::CENTER_BOTTOM, if (t * 2.0) as i32 % 2 == 0 { "ENTER: to the packs" } else { "" }, 26.0 * u, a(PAPER, 0.9));
 }
 
 pub fn draw_cards(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
-    let Some(rep) = f.report.as_ref() else { return };
-    let u = m.u;
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.85));
-    text(p, Pos2::new(m.w * 0.5, 36.0 * u), Align2::CENTER_TOP, "YOUR DREAMS, FACE DOWN", 34.0 * u, ink(f));
-    let n = rep.flips.len();
-    let per_row = 6usize;
-    let cw = 150.0 * u;
-    let ch = 200.0 * u;
-    for (i, (name, card)) in rep.flips.iter().enumerate() {
-        let row = i / per_row;
-        let col = i % per_row;
-        let in_row = (n - row * per_row).min(per_row);
-        let x = m.w * 0.5 - (in_row as f32 * (cw + 14.0 * u) - 14.0 * u) * 0.5 + col as f32 * (cw + 14.0 * u);
-        let y = 100.0 * u + row as f32 * (ch + 16.0 * u);
-        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cw, ch));
-        if i < f.reveal {
-            match card {
-                Some(c) => {
-                    let col = card_color(c.rarity);
-                    panel(p, r, col, u);
-                    wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 12.0 * u, name, 18.0 * u, PAPER);
-                    text(p, r.center() + Vec2::new(0.0, -6.0 * u), Align2::CENTER_CENTER, c.theme.spec().name, 18.0 * u, a(rgb(c.theme.spec().accent), 1.0));
-                    text(p, r.center() + Vec2::new(0.0, 20.0 * u), Align2::CENTER_CENTER, c.rarity.name(), 20.0 * u, col);
-                    text(p, r.left_bottom() + Vec2::new(10.0 * u, -8.0 * u), Align2::LEFT_BOTTOM, &format!("DREAD {}", c.dread), 18.0 * u, RED);
-                    text(p, r.right_bottom() + Vec2::new(-10.0 * u, -8.0 * u), Align2::RIGHT_BOTTOM, &format!("DRIFT {}", c.drift), 18.0 * u, CYAN);
-                }
-                None => {
-                    p.rect_stroke(r, 2.0, Stroke::new(1.0, a(DIM, 0.4)));
-                    wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 12.0 * u, name, 18.0 * u, a(DIM, 0.7));
-                    text(p, r.center() + Vec2::new(0.0, 8.0 * u), Align2::CENTER_CENTER, "faded into dust", 20.0 * u, a(DIM, 0.9));
-                }
-            }
-        } else {
-            panel(p, r, a(ink(f), 0.4), u);
-            text(p, r.center(), Align2::CENTER_CENTER, "?", 56.0 * u, a(ink(f), 0.5));
-        }
-    }
-    let msg = if f.reveal < n { "ENTER: flip" } else { "ENTER: back to the menu" };
-    text(p, Pos2::new(m.w * 0.5, m.h - 40.0 * u), Align2::CENTER_BOTTOM, msg, 26.0 * u, a(PAPER, if (t * 2.0) as i32 % 2 == 0 { 0.9 } else { 0.6 }));
+    crate::pack_ui::draw_opening(p, m, f, t)
+}
+
+pub fn draw_packs(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    crate::pack_ui::draw_packs(p, m, f, t)
 }
 
 // ------------------------------------------------------------------ meta screens

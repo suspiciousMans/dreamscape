@@ -753,6 +753,7 @@ impl AudioOut {
                 Ev::Cache(_) => "buy",
                 Ev::Token => "calm",
                 Ev::Note => "calm",
+                Ev::Packet => "buy",
                 Ev::Wish => "shard",
                 Ev::District(_) => "descend",
                 Ev::Lantern => "ward",
