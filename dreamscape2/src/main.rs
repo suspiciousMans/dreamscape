@@ -26,6 +26,7 @@ mod run;
 mod seedcode;
 mod shapes;
 mod shop;
+mod story;
 mod scene;
 mod sim;
 mod turns;
@@ -707,6 +708,11 @@ impl Dreamscape {
                     }
                 }
             }
+            Screen::Note => {
+                if f.screen_t > 0.7 && (n.ok || n.back || ctx.input.button_just_pressed(dust_engine::sdl2::mouse::MouseButton::Left)) {
+                    f.close_note();
+                }
+            }
             Screen::Playing => {}
         }
     }
@@ -729,7 +735,35 @@ impl Dreamscape {
         match which {
             "title" => {}
             "play" | "pick" | "moth" | "event" | "wake" | "summary" | "cards" | "pause" | "nightmare" => {
+                // Debug: you have already read this many of your own notes (so the next is yours).
+                if let Some(n) = std::env::var("DREAMSCAPE_OWN").ok().and_then(|v| v.parse::<u32>().ok()) {
+                    for k in 0..n.min(12) {
+                        f.save.lore.found(0, k);
+                    }
+                    f.save.lore.dry = 2;
+                }
                 f.start_run(self.opts.long, self.opts.asc, false, Some(seed.unwrap_or(7)));
+                // Debug: stand this many cells' worth of steps from the dream's note.
+                if let Some(d) = std::env::var("DREAMSCAPE_NOTE_NEAR").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        if let Some(t) = sim.story_target() {
+                            let g = &sim.dream.grid;
+                            let (cx, cz) = crate::sim::cell_of(t.x, t.z);
+                            let mut best = (cx, cz);
+                            'f: for r in (if d <= 0.0 { 7 } else { 1 })..6 {
+                                for (dx, dz) in [(0, r), (r, 0), (-r, 0), (0, -r)] {
+                                    if g.floor(cx + dx, cz + dz) && ((dx * dx + dz * dz) as f32).sqrt() * crate::dream::CELL >= d {
+                                        best = (cx + dx, cz + dz);
+                                        break 'f;
+                                    }
+                                }
+                            }
+                            let (x, z) = Dream::center((best.0 as usize, best.1 as usize));
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                            sim.p.dir = dust_engine::glam::Vec2::new(t.x - x, t.z - z).normalize_or_zero();
+                        }
+                    }
+                }
                 if let Ok(v) = std::env::var("DREAMSCAPE_NEAR_NPC") {
                     if let Some(sim) = f.sim.as_mut() {
                         let k: usize = v.parse().unwrap_or(0);
@@ -971,7 +1005,7 @@ impl Game for Dreamscape {
             }
             if self.flow.screen == Screen::Playing {
                 self.bot = Bot::new(true);
-                if self.last_screen != Screen::Pause && self.last_screen != Screen::Help && self.last_screen != Screen::Settings {
+                if self.last_screen != Screen::Pause && self.last_screen != Screen::Note && self.last_screen != Screen::Help && self.last_screen != Screen::Settings {
                     self.snap_cam = true;
                 }
             }
@@ -1223,7 +1257,18 @@ impl Game for Dreamscape {
             }
             match flow.screen {
                 Screen::Title => ui::draw_title(&p, &m, flow, wall),
-                Screen::Playing => ui::draw_hud(&p, &m, flow, wall),
+                Screen::Playing => {
+                    ui::draw_hud(&p, &m, flow, wall);
+                    if let Some(c) = &flow.chapter {
+                        story::draw_chapter(&p, &m, c);
+                    }
+                }
+                Screen::Note => {
+                    ui::draw_hud(&p, &m, flow, wall);
+                    if let Some(r) = &flow.reading {
+                        story::draw_reading(&p, &m, r, flow.screen_t);
+                    }
+                }
                 Screen::Pick => {
                     ui::draw_hud(&p, &m, flow, wall);
                     ui::draw_pick(&p, &m, flow, wall);

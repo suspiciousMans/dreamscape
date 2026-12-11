@@ -401,7 +401,8 @@ pub fn add_planes(d: &mut Dream, rng: &mut Rng) {
         if kinds.is_empty() {
             continue;
         }
-        let n_foe = (d.spawns.len() / 4).clamp(1, 4);
+        // Other sides are quiet places; only the tenser dreams keep a dweller or two.
+        let n_foe = if d.theme.is_gentle() { 0 } else { (d.spawns.len() / 6).clamp(0, 2) };
         for _ in 0..n_foe {
             let Some(c) = pick(&mut taken) else { break };
             let kind = *rng.pick(&kinds);

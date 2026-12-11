@@ -2025,6 +2025,23 @@ impl Scene {
             g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(1.1), t * 1.6 + i as f32, 0.3 + 0.3 * (t + i as f32).sin(), 0.0), &Look::glow(spec.accent, 1.4));
             g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(0.3)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 1.6));
         }
+        // The dream's note: a folded page, glowing, floating over a ring of light.
+        if let (Some(c), false) = (sim.note_at, sim.note_taken) {
+            if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
+                let cream = [1.0, 0.93, 0.7];
+                let bob = 0.12 * (t * 2.2).sin();
+                let p = at(c, 1.15 + bob);
+                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.9, 0.06, 1.2), t * 0.6, 0.2, 0.1), &Look::glow([0.95, 0.86, 0.62], 0.45));
+                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.04, Vec3::new(0.84, 0.03, 0.55), t * 0.6, 0.2, 0.1), &Look::glow([0.85, 0.7, 0.4], 0.5));
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.55 + 0.1 * (t * 3.0).sin()), Vec3::splat(0.14)), &Look::glow([1.0, 1.0, 0.85], 1.8));
+                g.set_fog_cap(gl, 0.3);
+                g.set_blend(gl, true);
+                g.draw(gl, Mesh::Cylinder, &xform(at(c, 9.0), Vec3::new(0.3, 18.0, 0.3)), &Look::glow(cream, 1.0).alpha(0.35));
+                g.draw(gl, Mesh::Torus, &xform_rot(at(c, 0.06), Vec3::new(1.7 + 0.15 * (t * 2.0).sin(), 1.7, 0.14), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(cream, 1.1).alpha(0.7));
+                g.set_blend(gl, false);
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
         // Errands: the next mark of each, and a sign over anyone with something to say.
         for (q, pl, c) in sim.quests.targets(&sim.givers) {
             let (show, dy, ghost) = self.place(sim, pl as usize);
