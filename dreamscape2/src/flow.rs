@@ -81,6 +81,8 @@ pub struct Flow {
     pub store_cursor: usize,
     pub page: usize,
     pub dream_clock: f32,
+    /// TAB held: show the full objective list.
+    pub show_list: bool,
     pub screen_t: f32,
     pub quit: bool,
     pub notices: Vec<String>,
@@ -119,7 +121,7 @@ impl Flow {
         Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
-            date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
+            date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
             chosen_next: None, last_rating: None,
         }
@@ -143,6 +145,8 @@ impl Flow {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, sub: impl Into<String>, secs: f32) {
+        // Banners are brief: they say it and get out of the way.
+        let secs = (secs * 0.65).max(1.2);
         self.toasts.push(Toast { text: text.into(), sub: sub.into(), left: secs, total: secs });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);

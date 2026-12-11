@@ -174,7 +174,7 @@ impl Dreamscape {
             view: Vec2::new(0.0, -1.0),
             jump: i.just_pressed(K::Space) || pad(Pad::A),
             strike: i.just_pressed(K::F) || pad(Pad::B),
-            shift: i.just_pressed(K::Q) || i.just_pressed(K::Tab) || pad(Pad::RightStick),
+            shift: i.just_pressed(K::Q) || pad(Pad::RightStick),
             talk: i.just_pressed(K::T) || i.just_pressed(K::Return) || pad(Pad::DPadUp),
             ability: [
                 i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || i.just_pressed(K::Num1) || pad(Pad::X) || pad(Pad::LeftShoulder),
@@ -987,6 +987,7 @@ impl Game for Dreamscape {
             if ctx.input.just_pressed(K::F2) {
                 self.cam.overhead = !self.cam.overhead;
             }
+            self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();
             let inp = if self.opts.autopilot || (shot && self.opts.screen.as_deref() == Some("play") && std::env::var("DREAMSCAPE_BOT").is_ok()) {
                 self.bot.act(self.flow.sim.as_ref().unwrap(), dt)
             } else if shot {
