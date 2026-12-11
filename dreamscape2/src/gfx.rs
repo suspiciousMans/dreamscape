@@ -152,7 +152,7 @@ pub fn torus_mesh(major_seg: u32, minor_seg: u32, major: f32, minor: f32) -> Mes
     MeshData { vertices, indices }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mesh {
     Cube,
     Sphere,

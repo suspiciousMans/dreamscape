@@ -37,6 +37,8 @@ pub enum Screen {
     Journal,
     /// Photo mode: the dream stilled, the camera yours.
     Photo,
+    /// The last conversation, with the shadow, before the ending.
+    Shadow,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +142,23 @@ pub struct Flow {
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
     pub last_rating: Option<(&'static str, i32)>,
+    /// The eye's one-off hint (the calm key, the shadow...) and how long it stays up.
+    pub eye_hint: Option<(String, f32)>,
+    /// The talk with the shadow, when it is on.
+    pub shadow_talk: Option<ShadowTalk>,
+    /// Debug (screenshots): pretend the save's place is this one.
+    pub debug_place: Option<usize>,
+}
+
+/// The last conversation: the dust-engine dialogue runner over a story built from you.
+pub struct ShadowTalk {
+    pub story: dust_engine::dialogue::Story,
+    pub flags: dust_engine::dialogue::Flags,
+    pub runner: dust_engine::dialogue::Runner,
+    /// Which of `lore::SHADOW_BEATS` is playing.
+    pub beat: usize,
+    /// The dream already ended (you walked out first); only the ending is left.
+    pub dream_over: bool,
 }
 
 impl Flow {
@@ -154,7 +173,7 @@ impl Flow {
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false,
-            chosen_next: None, last_rating: None,
+            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, debug_place: None,
         }
     }
 
@@ -301,9 +320,18 @@ impl Flow {
         let depth = run.depth;
         let nightmare = Run::is_nightmare_depth(depth);
         let mut r = Rng::new(run.dream_seed() ^ 0xD1CE);
-        let twists = run.roll_twists(&mut r, depth);
+        // The dream that ends the story is the place itself.
+        let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
+        let final_dream = matches!(pending, Some((0, k)) if k + 1 == crate::lore::notes_for(0));
+        let mut twists = run.roll_twists(&mut r, depth);
+        if final_dream {
+            twists.clear();
+        }
         let swarm = twists.contains(&Twist::Swarm);
-        let dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        let mut dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        let place_idx = self.debug_place.unwrap_or_else(|| crate::place::index_of_save(self.save.lore.save_seed));
+        let your_place = &crate::place::INFOS[place_idx];
+        let room = final_dream.then(|| crate::place::make_final(&mut dream, your_place));
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
@@ -319,7 +347,7 @@ impl Flow {
         for s in &sim.dream.spawns {
             self.save.booklet.note_foe(s.kind);
         }
-        let discovered = self.save.booklet.seen_dream(theme).is_none();
+        let discovered = self.save.booklet.seen_dream(theme).is_none() && !final_dream;
         self.save.booklet.note_dream(theme, depth);
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
@@ -332,9 +360,41 @@ impl Flow {
             self.last_stage = None;
         }
         let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
-        if pending.is_some() {
-            sim.place_note();
+        let (act, save_seed, dseed) = (self.save.lore.act(), self.save.lore.save_seed, run.dream_seed());
+        if let Some(room) = room {
+            sim.turns.clear();
+            sim.final_room = true;
+            sim.shard_taken = true;
+            sim.note_at = Some(room.note);
+            sim.note_taken = false;
+            sim.place_props = room.props;
+            sim.place_coh = 1.0;
+            sim.shadow = Some(crate::shadow::Shadow::standing(room.shadow, -std::f32::consts::FRAC_PI_2));
+        } else {
+            if pending.is_some() {
+                sim.place_note();
+            }
+            // Pieces of your place, and now and then the shadow, more as the acts go on.
+            sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
+            sim.place_coh = crate::place::coherence(act);
+            if save_seed != 0 && !nightmare && crate::shadow::appears(save_seed, dseed, act) {
+                let beat = sim.note_at.unwrap_or(sim.dream.portal);
+                let route = crate::shadow::route(&sim.dream.grid, &self.save.lore.crumbs, sim.dream.start, beat);
+                if route.len() >= 2 {
+                    sim.shadow = Some(crate::shadow::Shadow::walker(route));
+                }
+            }
         }
+        // What the fears say, in the voice of your own weight.
+        let weight = crate::lore::dreamer(save_seed, 0).weight;
+        let mut fears = vec![crate::lore::fear_line(weight, act).to_string()];
+        let earlier = crate::lore::fear_line(weight, act.saturating_sub(1)).to_string();
+        if !fears.contains(&earlier) {
+            fears.push(earlier);
+        }
+        sim.fears = fears;
+        sim.place_idx = place_idx;
+        self.eye_hint = None;
         self.sim = Some(sim);
         if let Some((0, k)) = pending {
             if k % crate::lore::ACT_LEN == 0 {
@@ -366,7 +426,7 @@ impl Flow {
                 let sky = d.planes.iter().any(|p| p.level == 1);
                 Some(format!("{sides} sides (Q to shift){} · the underworld below", if sky { " · sky islands above" } else { "" }))
             };
-            if !d.nightmare {
+            if !d.nightmare && !final_dream {
                 self.toast(size.name(), what, 4.5);
                 if let Some(l) = layers {
                     self.toast("THIS DREAM HAS MORE THAN ONE PLACE", l, 5.0);
@@ -403,14 +463,24 @@ impl Flow {
     }
 
     /// You touched the dream's note: the game holds still and the page opens.
-    fn read_note(&mut self) {
+    pub fn read_note(&mut self) {
         let Some(run) = self.run.as_ref() else { return };
         let (dseed, depth, theme) = (run.dream_seed(), run.depth, run.theme);
         let Some(found) = self.save.lore.collect(dseed, depth) else { return };
         let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
         let n = crate::lore::note(&d, found.k, theme);
         let own = (found.id == 0).then(|| crate::lore::act_of(found.k));
+        // Read beside a piece of your place, the page carries a line of it.
+        let place = self.sim.as_ref().and_then(|sim| {
+            let near = sim.place_props.iter().any(|p| (crate::place::world(p.cell) - sim.p.pos).length() < 9.0);
+            if sim.final_room {
+                Some(crate::place::INFOS[sim.place_idx].memory.to_string())
+            } else {
+                near.then(|| crate::place::note_line(sim.place_idx, self.save.lore.act()))
+            }
+        });
         self.reading = Some(crate::story::Reading {
+            place,
             title: n.title.clone(),
             body: n.body.clone(),
             from: if found.id == 0 { "you".into() } else { d.name.clone() },
@@ -536,7 +606,35 @@ impl Flow {
                 Ev::AirStep => {}
                 Ev::Hit => run.stats.hits += 1,
                 Ev::Fell => run.stats.falls += 1,
-                Ev::Kill => run.stats.kills += 1,
+                Ev::Kill => {
+                    run.stats.kills += 1;
+                    self.save.lore.struck += 1;
+                }
+                Ev::Listen => {
+                    // They have found it: the hint is done.
+                    self.eye_hint = None;
+                    self.save.lore.seen_once("calm_hint");
+                }
+                Ev::Calmed(_) => {
+                    let heard = self.sim.as_mut().and_then(|s| s.heard.take());
+                    run.dust_bonus += 4;
+                    let nudged = self.save.lore.calmed_one();
+                    let n = self.save.lore.fragments % crate::lore::FRAGMENTS_PER_NUDGE;
+                    let sub = if nudged { "a memory fragment · the next note is closer".to_string() } else { format!("a memory fragment · {n}/{} toward the next note · +4 dust", crate::lore::FRAGMENTS_PER_NUDGE) };
+                    self.toast(heard.map_or("A FEAR, HEARD OUT".to_string(), |l| format!("\u{201c}{l}\u{201d}")), sub, 4.5);
+                }
+                Ev::ShadowSeen => {
+                    self.save.lore.shadow_seen += 1;
+                    if self.save.lore.seen_once("shadow_seen") {
+                        self.toast("A SHAPE, FAR OFF", "it is walking the way you walked.", 4.0);
+                    }
+                }
+                Ev::ShadowGone => {
+                    if self.save.lore.seen_once("shadow_gone") {
+                        self.toast("IT LEFT A TRAIL", "the motes lead where it was going.", 4.0);
+                    }
+                }
+                Ev::ShadowTalk => self.begin_shadow_talk(false),
                 Ev::Ability(_) => run.stats.abilities_used += 1,
                 Ev::Played(slot) => {
                     if let (Some(d), Some(sim)) = (self.deck.as_mut(), self.sim.as_mut()) {
@@ -683,12 +781,102 @@ impl Flow {
         if let Some(run) = self.run.as_mut() {
             run.stats.seconds += dt;
         }
+        self.story_hints(dt);
         self.sync_hand();
         if woke && !reached {
             self.wake_early();
         } else if reached {
             if let Some(sim) = self.sim.as_ref() {
                 self.chosen_next = sim.dream.exits.get(sim.reached_exit).map(|e| e.theme);
+            }
+            self.on_reached();
+        }
+    }
+
+    /// The eye teaches calming the first time a fear is near, and your place announces itself.
+    fn story_hints(&mut self, dt: f32) {
+        if let Some((_, left)) = self.eye_hint.as_mut() {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.eye_hint = None;
+            }
+        }
+        let Some(sim) = self.sim.as_ref() else { return };
+        if self.tutorial.is_none() && self.save.settings.hints && self.eye_hint.is_none() && !self.save.lore.seen.iter().any(|s| s == "calm_hint") {
+            let near = sim.foes.iter().any(|f| !f.dead && f.kind != FoeKind::Sentry && (f.pos - sim.p.pos).length() < 10.0);
+            if near {
+                self.save.lore.seen_once("calm_hint_shown");
+                self.eye_hint = Some(("That one is a fear. Don't strike it: face it, stand still, and HOLD [L] to listen.".to_string(), 9.0));
+            }
+        }
+        // The first time a piece of your place is in sight, each act.
+        let act = self.save.lore.act();
+        let near = sim.place_props.iter().any(|p| (crate::place::world(p.cell) - sim.p.pos).length() < 14.0);
+        if near && !sim.final_room {
+            let key = format!("place_act{act}");
+            if self.save.lore.seen_once(&key) {
+                let name = crate::place::INFOS[sim.place_idx].name;
+                let sub = ["it keeps turning up, bent out of shape.", "more of it. it is starting to hold still.", "nearly whole now. you can almost smell it.", "almost as it is. something waits there."][act.min(3)];
+                self.toast(format!("{}?", name.to_uppercase()), sub, 4.0);
+            }
+        }
+    }
+
+    /// The conversation with the shadow starts. `dream_over`: you walked out first.
+    pub fn begin_shadow_talk(&mut self, dream_over: bool) {
+        use dust_engine::dialogue::Runner;
+        let story = crate::lore::shadow_story(&self.save.lore);
+        let flags = crate::lore::shadow_flags(&self.save.lore);
+        let Some((beat, sc)) = (0..crate::lore::SHADOW_BEATS.len()).find_map(|b| story.find_scene(crate::lore::SHADOW_BEATS[b], &flags, &[], |_| true).map(|i| (b, i))) else {
+            self.finish_shadow_talk(dream_over);
+            return;
+        };
+        self.shadow_talk = Some(ShadowTalk { runner: Runner::start(sc), story, flags, beat, dream_over });
+        self.set_screen(Screen::Shadow);
+    }
+
+    /// One frame of the talk: `confirm` advances, `nav` moves between choices.
+    pub fn shadow_step(&mut self, dt: f32, confirm: bool, nav: i32) {
+        use dust_engine::dialogue::{DialogueEvent, Runner, VoterInput};
+        let Some(t) = self.shadow_talk.as_mut() else { return };
+        let (done, evs) = t.runner.update(dt, &t.story, &mut t.flags, &[VoterInput { confirm, nav }]);
+        for e in evs {
+            match e {
+                DialogueEvent::Blip => self.sfx.push(Sfx::Select),
+                DialogueEvent::Choice { .. } => self.sfx.push(Sfx::Confirm),
+                _ => {}
+            }
+        }
+        if !done {
+            return;
+        }
+        // On to the next beat that has a scene for you.
+        let t = self.shadow_talk.as_mut().unwrap();
+        let next = (t.beat + 1..crate::lore::SHADOW_BEATS.len()).find_map(|b| t.story.find_scene(crate::lore::SHADOW_BEATS[b], &t.flags, &[], |_| true).map(|i| (b, i)));
+        match next {
+            Some((b, sc)) => {
+                t.beat = b;
+                t.runner = Runner::start(sc);
+            }
+            None => {
+                let over = t.dream_over;
+                self.finish_shadow_talk(over);
+            }
+        }
+    }
+
+    fn finish_shadow_talk(&mut self, dream_over: bool) {
+        self.shadow_talk = None;
+        self.save.lore.shadow_spoke = true;
+        self.persist();
+        self.sfx.push(Sfx::Back);
+        if dream_over {
+            self.set_screen(Screen::Ending);
+        } else {
+            // The talk was the climax: the dream ends here, into the ending.
+            self.note_ending = true;
+            if let Some(sim) = self.sim.as_ref() {
+                self.chosen_next = sim.dream.exits.first().map(|e| e.theme);
             }
             self.on_reached();
         }
@@ -709,6 +897,13 @@ impl Flow {
             *e = (*e).max(pct);
         }
         self.last_rating = rating;
+        // Remember where you walked: the shadow of a later dream walks it.
+        if let Some(sim) = self.sim.as_ref() {
+            let c = crate::shadow::export(&sim.crumbs, sim.start_pos());
+            if c.len() >= 4 {
+                self.save.lore.crumbs = c;
+            }
+        }
         if let Some((letter, dust)) = rating {
             if let Some(run) = self.run.as_mut() {
                 run.dust_bonus += dust;
@@ -774,7 +969,10 @@ impl Flow {
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
         self.picks = run.roll_picks(&mut r, nightmare);
         self.picks_after_nightmare = nightmare;
-        if ending {
+        if ending && !self.save.lore.shadow_spoke {
+            // You left before the shadow spoke: it speaks now.
+            self.begin_shadow_talk(true);
+        } else if ending {
             self.set_screen(Screen::Ending);
         } else {
             self.set_screen(Screen::Pick);
@@ -1225,6 +1423,7 @@ impl Flow {
             Screen::Journal => self.set_screen(Screen::Summary),
             Screen::Flashback => self.set_screen(Screen::Note),
             Screen::Note => self.close_note(),
+            Screen::Shadow => self.shadow_step(1.0, true, 0),
             _ => {}
         }
     }
@@ -1265,6 +1464,152 @@ mod tests {
             }
         }
         (f, dreams)
+    }
+
+    // ---- the story's three new strands
+
+    fn story_flow(seed: u64, own: u32) -> Flow {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.lore.save_seed = seed;
+        for k in 0..own {
+            f.save.lore.found(0, k);
+        }
+        f.save.lore.dry = 2;
+        f.start_run(false, 0, false, Some(3));
+        f
+    }
+
+    #[test]
+    fn the_last_note_waits_in_your_place_as_it_really_is() {
+        // Eleven read: the twelfth is the last, and its dream is the place itself.
+        let f = story_flow(7, 11);
+        let sim = f.sim.as_ref().unwrap();
+        assert!(sim.final_room);
+        assert!(sim.foes.is_empty() && sim.npcs.is_empty() && sim.turns.is_empty() && !sim.dream.nightmare);
+        assert_eq!(sim.dream.name, crate::place::of_save(7).title);
+        assert!(sim.note_at.is_some() && !sim.note_taken);
+        assert!(!sim.place_props.is_empty() && sim.place_coh == 1.0);
+        assert!(sim.shadow.as_ref().map_or(false, |s| s.stays), "the last shadow waits for you");
+        // Ten read: an ordinary dream, with its note.
+        let f = story_flow(7, 10);
+        assert!(!f.sim.as_ref().unwrap().final_room);
+        assert!(f.sim.as_ref().unwrap().note_at.is_some());
+    }
+
+    #[test]
+    fn the_place_and_the_shadow_depend_on_the_save_and_the_act() {
+        // Same save, same run: the same place, pieces and shadow.
+        let a = story_flow(21, 3);
+        let b = story_flow(21, 3);
+        let (sa, sb) = (a.sim.as_ref().unwrap(), b.sim.as_ref().unwrap());
+        assert_eq!(sa.place_props, sb.place_props);
+        assert_eq!(sa.shadow.as_ref().map(|s| s.route.clone()), sb.shadow.as_ref().map(|s| s.route.clone()));
+        assert_eq!(sa.fears, sb.fears);
+        // The fears speak in your weight and act.
+        let w = crate::lore::dreamer(21, 0).weight;
+        assert_eq!(sa.fears[0], crate::lore::fear_line(w, 1));
+        assert_eq!(sa.place_coh, crate::place::coherence(1));
+        // Another save has another place.
+        let places: std::collections::HashSet<usize> = (1..40u64).map(crate::place::index_of_save).collect();
+        assert!(places.len() > 5);
+        // Later acts: more of the place.
+        let n = |own| (0..20u64).map(|s| story_flow(100 + s, own).sim.as_ref().unwrap().place_props.len()).sum::<usize>();
+        assert!(n(0) < n(9), "act I {} vs act IV {}", n(0), n(9));
+    }
+
+    #[test]
+    fn walking_out_before_the_shadow_speaks_leads_through_its_talk_into_the_ending() {
+        let mut f = story_flow(7, 11);
+        f.sim.as_mut().unwrap().note_taken = true;
+        f.note_ending = true;
+        f.on_reached();
+        assert_eq!(f.screen, Screen::Shadow, "the talk comes first");
+        let mut n = 0;
+        while f.screen == Screen::Shadow && n < 200 {
+            f.shadow_step(10.0, true, 0);
+            n += 1;
+        }
+        assert_eq!(f.screen, Screen::Ending, "the existing ending follows");
+        assert!(f.save.lore.shadow_spoke);
+        // Once spoken, it is not asked again.
+        f.set_screen(Screen::Playing);
+        f.note_ending = true;
+        f.on_reached();
+        assert_eq!(f.screen, Screen::Ending);
+    }
+
+    #[test]
+    fn speaking_to_the_shadow_in_the_dream_is_the_climax() {
+        let mut f = story_flow(7, 11);
+        f.sim.as_mut().unwrap().note_taken = true;
+        f.begin_shadow_talk(false);
+        assert_eq!(f.screen, Screen::Shadow);
+        let mut n = 0;
+        while f.screen == Screen::Shadow && n < 200 {
+            f.shadow_step(10.0, true, 0);
+            n += 1;
+        }
+        assert_eq!(f.screen, Screen::Ending);
+        assert!(f.save.lore.shadow_spoke);
+        assert!(f.shadow_talk.is_none());
+    }
+
+    #[test]
+    fn calming_pays_in_fragments_and_striking_does_not() {
+        let mut f = story_flow(9, 0);
+        f.save.lore.dry = 0;
+        let sim = f.sim.as_mut().unwrap();
+        sim.foes.clear();
+        sim.debug_foe_near(FoeKind::Pacer);
+        sim.foes[0].to = sim.foes[0].home;
+        let dust = f.run.as_ref().unwrap().dust_bonus;
+        let inp = Input { calm: true, ..Input::default() };
+        for _ in 0..200 {
+            f.update_play(&inp, 1.0 / 60.0);
+        }
+        assert_eq!(f.save.lore.calmed, 1);
+        assert_eq!(f.save.lore.fragments, 1);
+        assert_eq!(f.save.lore.struck, 0);
+        assert_eq!(f.run.as_ref().unwrap().dust_bonus, dust + 4);
+        assert!(f.toasts.iter().any(|t| t.sub.contains("memory fragment")));
+        // A strike counts the other way.
+        let sim = f.sim.as_mut().unwrap();
+        sim.debug_foe_near(FoeKind::Pacer);
+        let at = sim.p.pos + dust_engine::glam::Vec3::new(sim.p.dir.x, 0.0, sim.p.dir.y) * 1.2;
+        let fo = sim.foes.last_mut().unwrap();
+        fo.hp = 1;
+        fo.pos = at;
+        fo.home = at;
+        fo.to = at;
+        f.update_play(&Input { strike: true, ..Input::default() }, 1.0 / 60.0);
+        for _ in 0..30 {
+            f.update_play(&Input::default(), 1.0 / 60.0);
+        }
+        assert_eq!(f.save.lore.struck, 1);
+        assert_eq!(f.save.lore.calmed, 1);
+    }
+
+    #[test]
+    fn the_eye_teaches_calming_once() {
+        let mut f = story_flow(9, 0);
+        f.tutorial = None;
+        f.save.settings.hints = true;
+        let sim = f.sim.as_mut().unwrap();
+        sim.foes.clear();
+        sim.debug_foe_near(FoeKind::Pacer);
+        sim.foes[0].to = sim.foes[0].home;
+        f.update_play(&Input::default(), 1.0 / 60.0);
+        let hint = f.eye_hint.clone().expect("a fear is near: the eye speaks").0;
+        assert!(hint.contains("[L]"));
+        // Doing it clears the hint for good.
+        for _ in 0..200 {
+            f.update_play(&Input { calm: true, ..Input::default() }, 1.0 / 60.0);
+        }
+        assert!(f.eye_hint.is_none());
+        assert!(f.save.lore.seen.iter().any(|s| s == "calm_hint"));
+        f.sim.as_mut().unwrap().debug_foe_near(FoeKind::Pacer);
+        f.update_play(&Input::default(), 1.0 / 60.0);
+        assert!(f.eye_hint.is_none(), "it does not repeat itself");
     }
 
     #[test]

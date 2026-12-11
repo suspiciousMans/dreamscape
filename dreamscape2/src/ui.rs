@@ -234,6 +234,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
         let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
         text(p, r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{more} · {}/{}", tk.line + 1, tk.lines.len()), 14.0 * u, a(ink, 0.6 + 0.3 * (t * 3.0).sin().abs()));
+    } else if sim.shadow_near() {
+        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, "T · speak to the shadow", 20.0 * u, a(Color32::from_rgb(200, 180, 255), 0.6 + 0.35 * (t * 3.0).sin().abs()));
     } else if let Some(i) = sim.npc_near() {
         let n = &sim.npcs[i];
         text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · talk to {}", n.kind.name().to_lowercase()), 18.0 * u, a(ink, 0.85));
@@ -248,7 +250,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     // Near an exit: where it leads.
     if let Some((i, d)) = sim.nearest_exit() {
-        if d < 11.0 && !sim.dream.nightmare {
+        if d < 11.0 && !sim.dream.nightmare && !sim.final_room {
             let e = sim.dream.exits[i];
             let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
             let col = crate::scene::EXIT_COLORS[i % 3];
@@ -272,12 +274,47 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         "You can always jump. You can't always land.",
         "Every dream forgets you a little.",
     ];
+    // Listening: a dial fills, and the fear says its piece.
+    if let Some((i, k)) = sim.listen {
+        let c = Pos2::new(m.w * 0.5, m.h * 0.70);
+        let rad = 24.0 * u;
+        p.circle_filled(c, rad + 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.55));
+        p.circle_stroke(c, rad, Stroke::new(3.0 * u, a(PAPER, 0.2)));
+        let n = 48;
+        let upto = (k * n as f32) as usize;
+        let col = if k > 0.85 { GOLD } else { CYAN };
+        for j in 0..upto {
+            let ang = -std::f32::consts::FRAC_PI_2 + j as f32 / n as f32 * std::f32::consts::TAU;
+            p.circle_filled(c + Vec2::new(ang.cos(), ang.sin()) * rad, 2.6 * u, a(col, 0.95));
+        }
+        text(p, c, Align2::CENTER_CENTER, "L", 16.0 * u, a(col, 0.9));
+        let fear = if sim.fears.is_empty() { "..." } else { sim.fears[i % sim.fears.len()].as_str() };
+        let show = ((k - 0.08) / 0.2).clamp(0.0, 1.0);
+        let w = (m.w * 0.55).min(780.0 * u);
+        let galley = p.layout(format!("\u{201c}{fear}\u{201d}"), FontId::proportional(24.0 * u), a(PAPER, show), w);
+        let sz = galley.size();
+        if show > 0.0 {
+            let top = c.y + rad + 18.0 * u;
+            p.rect_filled(Rect::from_min_size(Pos2::new(c.x - sz.x * 0.5 - 18.0 * u, top - 6.0 * u), sz + Vec2::new(36.0 * u, 12.0 * u)), 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.62 * show));
+            p.galley(Pos2::new(c.x - sz.x * 0.5, top), galley, a(PAPER, show));
+        }
+    } else if sim.foes.iter().any(|fo| !fo.dead && fo.calm > 0.0 && fo.calm < 1.0) {
+        // Half-heard: the ring ebbs.
+    }
     if let Some(tut) = f.tutorial.as_ref() {
         // The tutorial's step stays up until it is done.
         let line = crate::tutorial::prompt(tut.step, sim.mods.abilities.iter().any(|a| a.is_some()));
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
         p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, PAPER);
+    } else if let Some((line, left)) = f.eye_hint.as_ref() {
+        let k = (*left / 0.8).clamp(0.0, 1.0).min(((9.0 - *left) / 0.5).clamp(0.0, 1.0));
+        let w = (m.w * 0.7).min(900.0 * u);
+        let galley = p.layout(line.clone(), FontId::proportional(20.0 * u), a(PAPER, k), w);
+        let sz = galley.size();
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), sz + Vec2::new(40.0 * u, 18.0 * u));
+        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
+        p.galley(r.min + Vec2::new(20.0 * u, 9.0 * u), galley, a(PAPER, k));
     } else if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
         let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
         let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
@@ -307,7 +344,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The first dream shows the keys.
     if run.depth == 1 && f.save.settings.hints && f.dream_clock < 40.0 {
         let k = (1.0 - (f.dream_clock - 34.0).max(0.0) / 6.0).clamp(0.0, 1.0);
-        let keys = ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[F] strike", "[ESC / P] pause"];
+        let keys = ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[L] hold: calm a fear", "[F] strike", "[ESC / P] pause"];
         for (i, l) in keys.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, m.h - 66.0 * u - (keys.len() - 1 - i) as f32 * 20.0 * u), Align2::LEFT_BOTTOM, l, 15.0 * u, a(PAPER, 0.8 * k));
         }
@@ -1248,7 +1285,8 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let lines = [
         ("WASD / arrows / left stick", "move"),
         ("SPACE / A", "jump (again in mid-air with DOUBLE JUMP, FLOAT, or high lucidity)"),
-        ("F / B", "strike. Foes come undone. A touch shakes your lucidity."),
+        ("hold L / pad down", "listen to a fear: stand still facing it and it calms, then dissolves into a memory"),
+        ("F / B", "strike. It works, but fears struck down leave little behind. A touch shakes your lucidity."),
         ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
         ("Q / right stick", "shift sides in a dream with more than one"),
         ("hold TAB", "everything this dream holds"),
@@ -1390,6 +1428,41 @@ pub fn draw_ending(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     }
 }
 
+
+/// The last conversation: the dream behind, the shadow's words and your choices in front.
+pub fn draw_shadow(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let u = m.u;
+    let Some(tk) = f.shadow_talk.as_ref() else { return };
+    let dark = (f.screen_t / 1.2).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(6, 3, 14), 0.42 * dark));
+    let v = tk.runner.view(&tk.story, 1);
+    let shadow_col = Color32::from_rgb(190, 165, 255);
+    let w = (m.w * 0.7).min(980.0 * u);
+    let x0 = (m.w - w) * 0.5;
+    let line: String = v.text.chars().take(v.visible.min(v.text.chars().count())).collect();
+    let is_you = v.speaker == "YOU";
+    let body_h = p.layout(v.text.clone(), FontId::proportional(30.0 * u), PAPER, w - 60.0 * u).size().y;
+    let choices_h = v.choices.len() as f32 * 44.0 * u + if v.choices.is_empty() { 0.0 } else { 20.0 * u };
+    let h = 66.0 * u + body_h + choices_h + 44.0 * u;
+    let r = Rect::from_min_size(Pos2::new(x0, m.h - h - 50.0 * u), Vec2::new(w, h));
+    let k = (f.screen_t / 0.6).clamp(0.0, 1.0);
+    p.rect_filled(r, 6.0 * u, a(Color32::from_rgb(8, 5, 20), 0.88 * k));
+    p.rect_stroke(r, 6.0 * u, Stroke::new(2.0 * u, a(if is_you { GOLD } else { shadow_col }, 0.8 * k)));
+    text(p, r.min + Vec2::new(30.0 * u, 18.0 * u), Align2::LEFT_TOP, &v.speaker, 20.0 * u, a(if is_you { GOLD } else { shadow_col }, k));
+    wrap(p, r.min + Vec2::new(30.0 * u, 52.0 * u), w - 60.0 * u, &line, 30.0 * u, a(PAPER, k));
+    let mut y = r.min.y + 52.0 * u + body_h + 20.0 * u;
+    for (i, c) in v.choices.iter().enumerate() {
+        let on = i == v.cursor;
+        let row = Rect::from_min_size(Pos2::new(r.left() + 24.0 * u, y), Vec2::new(w - 48.0 * u, 38.0 * u));
+        if on {
+            p.rect_filled(row, 4.0 * u, a(shadow_col, 0.18 + 0.06 * (t * 5.0).sin()));
+        }
+        text(p, Pos2::new(row.left() + 14.0 * u, row.center().y), Align2::LEFT_CENTER, &format!("{} {}", if on { ">" } else { " " }, c), 26.0 * u, if on { GOLD } else { a(PAPER, 0.85) });
+        y += 44.0 * u;
+    }
+    let hint = if v.choices.is_empty() { if v.line_done { "ENTER" } else { "ENTER to skip" } } else { "UP / DOWN choose · ENTER" };
+    text(p, r.max - Vec2::new(18.0 * u, 12.0 * u), Align2::RIGHT_BOTTOM, hint, 16.0 * u, a(DIM, 0.9));
+}
 
 /// The full list of what this dream holds (shown while TAB is held, and when paused).
 pub fn objective_rows(sim: &crate::sim::Sim, ink: Color32) -> Vec<(String, Color32)> {

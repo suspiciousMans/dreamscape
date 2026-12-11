@@ -16,6 +16,8 @@ pub struct Reading {
     pub count: String,
     pub act: Option<String>,
     pub eye: String,
+    /// A line from your place, when the note was read beside a piece of it.
+    pub place: Option<String>,
 }
 
 /// A chapter title on its way across the screen.
@@ -102,8 +104,9 @@ pub fn draw_reading(p: &Painter, m: &Metrics, r: &Reading, age: f32) {
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, Color32::from_rgba_unmultiplied(6, 4, 14, (205.0 * fade) as u8));
     let w = (m.w * 0.56).min(940.0 * u).max(420.0 * u);
     let body_h = p.layout(r.body.clone(), FontId::proportional(36.0 * u), Color32::BLACK, w - 108.0 * u).size().y;
+    let place_h = r.place.as_ref().map_or(0.0, |l| p.layout(l.clone(), FontId::proportional(25.0 * u), Color32::BLACK, w - 108.0 * u).size().y + 22.0 * u);
     let head = if r.act.is_some() { 34.0 } else { 0.0 } * u + 44.0 * u + 76.0 * u;
-    let h = (head + body_h + 150.0 * u).min(m.h * 0.8);
+    let h = (head + body_h + place_h + 150.0 * u).min(m.h * 0.86);
     let lift = (1.0 - fade) * 24.0 * u;
     let card = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.46 + lift), Vec2::new(w, h));
     // Shadow, paper, a crease and a strip of tape.
@@ -127,7 +130,11 @@ pub fn draw_reading(p: &Painter, m: &Metrics, r: &Reading, age: f32) {
     y += 70.0 * u;
     let used = wrap(p, Pos2::new(card.left() + pad, y), card.width() - pad * 2.0, &r.body, 36.0 * u, a(ink, fade));
     y += used + 28.0 * u;
-    let _ = y;
+    // Read beside a piece of your place: the page picks up a line of it, in pencil.
+    if let Some(line) = &r.place {
+        p.line_segment([Pos2::new(card.left() + pad, y - 10.0 * u), Pos2::new(card.left() + pad + 90.0 * u, y - 10.0 * u)], Stroke::new(1.5 * u, a(faint, fade)));
+        wrap(p, Pos2::new(card.left() + pad, y), card.width() - pad * 2.0, line, 25.0 * u, a(Color32::from_rgb(96, 84, 150), fade));
+    }
     text(p, Pos2::new(card.right() - pad, card.bottom() - 62.0 * u), Align2::RIGHT_TOP, &format!("— {}", r.from), 28.0 * u, a(ink, fade));
     text(p, Pos2::new(card.left() + pad, card.bottom() - 40.0 * u), Align2::LEFT_TOP, &format!("found on a {}   ·   {}", r.object, r.count), 19.0 * u, a(faint, fade));
     // The eye, under the card.
