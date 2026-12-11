@@ -191,6 +191,18 @@ impl Scene {
             Ev::StrikeHit => self.burst(p, [1.0, 1.0, 0.6], 8, 4.0, 7),
             Ev::Ability(_) => self.burst(p, acc, 16, 3.5, 8),
             Ev::Calm => self.burst(p, [0.6, 0.9, 1.0], 12, 3.0, 9),
+            Ev::Calmed(_) => {
+                // The fear comes undone into pale, warm fragments, rising.
+                if let Some(f) = sim.foes.iter().filter(|f| f.dead && f.calm >= 1.0).max_by(|a, b| a.unravel.total_cmp(&b.unravel)) {
+                    self.burst(f.pos + Vec3::Y * 1.0, [1.0, 0.9, 0.6], 34, 3.5, 40);
+                    self.burst(f.pos + Vec3::Y * 1.4, [0.7, 0.9, 1.0], 18, 2.5, 41);
+                }
+            }
+            Ev::ShadowGone => {
+                if let Some(m) = sim.shadow_motes.first() {
+                    self.burst(m.pos + Vec3::Y * 0.8, [0.6, 0.45, 1.0], 26, 3.0, 42);
+                }
+            }
             Ev::Teleported => self.burst(p, [1.0, 0.6, 1.0], 20, 4.0, 10),
             Ev::Befriend => self.burst(p + Vec3::Y, [1.0, 0.75, 0.9], 12, 2.5, 34),
             Ev::Keepsake => self.burst(p, [0.75, 0.9, 1.0], 26, 4.5, 35),
@@ -231,7 +243,7 @@ impl Scene {
                 };
                 let seed = sim.dream.seed;
                 let data = if sim.dream.planes.is_empty() {
-                    let (wob, roll) = wr(sim.look().style());
+                    let (wob, roll) = if sim.final_room { (0.0, 0.0) } else { wr(sim.look().style()) };
                     vec![Some(crate::ground::build(&sim.dream.grid, seed, wob, roll))]
                 } else {
                     sim.dream.planes.iter().enumerate().map(|(i, p)| {
@@ -299,7 +311,25 @@ impl Scene {
         for m in &sim.motes {
             lights.push((m.pos + Vec3::Y, 4.0, [0.5, 0.8, 1.0]));
         }
-        lights.truncate(12);
+        // The last dream: the room's own ceiling lights, evenly spaced.
+        if sim.final_room {
+            let g = &sim.dream.grid;
+            for x in (3..g.w - 2).step_by(5) {
+                let c = crate::place::world((x, g.h / 2));
+                lights.push((c + Vec3::Y * 3.0, 13.0, [1.0, 0.86, 0.62]));
+            }
+        }
+        // The lamps of your place burn warm.
+        for pp in sim.place_props.iter().filter(|p| p.motif == crate::place::Motif::Lamp) {
+            let at = crate::place::world(pp.cell);
+            if (at - sim.p.pos).length() < 26.0 {
+                lights.push((at + Vec3::Y * 3.2, 9.0, [1.0, 0.82, 0.5]));
+            }
+        }
+        for m in &sim.shadow_motes {
+            lights.push((m.pos + Vec3::Y * 0.6, 2.5, [0.6, 0.45, 1.0]));
+        }
+        lights.truncate(14);
 
         // Every dream folds its own texture a little differently, and now and then wears a stranger one.
         let (pattern, warp, loud) = {
@@ -359,16 +389,21 @@ impl Scene {
         let dk = 1.0 - 0.9 * spot_k;
         g.draw_sky(gl, &frame, scale3(mix(spec.fog, [1.0, 1.0, 1.0], 0.15), dk), scale3(spec.sky_top, dk), if spec.sky { 1.0 } else { 0.4 });
         g.begin_meshes(gl, &frame);
-        self.draw_sky_pieces(gl, sim, &spec, t);
         let (giant_cam, look) = giant_view.unwrap_or((cam.pos, (cam.target - cam.pos).normalize_or_zero()));
-        self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
-        self.draw_fragments(gl, sim, &spec, t);
+        // The last dream is a plain room: no giants, no floating fragments.
+        if !sim.final_room {
+            self.draw_sky_pieces(gl, sim, &spec, t);
+            self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
+            self.draw_fragments(gl, sim, &spec, t);
+        }
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
         self.draw_cells(gl, sim, &spec, t, far, cam.ground_fwd());
         self.draw_props(gl, sim, &spec, t, far);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
+        self.draw_place(gl, sim, &spec, t, far);
+        self.draw_shadow(gl, sim, t);
         self.draw_beings(gl, sim, &spec, t, far);
         if !sim.dream.theme.first_person() {
             self.draw_player(gl, sim, t, settings_motion);
@@ -549,7 +584,16 @@ impl Scene {
                             g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
                         }
                         let low = h < 1.0;
-                        self.draw_wall(gl, style, cx, cz, wx, wz, if low { h } else { h * 0.0 + wall_h(style, cx, cz) }, col, spec, t, breathing);
+                        if sim.final_room {
+                            // The real place: plain, square walls, a skirting board in the accent.
+                            let hh = if low { h } else { 3.4 };
+                            g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, hh * 0.5, wz), Vec3::new(CELL, hh, CELL)), &Look::flat(col));
+                            if !low {
+                                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
+                            }
+                        } else {
+                            self.draw_wall(gl, style, cx, cz, wx, wz, if low { h } else { h * 0.0 + wall_h(style, cx, cz) }, col, spec, t, breathing);
+                        }
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Void => {}
@@ -2168,8 +2212,35 @@ impl Scene {
                 Elite::Big => mix(base, [0.1, 0.0, 0.1], 0.4),
                 Elite::None => base,
             };
-            let col = mix(tint, [1.0, 1.0, 1.0], flash);
+            let col = mix(mix(tint, [1.0, 1.0, 1.0], flash), [0.65, 0.85, 1.0], f.calm.min(1.0) * 0.6);
             let sc = unravel * if f.elite == Elite::Big { 1.45 } else { 1.0 };
+            // Being listened to: a ring on the floor fills with light as the fear is heard out.
+            if !f.dead && f.calm > 0.0 {
+                g.set_blend(gl, true);
+                let n = 28;
+                let rr = f.radius() + 0.9;
+                let lit = (f.calm * n as f32) as usize;
+                for k in 0..n {
+                    let a = k as f32 / n as f32 * TAU - std::f32::consts::FRAC_PI_2;
+                    let q = Vec3::new(f.pos.x + a.cos() * rr, 0.12, f.pos.z + a.sin() * rr);
+                    let on = k < lit;
+                    let c = if f.calm > 0.85 { [1.0, 0.9, 0.55] } else { [0.55, 0.9, 1.0] };
+                    g.draw(gl, Mesh::Cube, &xform_rot(q, Vec3::splat(if on { 0.2 } else { 0.1 }), -a, 0.0, 0.0), &Look::glow(c, if on { 1.8 } else { 0.4 }).alpha(if on { 0.95 } else { 0.35 }));
+                }
+                g.draw(gl, Mesh::Sphere, &xform(f.pos + Vec3::Y * 1.1, Vec3::splat(f.radius() * 2.8 * (0.6 + 0.4 * f.calm))), &Look::glow([0.6, 0.85, 1.0], 0.7).alpha(0.1 + 0.16 * f.calm));
+                g.set_blend(gl, false);
+            }
+            // Coming undone into fragments that rise.
+            if f.dead && f.calm >= 1.0 && f.unravel > 0.0 {
+                g.set_blend(gl, true);
+                let k = 1.0 - (f.unravel / 0.9).clamp(0.0, 1.0);
+                for j in 0..10 {
+                    let a = j as f32 * 0.628 + t * 1.5;
+                    let r = 0.3 + 0.7 * k;
+                    g.draw(gl, Mesh::Octahedron, &xform_rot(f.pos + Vec3::new(a.cos() * r, 0.4 + k * 2.2 + (j % 3) as f32 * 0.3, a.sin() * r), Vec3::splat(0.14 * (1.0 - k)), t * 4.0 + j as f32, 0.0, 0.0), &Look::glow([1.0, 0.92, 0.65], 1.8).alpha(1.0 - k));
+                }
+                g.set_blend(gl, false);
+            }
             let p = f.pos;
             let frozen = sim.freeze > 0.0;
             let look = |c: [f32; 3], e: f32| Look { color: [c[0], c[1], c[2], if frozen { 0.75 } else { 1.0 }], emissive: e, pattern: 0.0, breathe: false };
@@ -2353,6 +2424,96 @@ impl Scene {
                 g.draw(gl, Mesh::Cube, &xform_rot(mid, Vec3::new(2.2, 0.1, 7.0), yaw, 0.0, 0.0), &Look::glow([1.0, 0.2, 0.2], 1.4).alpha(0.4 + 0.3 * (t * 20.0).sin().abs()));
                 g.set_blend(gl, false);
             }
+        }
+    }
+
+    /// Pieces of your place: warped bits of it standing as landmarks, truer with each act.
+    fn draw_place(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
+        use crate::place::parts;
+        if sim.place_props.is_empty() {
+            return;
+        }
+        let g = &self.gfx;
+        let info = &crate::place::INFOS[sim.place_idx.min(crate::place::INFOS.len() - 1)];
+        let w = (1.0 - sim.place_coh).clamp(0.0, 1.0);
+        let dark = scale3(info.col, 0.3);
+        let tone = |k: u8| -> ([f32; 3], f32) {
+            match k {
+                0 => (mix(info.col, spec.accent, w * 0.45), 0.12 + w * 0.5),
+                1 => (mix(info.accent, spec.accent, w * 0.4), 0.25 + w * 0.6),
+                2 => (mix(dark, spec.floor, w * 0.4), 0.0),
+                _ => (info.accent, 1.5),
+            }
+        };
+        g.set_fog_cap(gl, 0.6);
+        for (n, pp) in sim.place_props.iter().enumerate() {
+            let at = crate::place::world(pp.cell);
+            if (at - sim.p.pos).length() > far + 6.0 {
+                continue;
+            }
+            let s = (pp.cell.0 * 31 + pp.cell.1 * 17 + n * 7) as f32;
+            let r = |k: f32| ((s * 12.9898 + k * 78.233).sin() * 43758.547).fract().abs();
+            // Warped: hovering, tilted, stretched, slowly turning. Whole: standing square on the floor.
+            let hover = w * (0.1 + r(1.0) * 1.6) * (0.6 + 0.4 * (t * 0.6 + s).sin());
+            let tilt = w * (r(2.0) - 0.5) * 0.9;
+            let roll = w * (r(3.0) - 0.5) * 0.9;
+            let spin = pp.yaw + w * (r(4.0) - 0.5) * (0.3 * t + 1.5);
+            let stretch = 1.0 + w * (r(5.0) - 0.4) * 0.9;
+            let scale = 1.0 + 0.1 * w;
+            let base = Mat4::from_scale_rotation_translation(Vec3::new(scale, scale * stretch, scale), dust_engine::glam::Quat::from_euler(dust_engine::glam::EulerRot::YXZ, spin, tilt, roll), at + Vec3::Y * hover);
+            for (j, pt) in parts(pp.motif).iter().enumerate() {
+                let jf = j as f32;
+                let jit = Vec3::new((r(10.0 + jf) - 0.5) * 1.1, (r(30.0 + jf) - 0.5) * 0.5, (r(50.0 + jf) - 0.5) * 1.1) * w;
+                let local = Mat4::from_scale_rotation_translation(pt.size, dust_engine::glam::Quat::from_rotation_x(pt.pitch + w * (r(70.0 + jf) - 0.5) * 0.8), pt.off + jit);
+                let (c, e) = tone(pt.tone);
+                g.draw(gl, pt.mesh, &(base * local), &Look { color: [c[0], c[1], c[2], 1.0], emissive: e, pattern: 0.0, breathe: false });
+            }
+            // A soft glow ties a bent piece to the others.
+            if w > 0.3 {
+                g.set_blend(gl, true);
+                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * (1.4 + hover), Vec3::splat(2.6)), &Look::glow(info.accent, 0.5).alpha(0.07 * w));
+                g.set_blend(gl, false);
+            }
+        }
+        g.set_fog_cap(gl, 1.0);
+    }
+
+    /// The shadow you, and the motes it leaves behind.
+    fn draw_shadow(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        let g = &self.gfx;
+        if let Some(sh) = sim.shadow.as_ref().filter(|s| s.visible()) {
+            let walking = sh.state == crate::shadow::State::Walking;
+            let bob = if walking { (t * 9.0).sin().abs() * 0.1 } else { (t * 1.6).sin() * 0.05 };
+            let centre = sh.pos + Vec3::Y * (1.0 + bob);
+            let size = Vec3::new(0.9, 1.25, 0.9);
+            let spin = t * 0.7;
+            g.set_fog_cap(gl, 0.45);
+            g.set_blend(gl, true);
+            let a = sh.fade;
+            // A faint violet rim, then the dark body: you, with the light taken out.
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * 1.16, spin, 0.0, 0.0), &Look::glow([0.4, 0.25, 0.8], 0.9).alpha(0.35 * a));
+            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size, spin, 0.0, 0.0), &Look::flat([0.015, 0.01, 0.04]).alpha(0.94 * a));
+            for k in 0..5 {
+                let kf = k as f32;
+                let rise = (t * 0.5 + kf * 0.2) % 1.0;
+                let an = kf * 1.9 + t * 0.6;
+                g.draw(gl, Mesh::Cube, &xform_rot(centre + Vec3::new(an.cos() * 0.5 * (1.0 - rise * 0.5), -0.9 + rise * 2.6, an.sin() * 0.5 * (1.0 - rise * 0.5)), Vec3::splat(0.06), t * 3.0 + kf, 0.4, 0.0), &Look::glow([0.55, 0.4, 0.95], 1.0).alpha(0.6 * (1.0 - rise) * a));
+            }
+            g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(sh.pos.x, 0.03, sh.pos.z), Vec3::new(1.0, 0.02, 1.0)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.4 * a));
+            // Where your halo would be, a dark one.
+            g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(sh.pos.x, 0.05, sh.pos.z), Vec3::new(2.3, 2.3, 0.12), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow([0.3, 0.18, 0.6], 0.6).alpha(0.5 * a));
+            g.set_blend(gl, false);
+            g.set_fog_cap(gl, 1.0);
+        }
+        if !sim.shadow_motes.is_empty() {
+            g.set_blend(gl, true);
+            for (i, m) in sim.shadow_motes.iter().enumerate() {
+                let k = (m.life / 4.0).clamp(0.0, 1.0);
+                let bob = 0.45 + 0.2 * (t * 1.8 + i as f32 * 0.9).sin();
+                g.draw(gl, Mesh::Octahedron, &xform_rot(m.pos + Vec3::Y * bob, Vec3::splat(0.17), t * 2.0 + i as f32, 0.0, 0.0), &Look::glow([0.7, 0.55, 1.0], 1.6).alpha(0.85 * k));
+                g.draw(gl, Mesh::Sphere, &xform(m.pos + Vec3::Y * bob, Vec3::splat(0.55)), &Look::glow([0.6, 0.45, 1.0], 0.6).alpha(0.1 * k));
+            }
+            g.set_blend(gl, false);
         }
     }
 

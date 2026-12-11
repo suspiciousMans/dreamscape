@@ -13,6 +13,13 @@ pub const RADIUS: f32 = 0.32;
 /// How long a strike's flash lasts: the fan's sweep plus its last sparks.
 pub const SWING_LIFE: f32 = 0.36;
 pub const BASE_SPEED: f32 = 6.0;
+/// Seconds of listening to hear a fear out, how far a fear can be, and how
+/// calm it must be to stop attacking.
+pub const CALM_SECS: f32 = 2.0;
+pub const CALM_RANGE: f32 = 3.4;
+pub const CALM_STOP: f32 = 0.35;
+/// Standing still this long, facing a fear, is listening too.
+pub const STILL_LISTEN: f32 = 0.7;
 pub const GRAVITY: f32 = 26.0;
 pub const JUMP_V: f32 = 9.0;
 const MIMIC_DELAY: f32 = 3.0;
@@ -138,6 +145,8 @@ pub struct Input {
     /// Talk to whoever is near, or go on to the next line.
     pub talk: bool,
     pub ability: [bool; SLOTS],
+    /// Held: stand and listen to the fear in front of you.
+    pub calm: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -220,6 +229,15 @@ pub enum Ev {
     Befriend,
     /// You found the lost one's keepsake.
     Keepsake,
+    /// You began to listen to a fear.
+    Listen,
+    /// A fear was heard out and dissolved into a memory fragment.
+    Calmed(FoeKind),
+    /// The shadow showed itself at a distance, and left (with its trail of motes).
+    ShadowSeen,
+    ShadowGone,
+    /// You spoke to the shadow at the end.
+    ShadowTalk,
 }
 
 /// Something falling out of a meteor sky.
@@ -293,6 +311,8 @@ pub struct Foe {
     pub elite: Elite,
     pub dead: bool,
     pub unravel: f32,
+    /// How far you have listened it out (0..1); it slows, then stops, then dissolves.
+    pub calm: f32,
     pub cool: f32,
     pub face: f32,
     pub beam: f32,
@@ -326,7 +346,7 @@ impl Foe {
         }
     }
     pub fn harmful(&self) -> bool {
-        if self.dead || self.stagger > 0.0 {
+        if self.dead || self.stagger > 0.0 || self.calm >= CALM_STOP {
             return false;
         }
         match self.kind {
@@ -405,6 +425,7 @@ pub struct DreamStats {
     pub falls: u32,
     pub kills: u32,
     pub strikes: u32,
+    pub calmed: u32,
     pub abilities: u32,
     pub loops: u32,
     pub time_bonus: bool,
@@ -498,6 +519,21 @@ pub struct Sim {
     pub turns: Vec<crate::turns::Turn>,
     pub turn_i: usize,
     pub turn: Option<ActiveTurn>,
+    /// What the fears say (set by the flow from your weight and act), and who is being heard now.
+    pub fears: Vec<String>,
+    pub listen: Option<(usize, f32)>,
+    /// The last fear's words, for the flow to show.
+    pub heard: Option<String>,
+    still_t: f32,
+    /// Your breadcrumbs this dream; the shadow of a later dream walks them.
+    pub crumbs: dust_engine::follow::PartyTrail,
+    pub shadow: Option<crate::shadow::Shadow>,
+    pub shadow_motes: Vec<Mote>,
+    /// Pieces of your place, how whole they are, and whether this dream is the place itself.
+    pub place_props: Vec<crate::place::PlaceProp>,
+    pub place_coh: f32,
+    pub place_idx: usize,
+    pub final_room: bool,
 }
 
 /// A turn under way.
@@ -598,6 +634,8 @@ impl Sim {
             }).collect(),
             talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
+            fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![],
+            place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false,
             dream,
         };
         s.sort_foes();
@@ -698,6 +736,11 @@ impl Sim {
         if let Some(at) = self.story_target() {
             return Some(("a note is waiting: find it".to_string(), at));
         }
+        if self.final_room {
+            if let Some(sh) = self.shadow.as_ref().filter(|s| s.visible()) {
+                return Some(("the shadow is waiting: go and speak to it".to_string(), sh.pos));
+            }
+        }
         let me = self.p.pos;
         let flat = |v: Vec3| (v - me).truncate_xz().length();
         let nearest = |it: Vec<Vec3>| it.into_iter().min_by(|a, b| flat(*a).total_cmp(&flat(*b)));
@@ -742,6 +785,12 @@ impl Sim {
     /// The dream's spec, dressed in the current plane's colours.
     pub fn look_spec(&self) -> Spec {
         let real = self.dream.theme.spec();
+        if self.final_room {
+            // The place as it really is: its own colours, a warm dim room, a dark sky.
+            let info = &crate::place::INFOS[self.place_idx.min(crate::place::INFOS.len() - 1)];
+            let sc = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
+            return Spec { floor: sc(info.col, 0.55), wall: sc(info.col, 0.8), accent: info.accent, fog: [0.16, 0.12, 0.14], sky_top: [0.08, 0.07, 0.14], sky: false, ..real };
+        }
         if self.plane == 0 {
             return real;
         }
@@ -1376,7 +1425,9 @@ impl Sim {
             }
         }
 
-        // ---- planes, then movement
+        // ---- planes, then movement (you stand still to listen)
+        let held = if inp.calm && self.listen_target().is_some() { Input { mv: Vec2::ZERO, ..*inp } } else { *inp };
+        let inp = &held;
         if self.planes_step(inp, dt) {
             let calm = Input { jump: false, ..*inp };
             self.move_player(&calm, dt, feature);
@@ -1435,6 +1486,11 @@ impl Sim {
         while self.trail.front().map_or(false, |f| f.0 < self.t - MIMIC_DELAY.max(ECHO_DELAY) - 1.0) {
             self.trail.pop_front();
         }
+
+        // ---- breadcrumbs, listening, the shadow
+        self.crumbs.record(self.p.pos);
+        self.update_calm(inp, dt);
+        self.update_shadow(inp, dt);
 
         // ---- foes, boss
         self.update_foes(dt);
@@ -2006,7 +2062,8 @@ impl Sim {
                 f.unravel = 0.7;
                 self.stats.kills += 1;
                 self.events.push(Ev::Kill);
-                if self.rng.chance(0.4) {
+                // Striking a fear down leaves little behind; listening to it leaves more.
+                if self.rng.chance(0.15) {
                     let pos = f.pos;
                     self.motes.push(Mote { pos, life: 14.0 });
                 }
@@ -2071,6 +2128,148 @@ impl Sim {
         }
     }
 
+    /// Debug (screenshots): a fear of `kind` a few steps in front of the dreamer, who faces it.
+    pub fn debug_foe_near(&mut self, kind: FoeKind) {
+        let me = self.p.pos;
+        let (cx, cz) = cell_of(me.x, me.z);
+        let mut at = None;
+        for (dx, dz) in [(0, -2), (2, 0), (-2, 0), (0, 2), (0, -1), (1, 0), (-1, 0), (0, 1)] {
+            if self.dream.grid.floor(cx + dx, cz + dz) {
+                at = Some(((cx + dx) as usize, (cz + dz) as usize));
+                break;
+            }
+        }
+        let Some(cell) = at else { return };
+        let s = Spawn { kind, plane: 0, cell, to: cell, phase: 0.0 };
+        let f = make_foe(s, Elite::None);
+        self.p.dir = Vec2::new(f.pos.x - me.x, f.pos.z - me.z).normalize_or_zero();
+        self.last_view = self.p.dir;
+        self.foes.push(f);
+    }
+
+    // ------------------------------------------------------------ calming fears
+
+    /// Seconds of listening a fear needs.
+    fn calm_need(f: &Foe) -> f32 {
+        CALM_SECS * if f.elite == Elite::Big { 1.4 } else { 1.0 }
+    }
+
+    /// The fear you are listening to, if you are: the nearest one in reach that you face.
+    pub fn listen_target(&self) -> Option<usize> {
+        let me = self.p.pos;
+        let dir = if self.p.dir.length() > 0.01 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+        self.foes
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.dead && self.p.leech != Some(*i))
+            .filter_map(|(i, f)| {
+                let to = Vec2::new(f.pos.x - me.x, f.pos.z - me.z);
+                let d = to.length();
+                // A flock circles wide, and flies high.
+                let wide = if f.kind == FoeKind::Moths { 2.4 } else { 0.0 };
+                if d > CALM_RANGE + wide + f.radius() || (f.pos.y - me.y).abs() > 2.0 {
+                    return None;
+                }
+                // In front of you, or so close it hardly matters.
+                (d < f.radius() + 0.9 || f.kind == FoeKind::Moths || to.normalize_or_zero().dot(dir) > 0.25).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0)
+    }
+
+    /// Listening: hold the key (or stand still facing it) and the ring fills.
+    fn update_calm(&mut self, inp: &Input, dt: f32) {
+        if inp.mv.length() < 0.1 && self.p.grounded {
+            self.still_t += dt;
+        } else {
+            self.still_t = 0.0;
+        }
+        let want = inp.calm || self.still_t >= STILL_LISTEN;
+        let target = if want && self.talk.is_none() { self.listen_target() } else { None };
+        let was_listening = self.listen.is_some();
+        self.listen = None;
+        for i in 0..self.foes.len() {
+            let need = Sim::calm_need(&self.foes[i]);
+            let f = &mut self.foes[i];
+            if f.dead {
+                continue;
+            }
+            if Some(i) == target {
+                f.calm = (f.calm + dt / need).min(1.0);
+                self.listen = Some((i, f.calm));
+            } else if f.calm > 0.0 {
+                f.calm = (f.calm - dt * 0.4).max(0.0);
+            }
+        }
+        if !was_listening && self.listen.is_some() {
+            self.events.push(Ev::Listen);
+        }
+        if let Some((i, k)) = self.listen {
+            if k >= 1.0 {
+                self.dissolve(i);
+            }
+        }
+    }
+
+    /// A fear has been heard out: it comes undone, and leaves a memory fragment.
+    fn dissolve(&mut self, i: usize) {
+        let kind = self.foes[i].kind;
+        let (home, pos) = (self.foes[i].spawn.cell, self.foes[i].pos);
+        // A flock of moths is one fear.
+        let mates: Vec<usize> = (0..self.foes.len()).filter(|&j| j == i || (kind == FoeKind::Moths && self.foes[j].kind == FoeKind::Moths && self.foes[j].spawn.cell == home && !self.foes[j].dead)).collect();
+        for j in mates {
+            let f = &mut self.foes[j];
+            f.dead = true;
+            f.unravel = 0.9;
+            f.calm = 1.0;
+            if self.p.leech == Some(j) {
+                self.p.leech = None;
+            }
+        }
+        self.listen = None;
+        if !self.fears.is_empty() {
+            self.heard = Some(self.fears[i % self.fears.len()].clone());
+        }
+        self.stats.calmed += 1;
+        self.events.push(Ev::Calmed(kind));
+        self.motes.push(Mote { pos: Vec3::new(pos.x, 0.0, pos.z), life: 20.0 });
+    }
+
+    // ------------------------------------------------------------ the shadow
+
+    /// The shadow walks; it shows itself once, goes when you come near, and (at
+    /// the very end) waits for you to speak.
+    fn update_shadow(&mut self, inp: &Input, dt: f32) {
+        let me = self.p.pos;
+        for m in self.shadow_motes.iter_mut() {
+            m.life -= dt;
+        }
+        self.shadow_motes.retain(|m| m.life > 0.0);
+        let Some(sh) = self.shadow.as_mut() else { return };
+        let pos = sh.pos;
+        let seen_before = sh.seen;
+        if let Some(motes) = sh.update(dt, me) {
+            self.shadow_motes = motes.into_iter().map(|p| Mote { pos: p, life: 22.0 }).collect();
+            self.events.push(Ev::ShadowGone);
+        }
+        let d = Vec2::new(pos.x - me.x, pos.z - me.z).length();
+        let sh = self.shadow.as_mut().unwrap();
+        if !seen_before && sh.visible() && d < 30.0 && Vec2::new(pos.x - me.x, pos.z - me.z).normalize_or_zero().dot(self.last_view.normalize_or_zero()) > -0.2 {
+            sh.seen = true;
+            self.events.push(Ev::ShadowSeen);
+        }
+        // The last one: speak to it once the last note is read.
+        if self.final_room && self.note_taken && inp.talk && sh.visible() && d < 3.4 {
+            self.events.push(Ev::ShadowTalk);
+        }
+    }
+
+    /// Is the shadow close enough, in the last dream, to speak to?
+    pub fn shadow_near(&self) -> bool {
+        let me = self.p.pos;
+        self.final_room && self.note_taken && self.shadow.as_ref().map_or(false, |s| s.visible() && Vec2::new(s.pos.x - me.x, s.pos.z - me.z).length() < 3.4)
+    }
+
     // ------------------------------------------------------------ foes
 
     fn seen_by_player(&self, pos: Vec3, view: Vec2) -> bool {
@@ -2105,6 +2304,14 @@ impl Sim {
             self.foes[i].alert = (self.foes[i].alert - dt).max(0.0);
             self.foes[i].cool = (self.foes[i].cool - dt).max(0.0);
             self.foes[i].moving = false;
+            // A fear being heard out slows, then stops, and does not attack.
+            let calm = self.foes[i].calm;
+            if calm >= CALM_STOP {
+                continue;
+            }
+            // Being listened to, even before it is calm, it hesitates (a weeper stops backing away).
+            let hearing = self.listen.map_or(false, |(j, _)| j == i);
+            let dt = dt * (1.0 - calm * 2.0).max(0.2).min(if hearing { 0.25 } else { 1.0 });
             let kind = self.foes[i].kind;
             let lost_you = (self.decoy_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Mimic | FoeKind::Tooth | FoeKind::Leech | FoeKind::Mask | FoeKind::Lullaby)) || (self.veil_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Sentry));
             if frozen_all || lost_you || self.foes[i].stagger > 0.0 {
@@ -2934,7 +3141,7 @@ fn make_foe(s: Spawn, elite: Elite) -> Foe {
     let to = v3(Dream::center(s.to), pos.y);
     Foe {
         kind: s.kind, pos, home: pos, to, spawn: s, t: 0.0, hp: s.kind.hp() + if elite == Elite::Big { 1 } else { 0 },
-        stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
+        stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, calm: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
         st: 0, stt: 0.0, aim: 0.0, dir: Vec2::new(0.0, 1.0),
     }
 }
@@ -2982,7 +3189,18 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS], calm: false }
+    }
+
+    /// Keep the foe where it is (no patrol toward you).
+    fn pin(sim: &mut Sim) {
+        for f in sim.foes.iter_mut() {
+            f.to = f.home;
+        }
+    }
+
+    fn face(sim: &mut Sim, toward: Vec3) {
+        sim.p.dir = Vec2::new(toward.x - sim.p.pos.x, toward.z - sim.p.pos.z).normalize_or_zero();
     }
 
     #[test]
@@ -2990,6 +3208,137 @@ mod foe_tests {
         let mut s = arena(FoeKind::Tooth, 5.0);
         run(&mut s, 3.0, idle());
         assert!(s.stats.hits >= 1 || s.foes[0].st != 0, "the tooth did nothing");
+    }
+
+    #[test]
+    fn holding_the_key_near_a_fear_fills_the_ring_and_it_dissolves() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        let hold = Input { calm: true, ..idle() };
+        run(&mut s, CALM_SECS * 0.5, hold);
+        assert!(s.foes[0].calm > 0.4 && s.foes[0].calm < 0.7, "half way: {}", s.foes[0].calm);
+        assert!(s.listen.is_some(), "the HUD shows the ring");
+        assert!(!s.foes[0].harmful(), "a fear half heard stops attacking");
+        assert!(!s.foes[0].dead);
+        run(&mut s, CALM_SECS * 0.7, hold);
+        assert!(s.foes[0].dead, "heard out, it is gone");
+        assert_eq!(s.stats.calmed, 1);
+        assert_eq!(s.stats.kills, 0, "calming is not killing");
+        assert_eq!(s.stats.hits, 0, "and it never touched you");
+        let evs = s.take_events();
+        assert!(evs.contains(&Ev::Listen));
+        assert!(evs.contains(&Ev::Calmed(FoeKind::Pacer)));
+        assert!(!s.motes.is_empty(), "it leaves a fragment you can take");
+    }
+
+    #[test]
+    fn standing_still_facing_a_fear_is_listening_too() {
+        let mut s = arena(FoeKind::Sentry, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, STILL_LISTEN + CALM_SECS + 0.5, idle());
+        assert!(s.foes[0].dead && s.stats.calmed == 1);
+    }
+
+    #[test]
+    fn turning_your_back_or_walking_off_does_not_calm_it() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        s.p.dir = Vec2::new(-1.0, 0.0);
+        run(&mut s, 3.0, Input { calm: true, ..idle() });
+        assert_eq!(s.foes[0].calm, 0.0, "you have to face it");
+        let mut s = arena(FoeKind::Pacer, 9.0);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, 3.0, Input { calm: true, ..idle() });
+        assert_eq!(s.foes[0].calm, 0.0, "and be close");
+    }
+
+    #[test]
+    fn a_fear_being_heard_slows_and_stays_off_you() {
+        // A drifter sweeps back and forth; heard half out it barely moves.
+        let mut a = arena(FoeKind::Pacer, 1.2);
+        let mut b = arena(FoeKind::Pacer, 1.2);
+        for s in [&mut a, &mut b] {
+            s.foes[0].to = s.foes[0].home + Vec3::new(6.0, 0.0, 0.0);
+            s.p.iframes = 99.0;
+        }
+        run(&mut a, 0.6, idle());
+        b.foes[0].calm = 0.3;
+        run(&mut b, 0.6, idle());
+        let moved = |s: &Sim| (s.foes[0].pos - s.foes[0].home).length();
+        assert!(moved(&b) < moved(&a) * 0.8, "calm foe {} vs wild {}", moved(&b), moved(&a));
+    }
+
+    #[test]
+    fn a_calm_foe_on_top_of_you_does_no_harm() {
+        let mut s = arena(FoeKind::Pacer, 0.0);
+        pin(&mut s);
+        s.foes[0].calm = CALM_STOP + 0.01;
+        run(&mut s, 1.0, Input { calm: true, ..idle() });
+        assert_eq!(s.stats.hits, 0);
+        let mut s = arena(FoeKind::Pacer, 0.0);
+        run(&mut s, 2.0, idle());
+        assert!(s.stats.hits > 0, "an unheard one does");
+    }
+
+    #[test]
+    fn a_calm_that_is_not_kept_up_ebbs() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, 1.0, Input { calm: true, ..idle() });
+        let k = s.foes[0].calm;
+        s.p.dir = Vec2::new(-1.0, 0.0);
+        run(&mut s, 1.0, idle());
+        assert!(s.foes[0].calm < k);
+    }
+
+    #[test]
+    fn a_flock_of_moths_is_one_fear() {
+        let mut s = arena(FoeKind::Moths, 2.0);
+        let sp = s.foes[0].spawn;
+        s.foes.clear();
+        s.foes.extend(make_foes(sp, Elite::None));
+        s.p.iframes = 99.0;
+        let n = s.foes.len();
+        assert!(n > 1);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        s.foes[0].pos = Vec3::new(s.p.pos.x + 2.0, 0.0, s.p.pos.z);
+        run(&mut s, CALM_SECS + 1.5, Input { calm: true, ..idle() });
+        assert!(s.foes.iter().all(|f| f.dead), "the whole flock goes");
+        assert_eq!(s.stats.calmed, 1);
+    }
+
+    #[test]
+    fn striking_a_fear_leaves_less_behind_than_listening() {
+        let motes = |strike: bool| {
+            let mut n = 0;
+            for seed in 0..30u64 {
+                let mut s = arena(FoeKind::Pacer, 1.0);
+                pin(&mut s);
+                s.rng = Rng::new(seed);
+                let at = s.foes[0].pos;
+                face(&mut s, at);
+                s.foes[0].hp = 1;
+                if strike {
+                    run(&mut s, 0.1, Input { strike: true, ..idle() });
+                } else {
+                    run(&mut s, CALM_SECS + 0.3, Input { calm: true, ..idle() });
+                }
+                assert!(s.foes[0].dead, "seed {seed}");
+                n += s.motes.len();
+            }
+            n
+        };
+        assert_eq!(motes(false), 30, "listening always leaves a fragment");
+        assert!(motes(true) < 15, "striking mostly leaves nothing");
     }
 
     #[test]

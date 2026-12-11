@@ -60,7 +60,7 @@ impl Tutorial {
     pub fn on(&mut self, e: &Ev) {
         let next = match (self.step, e) {
             (Step::Jump, Ev::Jump) => Some(Step::Strike),
-            (Step::Strike, Ev::Swing) => Some(Step::Shard),
+            (Step::Strike, Ev::Swing | Ev::Listen) => Some(Step::Shard),
             (Step::Shard, Ev::Shard) => Some(Step::Portal),
             (Step::Portal, Ev::Reached) => Some(Step::Card),
             (Step::Card, Ev::Ability(_)) => Some(Step::Done),
@@ -82,7 +82,7 @@ pub fn prompt(s: Step, has_card: bool) -> &'static str {
         Step::Move => "You're dreaming. Walk with me. [WASD / left stick]",
         Step::Look => "Look around. Hold the right mouse button and drag. [Z / C / right stick]",
         Step::Jump => "Good. Now jump. [SPACE / A]",
-        Step::Strike => "Some things here can hurt you. Strike back. [F / B]",
+        Step::Strike => "Fears can hurt you. Face one and HOLD [L] to listen. [F] strikes.",
         Step::Shard => "Somewhere here is a shape of lucidity. Find it and take it.",
         Step::Portal => "The portal is open. It goes deeper. Step into it.",
         Step::Card if has_card => "That card is an ability now. Use it. [SHIFT / E]",

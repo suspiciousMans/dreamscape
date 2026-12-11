@@ -83,7 +83,7 @@ const FIRST: [&str; 48] = ["Ada","Ben","Cleo","Dev","Eli","Farah","Gus","Hana","
 #[rustfmt::skip]
 const JOBS: [&str; 24] = ["nurse","teacher","line cook","night guard","accountant","bus driver","student","translator","vet","barista","engineer","florist","paramedic","librarian","warehouse picker","call-centre agent","carpenter","designer","cleaner","pharmacist","lab tech","delivery rider","social worker","musician"];
 #[rustfmt::skip]
-const PLACES: [&str; 16] = ["the station","the corner shop","the hospital car park","the old school","the laundrette","the bridge","the office lift","the bus stop","the pier","the night bus","the supermarket","the waiting room","the park bench","the 24-hour diner","the stairwell","the library"];
+pub const PLACES: [&str; 16] = ["the station","the corner shop","the hospital car park","the old school","the laundrette","the bridge","the office lift","the bus stop","the pier","the night bus","the supermarket","the waiting room","the park bench","the 24-hour diner","the stairwell","the library"];
 #[rustfmt::skip]
 const RELATIONS: [&str; 8] = ["sister","brother","mum","dad","best friend","partner","grandad","old flatmate"];
 
@@ -380,6 +380,16 @@ pub struct Lore {
     pub dry: u32,
     /// The dream seed whose note was already read (a reload will not hand out another).
     pub last_read: u64,
+    /// Fears calmed and fears struck down, over the whole save (the shadow remembers).
+    pub calmed: u32,
+    pub struck: u32,
+    /// Memory fragments gathered from calmed fears; every third speeds the next note.
+    pub fragments: u32,
+    /// Where you walked in your last dream, as cell offsets from its start (the shadow walks it).
+    pub crumbs: Vec<(i16, i16)>,
+    /// Times the shadow has been seen from afar, and whether you have spoken with it.
+    pub shadow_seen: u32,
+    pub shadow_spoke: bool,
 }
 
 impl Lore {
@@ -564,6 +574,169 @@ pub struct Found {
     pub k: u32,
     pub collected: bool,
     pub ending: bool,
+}
+
+// ------------------------------------------------------------ fears
+
+/// What a calmed fear says: a line in the voice of your own weight, changing
+/// as the acts go on (accusing, then confessing, then tired, then gentle).
+pub fn fear_line(w: Weight, act: usize) -> &'static str {
+    let a = act.min(3);
+    match w {
+        Weight::Grief => ["if you stop thinking about them, they are really gone.", "i am the room you keep the door shut on. i am not angry. i am still waiting.", "i only stayed this loud because nobody sat with me.", "you can say their name now. i will stop shouting."][a],
+        Weight::Burnout => ["one more thing. there is always one more thing.", "i learned to run because standing still felt like falling.", "i am so tired. i did not know you were too.", "you are allowed to put the whole day down."][a],
+        Weight::Anxiety => ["what if. what if. what if.", "i count the exits so you do not have to. nobody has ever asked me to stop.", "i was only ever trying to get ready. nothing came.", "it is quiet when you breathe out. listen."][a],
+        Weight::Loneliness => ["nobody noticed you leave the room.", "i grew out of every message you did not send.", "i do not want you alone. i only know how to keep you company by being cold.", "someone is closer than the dark makes it seem."][a],
+        Weight::Guilt => ["you should have said something. you know the thing.", "i keep the receipt for everything you are sorry about.", "i never got to be forgiven. i only got to keep score.", "you were allowed to be a person that day."][a],
+        Weight::Insomnia => ["sleep is a door and i am sitting against it.", "if you close your eyes, who is watching the dark?", "i have been awake since before you were.", "you can go. i will keep watch."][a],
+        Weight::Heartbreak => ["i am the song you skip. you skip it every time.", "i kept their coat on the hook. i did not know how to take it off.", "it was real. that is why it hurts. that is all i am.", "it can have mattered, and be over."][a],
+        Weight::Pressure => ["everyone is watching. everyone is waiting. do not drop it.", "i taught you that being enough was somewhere you had to get to.", "i built a very tall ladder. i cannot find the top.", "you are allowed to be unfinished."][a],
+    }
+}
+
+/// How many memory fragments make a note come sooner.
+pub const FRAGMENTS_PER_NUDGE: u32 = 3;
+
+impl Lore {
+    /// Your current act, by the notes of your own you have read.
+    pub fn act(&self) -> usize {
+        act_of(self.count(0))
+    }
+
+    /// A fear was calmed: it leaves a memory fragment, and every few of them
+    /// bring the next note of yours sooner (as if a dream had gone by unread).
+    /// Returns true when this one made the nudge.
+    pub fn calmed_one(&mut self) -> bool {
+        self.calmed += 1;
+        self.fragments += 1;
+        if self.fragments % FRAGMENTS_PER_NUDGE == 0 {
+            self.dry += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+// ------------------------------------------------------------ the shadow's talk
+
+use dust_engine::dialogue::{Choice, Flags, Scene, Story};
+
+/// The order the shadow's talk goes in.
+pub const SHADOW_BEATS: [&str; 5] = ["meet", "fears", "weight", "others", "letting"];
+const SHADOW: &str = "THE SHADOW";
+
+fn sp(t: &str) -> (String, String) {
+    (SHADOW.to_string(), t.to_string())
+}
+fn ch(text: &str, set: &[(&str, i32)], reply: &[&str]) -> Choice {
+    Choice { text: text.to_string(), set: set.iter().map(|(k, v)| (k.to_string(), *v)).collect(), reply: reply.iter().map(|r| sp(r)).collect() }
+}
+fn scene(id: &str, when: &str, requires: &[(&str, i32)], lines: &[&str], choices: Vec<Choice>) -> Scene {
+    Scene { id: id.to_string(), when: when.to_string(), requires: requires.iter().map(|(k, v)| (k.to_string(), *v)).collect(), lines: lines.iter().map(|l| sp(l)).collect(), choices }
+}
+
+/// What the notes you read, the fears you faced and the people you met say
+/// about you: the flags the talk tests.
+pub fn shadow_flags(l: &Lore) -> Flags {
+    let mut f = Flags::default();
+    let me = dreamer(l.save_seed, 0);
+    f.set("listened", l.calmed.min(9) as i32);
+    f.set("fought", l.struck.min(9) as i32);
+    f.set("others", l.dreamers.len() as i32);
+    f.set("notes", l.count(0) as i32);
+    f.set(&format!("weight_{}", me.weight.label()), 1);
+    f
+}
+
+/// The talk, with your own person, place and weight written into it.
+pub fn shadow_story(l: &Lore) -> Story {
+    let me = dreamer(l.save_seed, 0);
+    let (p, place, rel) = (me.person.clone(), me.place, me.relation);
+    let fill = |s: &str| s.replace("{p}", &p).replace("{place}", place).replace("{rel}", rel).replace("{job}", me.job);
+    let mut scenes = vec![];
+    scenes.push(scene("meet", "meet", &[], &[
+        "you walked a long way to sit here.",
+        "i have been walking where you walked. i copied every step. i never learned how to stop.",
+        "do you know who i am?",
+    ], vec![
+        ch("you are me.", &[("kind", 1)], &["i am the part of you that stayed behind on the stairs, and kept every note."]),
+        ch("you are what i was afraid of.", &[("afraid", 1)], &["i was. i am. it is not the same as being your enemy."]),
+        ch("i don't know.", &[("lost", 1)], &["that is allowed. it is the honest answer, and it is where everyone starts."]),
+    ]));
+    scenes.push(scene("fears_listened", "fears", &[("listened", 3)], &[
+        "you stopped for the loud ones. you stood there and let them finish.",
+        "nobody had ever done that. it changed how all of us sound.",
+    ], vec![
+        ch("they only wanted to be heard.", &[("heard", 1)], &["yes. so did you."]),
+        ch("i was scared the whole time.", &[("honest", 1)], &["that is what listening is, mostly."]),
+    ]));
+    scenes.push(scene("fears_fought", "fears", &[("fought", 3)], &[
+        "you struck down a few of them. it is all right. you were frightened.",
+        "they came back, though. they always come back, until someone sits down next to them.",
+    ], vec![
+        ch("i did not know i could do anything else.", &[("heard", 1)], &["now you do."]),
+        ch("i would do it again.", &[("hard", 1)], &["i know. you were taught that, a long time ago."]),
+    ]));
+    scenes.push(scene("fears_few", "fears", &[], &[
+        "you slipped past most of them. that is one way to cross a dream.",
+        "but i was the one counting them. every one of them was a sentence you had not finished.",
+    ], vec![
+        ch("i did not want to hear them.", &[("hard", 1)], &["that is honest. it is also the whole reason they were so loud."]),
+        ch("i was not ready.", &[("honest", 1)], &["and you are, now. that is why you are here."]),
+    ]));
+    let weight_line = |w: Weight| -> String {
+        fill(match w {
+            Weight::Grief => "you keep {p}, your {rel}, close by never speaking of them. i have been carrying the not-speaking for you.",
+            Weight::Burnout => "you have been doing the {job} thing even in your sleep. i have been awake for all of it.",
+            Weight::Anxiety => "you rehearse every conversation with {p} before it happens. i am very tired of being the rehearsal.",
+            Weight::Loneliness => "you tell {p} you are fine, and then you come here and are not.",
+            Weight::Guilt => "what you said to {p} is still in the air at {place}. you cannot un-say it. you can stop saying it to yourself.",
+            Weight::Insomnia => "i keep you up because i do not trust the dark. it has not hurt you in years.",
+            Weight::Heartbreak => "{p} is not coming back through that door. you keep looking at {place} as if they might.",
+            Weight::Pressure => "you are afraid {p} will find out you are only trying your best. you are only trying your best. it is enough.",
+        })
+    };
+    for &w in &ALL_WEIGHTS {
+        let id = format!("weight_{}", w.label());
+        let flag = id.clone();
+        let line = weight_line(w);
+        scenes.push(Scene {
+            id,
+            when: "weight".into(),
+            requires: vec![(flag, 1)],
+            lines: vec![sp(&format!("what you carry is {}.", w.label())), sp(&line)],
+            choices: vec![
+                ch("i am tired of carrying it.", &[("tired", 1)], &["i know. i have been holding the other end."]),
+                ch("i am not ready to put it down.", &[("notyet", 1)], &["then do not. just stop pretending it is not there."]),
+            ],
+        });
+    }
+    // The others whose notes you carried.
+    if let Some(&id) = l.dreamers.first() {
+        let d = dreamer(l.save_seed, id);
+        scenes.push(scene("others", "others", &[("others", 1)], &[
+            &format!("you read {}'s notes too. {} carries {}, and you did not look away.", d.name, d.name, d.weight.label()),
+            "that is where the leaks came from. none of you were carrying it alone.",
+        ], vec![
+            ch("they were not alone. neither am i.", &[("stay", 1)], &["no. you never were. that is the whole secret."]),
+            ch("i hope they wake up too.", &[("stay", 1)], &["they will. in their own time. so will you."]),
+        ]));
+    }
+    scenes.push(scene("letting", "letting", &[], &[
+        "you read all twelve. you left the door open behind every one.",
+        "there is nothing left to find down here. there is only the part where you go up.",
+    ], vec![
+        ch("stay with me when i wake.", &[("stay", 1)], &["i never left. i am the part of you that noticed."]),
+        ch("thank you.", &[("thanks", 1)], &["it was never owed. you are welcome."]),
+        ch("i am ready.", &[("ready", 1)], &["then open your eyes."]),
+    ]));
+    Story { scenes, endings: vec![] }
+}
+
+/// Scene indexes for the whole talk, in order, for these flags.
+pub fn shadow_plan(story: &Story, flags: &Flags) -> Vec<usize> {
+    SHADOW_BEATS.iter().filter_map(|b| story.find_scene(b, flags, &[], |_| true)).collect()
 }
 
 #[cfg(test)]
@@ -768,5 +941,129 @@ mod tests {
         l.collect(77, 1).unwrap();
         assert!(l.pending(77, 1).is_none(), "a reload must not hand out a second note");
         assert!(l.collect(77, 1).is_none());
+    }
+
+    // ---- fears, the shadow's talk and the save
+
+    #[test]
+    fn every_weight_has_a_fear_that_changes_with_the_act() {
+        use std::collections::HashSet;
+        let mut all = HashSet::new();
+        for w in ALL_WEIGHTS {
+            let lines: Vec<&str> = (0..4).map(|a| fear_line(w, a)).collect();
+            assert!(lines.iter().all(|l| l.len() > 12 && *l == l.to_lowercase()));
+            for l in &lines {
+                assert!(all.insert(*l), "duplicate fear line: {l}");
+            }
+        }
+        assert_eq!(fear_line(Weight::Grief, 9), fear_line(Weight::Grief, 3), "past the last act it stays gentle");
+    }
+
+    #[test]
+    fn every_third_calmed_fear_brings_your_next_note_closer() {
+        let mut l = Lore::new(7);
+        l.dry = 0;
+        assert!(!l.calmed_one() && !l.calmed_one());
+        assert_eq!((l.calmed, l.fragments, l.dry), (2, 2, 0));
+        assert!(l.calmed_one());
+        assert_eq!((l.calmed, l.dry), (3, 1));
+        // Two of those and your own note is due, whoever's turn it was.
+        l.dry = 0;
+        for _ in 0..6 {
+            l.calmed_one();
+        }
+        assert_eq!(l.dry, 2);
+        for seed in 0..40u64 {
+            assert_eq!(l.pending(seed + 1, 1).map(|(id, _)| id), Some(0), "dry >= 2 means yours");
+        }
+    }
+
+    #[test]
+    fn the_acts_follow_your_own_notes() {
+        let mut l = Lore::new(7);
+        assert_eq!(l.act(), 0);
+        for k in 0..12 {
+            l.found(0, k);
+            assert_eq!(l.act(), act_of(l.count(0)));
+        }
+        assert_eq!(l.act(), 3);
+    }
+
+    #[test]
+    fn the_shadows_talk_is_built_from_you_and_always_plays_out() {
+        use dust_engine::dialogue::{Runner, VoterInput};
+        for seed in 1..30u64 {
+            for (calmed, struck, others) in [(0u32, 0u32, 0usize), (5, 0, 1), (0, 5, 0), (6, 6, 2)] {
+                let mut l = Lore::new(seed);
+                l.calmed = calmed;
+                l.struck = struck;
+                l.dreamers = (1..=others as u32).collect();
+                let story = shadow_story(&l);
+                let flags = shadow_flags(&l);
+                let me = dreamer(seed, 0);
+                // Your own weight picks the weight scene.
+                let w = story.find_scene("weight", &flags, &[], |_| true).expect("a weight scene");
+                assert_eq!(story.scenes[w].id, format!("weight_{}", me.weight.label()));
+                let plan = shadow_plan(&story, &flags);
+                assert!(plan.len() >= 4 && plan.len() <= 5, "meet, fears, weight, (others), letting: {plan:?}");
+                assert_eq!(story.scenes[plan[0]].id, "meet");
+                assert_eq!(story.scenes[*plan.last().unwrap()].id, "letting");
+                assert_eq!(plan.iter().any(|&i| story.scenes[i].id == "others"), others > 0);
+                // No placeholder is left unfilled, and every scene ends.
+                let mut f = flags.clone();
+                for &i in &plan {
+                    let sc = &story.scenes[i];
+                    for (_, t) in sc.lines.iter().chain(sc.choices.iter().flat_map(|c| c.reply.iter())) {
+                        assert!(!t.contains('{'), "{}: {t}", sc.id);
+                    }
+                    let mut r = Runner::start(i);
+                    let mut done = false;
+                    for _ in 0..40 {
+                        let (d, _) = r.update(10.0, &story, &mut f, &[VoterInput { confirm: true, nav: 0 }]);
+                        if d {
+                            done = true;
+                            break;
+                        }
+                    }
+                    assert!(done, "{} never ended", sc.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_talk_reflects_how_you_met_your_fears() {
+        let pick = |calmed, struck| {
+            let mut l = Lore::new(5);
+            l.calmed = calmed;
+            l.struck = struck;
+            let s = shadow_story(&l);
+            let f = shadow_flags(&l);
+            s.scenes[s.find_scene("fears", &f, &[], |_| true).unwrap()].id.clone()
+        };
+        assert_eq!(pick(4, 0), "fears_listened");
+        assert_eq!(pick(0, 4), "fears_fought");
+        assert_eq!(pick(0, 0), "fears_few");
+        assert_eq!(pick(4, 4), "fears_listened", "listening is honoured first");
+    }
+
+    #[test]
+    fn a_saves_story_is_the_same_every_time_and_new_fields_load_from_old_saves() {
+        let a = shadow_story(&Lore::new(11));
+        let b = shadow_story(&Lore::new(11));
+        let text = |s: &Story| s.scenes.iter().map(|x| format!("{:?}{:?}", x.lines, x.choices.iter().map(|c| &c.text).collect::<Vec<_>>())).collect::<Vec<_>>();
+        assert_eq!(text(&a), text(&b));
+        assert_ne!(text(&a), text(&shadow_story(&Lore::new(12))), "two saves tell different stories");
+        // Round trip, and an old save without the new fields.
+        let mut l = Lore::new(11);
+        l.calmed = 3;
+        l.fragments = 4;
+        l.crumbs = vec![(0, 0), (2, -1), (4, -1)];
+        l.shadow_spoke = true;
+        let back: Lore = ron::from_str(&ron::to_string(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let old: Lore = ron::from_str("(save_seed: 11, notes: [(0, 0)])").unwrap();
+        assert_eq!((old.calmed, old.crumbs.len(), old.shadow_spoke), (0, 0, false));
+        assert_eq!(old.count(0), 1);
     }
 }

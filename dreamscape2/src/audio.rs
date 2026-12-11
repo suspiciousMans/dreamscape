@@ -599,6 +599,11 @@ impl AudioOut {
                 Ev::Gift(_) => "pick",
                 Ev::Befriend => "pick",
                 Ev::Keepsake => "shard",
+                Ev::Listen => "calm",
+                Ev::Calmed(_) => "pick",
+                Ev::ShadowSeen => "seen",
+                Ev::ShadowGone => "teleport",
+                Ev::ShadowTalk => "select",
                 Ev::Turn(k) => match k {
                     crate::turns::TurnKind::Bloom => "shard",
                     crate::turns::TurnKind::Reshuffle | crate::turns::TurnKind::Bleed => "teleport",
