@@ -1,0 +1,348 @@
+//! The quieter screens and overlays: the lucidity meter, looking at your
+//! hands, photo mode and its polaroid, the flashback's letterbox, and the
+//! morning journal. Like ui.rs, this only draws.
+
+use crate::flow::Flow;
+use crate::lucid;
+use crate::ui::{text, Metrics};
+use dust_engine::ui::egui::epaint::TextShape;
+use dust_engine::ui::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+
+fn a(c: Color32, k: f32) -> Color32 {
+    let [r, g, b, _] = c.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, (k.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+const PAPER: Color32 = Color32::from_rgb(240, 234, 220);
+const GOLD: Color32 = Color32::from_rgb(255, 215, 110);
+const CYAN: Color32 = Color32::from_rgb(130, 235, 255);
+
+fn hash(n: u32) -> f32 {
+    let h = n.wrapping_mul(0x9E37_79B1) ^ (n >> 15).wrapping_mul(0x85EB_CA6B);
+    ((h ^ (h >> 13)).wrapping_mul(0xC2B2_AE35) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+// ------------------------------------------------------------ handwriting
+
+/// Width of a run of text.
+fn width_of(p: &Painter, s: &str, size: f32) -> f32 {
+    p.layout_no_wrap(s.to_string(), FontId::proportional(size), Color32::WHITE).size().x
+}
+
+/// Break `s` into lines no wider than `max`.
+pub fn wrap_lines(p: &Painter, s: &str, size: f32, max: f32) -> Vec<String> {
+    let mut lines = vec![];
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let trial = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if !cur.is_empty() && width_of(p, &trial, size) > max {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = trial;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// Draw the first `shown` characters of `s` as if written by hand: each letter a
+/// little off the line, a little tilted, a little different in size. Returns the
+/// x the pen reached.
+pub fn hand_text(p: &Painter, pos: Pos2, s: &str, shown: usize, size: f32, color: Color32, seed: u32) -> f32 {
+    let mut x = pos.x;
+    for (i, ch) in s.chars().take(shown).enumerate() {
+        let k = hash(seed.wrapping_add(i as u32 * 7919));
+        let k2 = hash(seed.wrapping_add(i as u32 * 104729 + 13));
+        let sz = size * (0.94 + 0.12 * k);
+        let g = p.layout_no_wrap(ch.to_string(), FontId::proportional(sz), color);
+        let w = g.size().x;
+        if ch != ' ' {
+            let y = pos.y + (k2 - 0.5) * size * 0.14 + (i as f32 * 0.35).sin() * size * 0.03;
+            p.add(Shape::Text(TextShape::new(Pos2::new(x, y), g, color).with_angle((k - 0.5) * 0.09)));
+        }
+        x += w * (0.96 + 0.06 * k2);
+    }
+    x
+}
+
+// ------------------------------------------------------------ the meter
+
+/// The lucidity meter, top-left. Returns the x where the next HUD item starts.
+pub fn draw_lucid_meter(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32) -> f32 {
+    let u = m.u;
+    let l = &sim.p.lucid;
+    let v = l.shown.clamp(0.0, 1.0);
+    let c = Pos2::new(26.0 * u, 26.0 * u);
+    let power = l.power();
+    let low = v < 0.25;
+    let col = if power {
+        GOLD
+    } else if low {
+        let k = 0.6 + 0.4 * (t * 7.0).sin().abs();
+        Color32::from_rgb((255.0 * k) as u8, 90, (150.0 * k) as u8)
+    } else {
+        CYAN
+    };
+    // An eye that opens as lucidity rises.
+    let open = 0.25 + 0.75 * v;
+    let (w, h) = (11.0 * u, 7.0 * u * open);
+    let mut pts = vec![];
+    for i in 0..=12 {
+        let s = i as f32 / 12.0;
+        pts.push(Pos2::new(c.x - w + 2.0 * w * s, c.y - h * (1.0 - (2.0 * s - 1.0).powi(2))));
+    }
+    for i in (0..=12).rev() {
+        let s = i as f32 / 12.0;
+        pts.push(Pos2::new(c.x - w + 2.0 * w * s, c.y + h * (1.0 - (2.0 * s - 1.0).powi(2))));
+    }
+    p.add(Shape::convex_polygon(pts, a(Color32::from_rgb(10, 8, 24), 0.8), Stroke::new(1.5 * u, col)));
+    p.circle_filled(c, 3.6 * u * open.max(0.5), col);
+    // The bar.
+    let bar = Rect::from_min_size(Pos2::new(44.0 * u, 21.0 * u), Vec2::new(108.0 * u, 10.0 * u));
+    p.rect_filled(bar, 5.0 * u, a(Color32::from_rgb(8, 6, 18), 0.7));
+    let mut fill = bar;
+    fill.set_width((bar.width() * v).max(if v > 0.0 { 4.0 * u } else { 0.0 }));
+    p.rect_filled(fill, 5.0 * u, a(col, 0.92));
+    // The line past which the dream bends.
+    let notch = bar.left() + bar.width() * lucid::POWER_AT;
+    p.line_segment([Pos2::new(notch, bar.top() - 2.0 * u), Pos2::new(notch, bar.bottom() + 2.0 * u)], Stroke::new(1.5 * u, a(GOLD, if power { 1.0 } else { 0.55 })));
+    p.rect_stroke(bar, 5.0 * u, Stroke::new(1.0 * u, a(PAPER, 0.45)));
+    if l.ping > 0.0 {
+        // Something was noticed: a ring opens round the eye.
+        let k = 1.0 - l.ping;
+        p.circle_stroke(c, (12.0 + 26.0 * k) * u, Stroke::new(2.0 * u, a(GOLD, l.ping * 0.8)));
+    }
+    if power {
+        let pulse = 0.65 + 0.35 * (t * 4.0).sin();
+        text(p, Pos2::new(44.0 * u, 36.0 * u), Align2::LEFT_TOP, "LUCID: JUMP AGAIN IN THE AIR", 13.0 * u, a(GOLD, pulse));
+    } else if low {
+        text(p, Pos2::new(44.0 * u, 36.0 * u), Align2::LEFT_TOP, "slipping: stand still, look at your hands (H)", 13.0 * u, a(Color32::from_rgb(255, 160, 190), 0.85));
+    }
+    bar.right() + 12.0 * u
+}
+
+/// Two hands in front of you, held up to the light. They have too many fingers
+/// until you look properly: then there are five, and you know you are dreaming.
+pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
+    if l.hands <= 0.0 {
+        return;
+    }
+    let u = m.u;
+    let k = (l.hands / lucid::HANDS_SECS).clamp(0.0, 1.0);
+    let rise = (k / 0.25).min(1.0);
+    let rise = rise * rise * (3.0 - 2.0 * rise);
+    let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
+    let dim = 0.35 * (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
+    let fingers = if clear > 0.0 { 5 } else { 6 };
+    let skin = Color32::from_rgb(236, 206, 184);
+    let edge = Color32::from_rgb(110, 70, 70);
+    let alpha = (0.55 + 0.4 * clear) * rise;
+    for side in [-1.0f32, 1.0] {
+        let base = Pos2::new(m.w * 0.5 + side * 150.0 * u, m.h + 40.0 * u - rise * 240.0 * u);
+        let tilt = -side * 0.22;
+        let rot = |v: Vec2| Vec2::new(v.x * tilt.cos() - v.y * tilt.sin(), v.x * tilt.sin() + v.y * tilt.cos());
+        // Palm.
+        let palm = [Vec2::new(-52.0, 0.0), Vec2::new(52.0, 0.0), Vec2::new(60.0, -100.0), Vec2::new(-60.0, -100.0)];
+        let pts: Vec<Pos2> = palm.iter().map(|v| base + rot(*v * u)).collect();
+        p.add(Shape::convex_polygon(pts, a(skin, alpha), Stroke::new(2.0 * u, a(edge, alpha))));
+        for f in 0..fingers {
+            let s = f as f32 / (fingers - 1) as f32;
+            let wob = if clear < 1.0 { (t * 5.0 + f as f32 * 1.3 + side).sin() * 0.12 * (1.0 - clear) } else { 0.0 };
+            let ang = (-0.55 + 1.1 * s) * 0.9 + wob;
+            let len = (88.0 - (s - 0.5).abs() * 36.0 + if f == fingers - 1 && clear == 0.0 { 10.0 } else { 0.0 }) * u;
+            let root = base + rot(Vec2::new(-48.0 + 96.0 * s, -96.0) * u);
+            let dir = rot(Vec2::new(ang.sin(), -ang.cos()));
+            let tip = root + dir * len;
+            p.line_segment([root, tip], Stroke::new(20.0 * u, a(edge, alpha)));
+            p.line_segment([root, tip], Stroke::new(16.0 * u, a(skin, alpha)));
+            p.circle_filled(tip, 8.0 * u, a(skin, alpha));
+        }
+    }
+    let msg = if clear > 0.0 { "five fingers. you are dreaming." } else { "you look at your hands..." };
+    let k2 = (k / 0.15).min(1.0);
+    text(p, Pos2::new(m.w * 0.5, m.h * 0.9), Align2::CENTER_CENTER, msg, 34.0 * u, a(if clear > 0.0 { GOLD } else { PAPER }, k2));
+    text(p, Pos2::new(m.w * 0.5, m.h * 0.9 + 30.0 * u), Align2::CENTER_CENTER, "hold still", 18.0 * u, a(PAPER, 0.6 * k2 * (1.0 - clear)));
+}
+
+// ------------------------------------------------------------ photo mode
+
+/// The paper border of a polaroid, with the dream's name written along the bottom.
+pub fn draw_polaroid(p: &Painter, m: &Metrics, name: &str, date: &str) {
+    let u = m.u;
+    let paper = Color32::from_rgb(245, 240, 228);
+    let (side, top, bottom) = (m.h * 0.05, m.h * 0.05, m.h * 0.21);
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h));
+    let inner = Rect::from_min_max(Pos2::new(side + (m.w - m.h) * 0.0, top), Pos2::new(m.w - side, m.h - bottom));
+    // Four bars of paper around the picture.
+    p.rect_filled(Rect::from_min_max(full.min, Pos2::new(m.w, inner.top())), 0.0, paper);
+    p.rect_filled(Rect::from_min_max(Pos2::new(0.0, inner.bottom()), full.max), 0.0, paper);
+    p.rect_filled(Rect::from_min_max(Pos2::new(0.0, inner.top()), Pos2::new(inner.left(), inner.bottom())), 0.0, paper);
+    p.rect_filled(Rect::from_min_max(Pos2::new(inner.right(), inner.top()), Pos2::new(m.w, inner.bottom())), 0.0, paper);
+    // A hint of depth where the picture sits in the card.
+    p.rect_stroke(inner, 0.0, Stroke::new(2.0 * u, Color32::from_rgba_unmultiplied(70, 50, 40, 70)));
+    let ink = Color32::from_rgb(52, 44, 78);
+    let size = (m.h * 0.062).min(46.0 * u * 1.6);
+    let mut shown = name.to_string();
+    while shown.chars().count() > 4 && width_of(p, &shown, size) > inner.width() * 0.9 {
+        shown.pop();
+    }
+    let w = width_of(p, &shown, size);
+    hand_text(p, Pos2::new(m.w * 0.5 - w * 0.5, inner.bottom() + bottom * 0.14), &shown, usize::MAX, size, ink, name.len() as u32 + 3);
+    let ds = size * 0.62;
+    let dw = width_of(p, date, ds);
+    hand_text(p, Pos2::new(m.w * 0.5 + w * 0.5 - dw, inner.bottom() + bottom * 0.58), date, usize::MAX, ds, a(ink, 0.8), 77);
+    // A little tape-brown stain, so it has been somewhere.
+    p.circle_filled(Pos2::new(inner.right() - 30.0 * u, inner.bottom() + bottom * 0.7), 3.0 * u, Color32::from_rgba_unmultiplied(160, 120, 80, 30));
+}
+
+/// Photo mode's controls, and the shutter. `capture` hides the controls for the shot.
+pub fn draw_photo(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let ph = &f.photo;
+    let name = f.sim.as_ref().map_or("a dream".to_string(), |s| s.dream.name.clone());
+    if ph.filter.framed() {
+        draw_polaroid(p, m, &name, &f.date);
+    }
+    if ph.shutter > 0.0 {
+        p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::WHITE, ph.shutter * 0.85));
+    }
+    if ph.capture {
+        return;
+    }
+    // Viewfinder corners.
+    let (ins, len) = (if ph.filter.framed() { m.h * 0.08 } else { 28.0 * u }, 26.0 * u);
+    let col = a(PAPER, 0.8);
+    for (cx, cy, sx, sy) in [(ins, ins, 1.0, 1.0), (m.w - ins, ins, -1.0, 1.0), (ins, m.h - ins, 1.0, -1.0), (m.w - ins, m.h - ins, -1.0, -1.0)] {
+        p.line_segment([Pos2::new(cx, cy), Pos2::new(cx + sx * len, cy)], Stroke::new(2.0 * u, col));
+        p.line_segment([Pos2::new(cx, cy), Pos2::new(cx, cy + sy * len)], Stroke::new(2.0 * u, col));
+    }
+    let panel = Rect::from_center_size(Pos2::new(m.w * 0.5, 40.0 * u), Vec2::new(420.0 * u, 44.0 * u));
+    p.rect_filled(panel, 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.72));
+    text(p, panel.center(), Align2::CENTER_CENTER, &format!("<  {}  >", ph.filter.name()), 26.0 * u, GOLD);
+    text(p, Pos2::new(m.w * 0.5, 64.0 * u), Align2::CENTER_TOP, &format!("look {}/{}", crate::postcard::FILTERS.iter().position(|x| *x == ph.filter).unwrap_or(0) + 1, crate::postcard::FILTERS.len()), 14.0 * u, a(PAPER, 0.6));
+    let hint = "A/D or drag: turn   W/S: tilt   wheel or Q/E: zoom   F or 1-5: look   ENTER: take the picture   P: back to the dream";
+    let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 26.0 * u), Vec2::new(m.w.min(1100.0 * u), 30.0 * u));
+    p.rect_filled(r, 4.0 * u, a(Color32::from_rgb(8, 6, 18), 0.6));
+    text(p, r.center(), Align2::CENTER_CENTER, hint, 17.0 * u, a(PAPER, 0.9));
+    if let Some((msg, left)) = &ph.note {
+        let k = (left / 0.6).min(1.0);
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.5 + m.h * 0.3), Vec2::new((msg.len() as f32 * 11.0 + 60.0).min(m.w * 0.95), 54.0 * u));
+        p.rect_filled(r, 6.0 * u, a(Color32::from_rgb(10, 8, 24), 0.85 * k));
+        p.rect_stroke(r, 6.0 * u, Stroke::new(2.0 * u, a(GOLD, k)));
+        text(p, r.center_top() + Vec2::new(0.0, 6.0 * u), Align2::CENTER_TOP, "POSTCARD KEPT", 18.0 * u, a(GOLD, k));
+        text(p, r.center_bottom() - Vec2::new(0.0, 6.0 * u), Align2::CENTER_BOTTOM, msg, 17.0 * u, a(PAPER, k));
+    }
+}
+
+// ------------------------------------------------------------ flashback
+
+pub fn draw_flashback(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let t = f.screen_t;
+    let bar = crate::cine::bars(t) * m.h;
+    let black = Color32::from_rgb(4, 2, 6);
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, bar)), 0.0, black);
+    p.rect_filled(Rect::from_min_size(Pos2::new(0.0, m.h - bar), Vec2::new(m.w, bar)), 0.0, black);
+    // The old film flickers.
+    let flick = 0.03 + 0.03 * hash((t * 24.0) as u32);
+    p.rect_filled(Rect::from_min_size(Pos2::new(0.0, bar), Vec2::new(m.w, m.h - bar * 2.0)), 0.0, Color32::from_rgba_unmultiplied(255, 230, 190, (flick * 255.0) as u8));
+    let k = (t / 0.7).min(1.0) * ((crate::cine::SECS - t) / 0.5).clamp(0.0, 1.0);
+    let place = f.sim.as_ref().map_or(String::new(), |s| s.dream.name.clone());
+    text(p, Pos2::new(m.w * 0.5, bar * 0.5), Align2::CENTER_CENTER, "you remember this place", 24.0 * u, a(Color32::from_rgb(240, 214, 170), k));
+    text(p, Pos2::new(m.w * 0.5, m.h - bar * 0.62), Align2::CENTER_CENTER, &place.to_lowercase(), 22.0 * u, a(Color32::from_rgb(220, 196, 160), k * 0.9));
+    text(p, Pos2::new(m.w - 24.0 * u, m.h - bar * 0.25), Align2::RIGHT_CENTER, "ENTER: skip", 15.0 * u, a(PAPER, 0.55 * k));
+}
+
+// ------------------------------------------------------------ the journal
+
+/// One journal page: ruled paper, handwriting. `t` seconds into its writing;
+/// pass a large `t` for a page that is simply there.
+pub fn draw_journal_page(p: &Painter, m: &Metrics, sheet: Rect, page: &crate::journal::Page, t: f32, heading: &str) {
+    let u = m.u;
+    p.rect_filled(sheet.translate(Vec2::new(8.0 * u, 10.0 * u)), 3.0 * u, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+    p.rect_filled(sheet, 3.0 * u, Color32::from_rgb(238, 230, 208));
+    p.rect_stroke(sheet, 3.0 * u, Stroke::new(1.5 * u, Color32::from_rgb(190, 170, 130)));
+    // Rules and the margin.
+    let lh = 38.0 * u;
+    let top = sheet.top() + 118.0 * u;
+    let mut y = top;
+    while y < sheet.bottom() - 40.0 * u {
+        p.line_segment([Pos2::new(sheet.left() + 16.0 * u, y + lh * 0.82), Pos2::new(sheet.right() - 16.0 * u, y + lh * 0.82)], Stroke::new(1.0 * u, Color32::from_rgba_unmultiplied(110, 130, 170, 70)));
+        y += lh;
+    }
+    p.line_segment([Pos2::new(sheet.left() + 66.0 * u, sheet.top() + 12.0 * u), Pos2::new(sheet.left() + 66.0 * u, sheet.bottom() - 12.0 * u)], Stroke::new(1.5 * u, Color32::from_rgba_unmultiplied(200, 90, 90, 110)));
+    let ink = Color32::from_rgb(38, 40, 96);
+    let faint = Color32::from_rgb(120, 104, 130);
+    text(p, Pos2::new(sheet.left() + 92.0 * u, sheet.top() + 22.0 * u), Align2::LEFT_TOP, heading, 20.0 * u, a(faint, 0.9));
+    let written = crate::journal::written(page, t);
+    let head_n = ((t / 0.5).min(1.0) * 40.0) as usize;
+    hand_text(p, Pos2::new(sheet.left() + 92.0 * u, sheet.top() + 52.0 * u), &format!("{}   (night {})", page.date, page.night), head_n, 34.0 * u, ink, page.night + 1);
+    let maxw = sheet.width() - 92.0 * u - 40.0 * u;
+    let all_lines: Vec<String> = page.lines.iter().cloned().chain(std::iter::once(format!("- {}", page.closing))).collect();
+    // Shrink the handwriting a little if the night was long enough to overflow the page.
+    let room = sheet.bottom() - top - 24.0 * u;
+    let mut shrink = 1.0f32;
+    for _ in 0..3 {
+        let n: usize = all_lines.iter().map(|l| wrap_lines(p, l, 30.0 * u * shrink, maxw).len()).sum();
+        if n as f32 * lh * shrink + lh * 0.3 <= room {
+            break;
+        }
+        shrink *= 0.84;
+    }
+    let (size, lh) = (30.0 * u * shrink, lh * shrink);
+    let mut y = top + 6.0 * u;
+    let all: Vec<&String> = page.lines.iter().chain(std::iter::once(&page.closing)).collect();
+    for (i, line) in all.iter().enumerate() {
+        let closing = i == all.len() - 1;
+        let text_line = if closing { format!("- {line}") } else { (*line).clone() };
+        let wrapped = wrap_lines(p, &text_line, size, maxw - if closing { 20.0 * u } else { 0.0 });
+        if closing {
+            y += lh * 0.3;
+        }
+        let mut left = written.get(i).copied().unwrap_or(0) + if closing && written.get(i).copied().unwrap_or(0) > 0 { 2 } else { 0 };
+        let col = if closing { Color32::from_rgb(110, 50, 140) } else { ink };
+        for (j, sub) in wrapped.iter().enumerate() {
+            let n = sub.chars().count();
+            let shown = left.min(n);
+            let x = sheet.left() + 92.0 * u + if closing { 20.0 * u } else { 0.0 };
+            if shown > 0 {
+                hand_text(p, Pos2::new(x, y), sub, shown, size, col, (i * 31 + j * 7) as u32);
+            }
+            left = left.saturating_sub(n + 1);
+            y += lh;
+        }
+    }
+}
+
+pub fn draw_journal(p: &Painter, m: &Metrics, f: &Flow) {
+    let Some(page) = f.save.journal.get(f.journal_page) else { return };
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(6, 4, 14), 0.9));
+    let heading = if f.woke_early { "morning. i slid out early." } else { "morning" };
+    let w = (m.w * 0.62).min(900.0 * m.u).max(440.0 * m.u);
+    let sheet = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.5), Vec2::new(w, m.h * 0.84));
+    draw_journal_page(p, m, sheet, page, f.screen_t, heading);
+    let total = crate::journal::total_secs(page);
+    let done = f.screen_t >= total;
+    let hint = if done { "ENTER: close the journal" } else { "ENTER: finish the page" };
+    let blink = if done { 0.6 + 0.3 * (f.screen_t * 3.0).sin().abs() } else { 0.55 };
+    text(p, Pos2::new(m.w * 0.5, m.h - 18.0 * m.u), Align2::CENTER_BOTTOM, hint, 22.0 * m.u, a(GOLD, blink));
+}
+
+/// The journal as a tab of the memories screen: leaf through the nights.
+pub fn draw_journal_tab(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let n = f.save.journal.len();
+    if n == 0 {
+        text(p, Pos2::new(60.0 * u, 226.0 * u), Align2::LEFT_TOP, "no pages yet. each morning you wake, a page is written here.", 24.0 * u, a(PAPER, 0.7));
+        return;
+    }
+    let i = f.journal_page.min(n - 1);
+    let w = (m.w * 0.62).min(900.0 * u).max(440.0 * u);
+    let sheet = Rect::from_min_max(Pos2::new((m.w - w) * 0.5, 138.0 * u), Pos2::new((m.w + w) * 0.5, m.h - 52.0 * u));
+    draw_journal_page(p, m, sheet, &f.save.journal[i], 1.0e6, &format!("page {} of {}", i + 1, n));
+    text(p, Pos2::new(m.w - 60.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, "up/down: leaf through the nights   left/right: dreamers", 22.0 * u, a(Color32::from_rgb(150, 146, 160), 0.8));
+}
