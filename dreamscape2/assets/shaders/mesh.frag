@@ -4,6 +4,7 @@ in vec3 vNormal;
 noperspective in vec2 vUV;
 in float vFog;
 in vec3 vWorld;
+noperspective in vec3 vWorldA;
 out vec4 FragColor;
 
 uniform vec4 uColor;
@@ -20,6 +21,8 @@ uniform float uBands;      // how many times the gradient wraps across the field
 uniform vec2 uNK;          // integer tile count, ring tightness
 uniform vec3 uWv[4];       // four random waves: fx, fy, phase
 uniform vec4 uSpot;        // sight pool: x, z, radius, strength
+uniform int uStyle;        // mood look: 0 dream, 1 psx, 2 toon, 3 noir, 4 lightmapped, 5 pixel
+uniform float uStyleK;     // strength 0..1
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -96,22 +99,47 @@ float field(vec2 q, int id) {
     return v * 0.25 + 0.5;
 }
 
+float lum3(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
 void main() {
     vec3 base = uColor.rgb;
+    vec3 wp = vWorld;
+    // psx: the texture swims (affine) and is made of fat texels.
+    if (uStyle == 1) { wp = mix(vWorld, vWorldA, uStyleK); }
+    float texels = (uStyle == 1 || uStyle == 5) ? mix(64.0, uStyle == 5 ? 6.0 : 15.0, uStyleK) : 0.0;
     vec3 emis = vec3(0.0);
     if (uPattern > 0 && uPatternAmt > 0.0) {
         // Floors read from above, walls from the side. One tile is four metres.
-        vec2 q = abs(vNormal.y) > 0.5 ? vWorld.xz * 0.25 : (abs(vNormal.x) > 0.5 ? vWorld.zy * 0.25 : vWorld.xy * 0.25);
+        vec2 q = abs(vNormal.y) > 0.5 ? wp.xz * 0.25 : (abs(vNormal.x) > 0.5 ? wp.zy * 0.25 : wp.xy * 0.25);
+        if (texels > 0.0) { q = floor(q * texels) / texels; }
         if (uWarp.x > 0.0) {
             q += uWarp.x * 0.5 * vec2(sin(q.y * uWarp.y * 3.0 + uWarp.z + uTime * 0.2), cos(q.x * uWarp.y * 2.7 + uWarp.z * 1.3 + uTime * 0.17));
         }
         float v = field(q, uPattern);
+        if (uStyle == 2 || uStyle == 5) { v = mix(v, floor(v * 3.0 + 0.5) / 3.0, uStyleK); }
         vec3 pc = grad(v * uBands + uTime * 0.02);
         base = mix(base, pc, 0.85 * uPatternAmt);
     }
     float n = hash(floor(vUV * 5.0) + floor(vWorld.xy + vWorld.zz));
     base *= 0.93 + 0.14 * n;
-    vec3 col = base * vLit + base * uEmissive + emis;
+    vec3 lit = vLit;
+    vec3 glow = base * uEmissive;
+    if (uStyle == 2 || uStyle == 5) {
+        // Cel bands: the light steps instead of sliding; colours flatten to a few shades.
+        float lum = max(lum3(vLit), 0.001);
+        float steps = uStyle == 5 ? 2.0 : 3.0;
+        float b = ceil(clamp(lum, 0.0, 1.0) * steps - 0.15) / steps;
+        lit = mix(vLit, vLit * (max(b, 0.34) / lum), uStyleK);
+        base = mix(base, floor(base * 5.0 + 0.5) / 5.0, uStyleK * 0.6);
+    } else if (uStyle == 3) {
+        // Noir: no colour but red, shadows that are shadows.
+        float lum = max(lum3(vLit), 0.001);
+        float hard = mix(0.12, 1.25, smoothstep(0.30, 0.46, lum));
+        lit = mix(vLit, vLit * (hard / lum), uStyleK);
+        base = mix(base, vec3(lum3(base)), uStyleK);
+        glow = mix(glow, vec3(1.0, 0.06, 0.08) * (lum3(glow) * 1.6 + uEmissive * 0.3), uStyleK);
+    }
+    vec3 col = base * lit + glow + emis;
     col = mix(col, uFogColor, vFog);
     if (uSpot.w > 0.0) {
         float pool = 1.0 - smoothstep(uSpot.z * 0.45, uSpot.z, distance(vWorld.xz, uSpot.xy));

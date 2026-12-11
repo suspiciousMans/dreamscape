@@ -161,11 +161,17 @@ pub fn plan(d: &Dream) -> Vec<Turn> {
     let make = |k: TurnKind, own: bool| {
         let k2 = fits(k, d);
         let (t, l) = if own && k2 == k { (title, line) } else { k2.generic() };
-        Turn { kind: k2, title: t.to_string(), line: l.to_string() }
+        let q = if own && k2 == k { format!("turn:{:?}", d.theme) } else { format!("turnkind:{k2:?}") };
+        let (title, line) = crate::storyscript::turn(&q, d.depth as u32).unwrap_or((t.to_string(), l.to_string()));
+        Turn { kind: k2, title, line }
     };
+    // In REM the dream turns twice where it could have turned once.
+    let rem = crate::sleep::strange_bonus(d.depth) > 0.0 && d.pieces.len() >= 2;
     match d.size {
         Size::Vast => vec![make(main, true), make(alt, false)],
+        Size::Large if rem => vec![make(main, true), make(alt, false)],
         Size::Large => vec![make(main, true)],
+        _ if rem => vec![make(main, true), make(alt, false)],
         _ => {
             if rng.chance(0.25) {
                 vec![make(alt, false)]
@@ -189,6 +195,21 @@ mod tests {
             assert_ne!(k, alt, "{t:?}: the second turn should differ");
             assert!(titles.insert(title), "{t:?}: title used twice");
         }
+    }
+
+    #[test]
+    fn rem_dreams_turn_more_often() {
+        let mut more = 0;
+        for (i, t) in ALL_THEMES.iter().enumerate() {
+            // Depth 3 opens in deep sleep and ends in REM; depth 4 opens in REM.
+            let calm = plan(&generate(*t, 1, 500 + i as u64, false, false)).len();
+            let rem = plan(&generate(*t, 4, 500 + i as u64, false, false)).len();
+            assert!(rem >= 1);
+            if rem > calm {
+                more += 1;
+            }
+        }
+        assert!(more > 0, "no dream turned more in REM");
     }
 
     #[test]

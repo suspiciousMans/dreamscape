@@ -83,7 +83,7 @@ const FIRST: [&str; 48] = ["Ada","Ben","Cleo","Dev","Eli","Farah","Gus","Hana","
 #[rustfmt::skip]
 const JOBS: [&str; 24] = ["nurse","teacher","line cook","night guard","accountant","bus driver","student","translator","vet","barista","engineer","florist","paramedic","librarian","warehouse picker","call-centre agent","carpenter","designer","cleaner","pharmacist","lab tech","delivery rider","social worker","musician"];
 #[rustfmt::skip]
-const PLACES: [&str; 16] = ["the station","the corner shop","the hospital car park","the old school","the laundrette","the bridge","the office lift","the bus stop","the pier","the night bus","the supermarket","the waiting room","the park bench","the 24-hour diner","the stairwell","the library"];
+pub const PLACES: [&str; 16] = ["the station","the corner shop","the hospital car park","the old school","the laundrette","the bridge","the office lift","the bus stop","the pier","the night bus","the supermarket","the waiting room","the park bench","the 24-hour diner","the stairwell","the library"];
 #[rustfmt::skip]
 const RELATIONS: [&str; 8] = ["sister","brother","mum","dad","best friend","partner","grandad","old flatmate"];
 
@@ -189,6 +189,10 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub object: &'static str,
+    /// "3 of 12".
+    pub count: String,
+    /// Your own notes: "ACT II  ·  UNDERTOW".
+    pub act: Option<String>,
 }
 
 /// One story per weight, six beats: a hint, it growing, the worst of it,
@@ -264,15 +268,59 @@ fn arc(w: Weight) -> [&'static str; 6] {
     }
 }
 
-/// Your own story also has six notes about the eye and the dream.
+/// Your own story: twelve notes, four acts, a descent toward the part of you
+/// that has been writing them. Act I worries, act II buried memories, act III
+/// the nightmares and the others, act IV the subconscious speaking back.
+/// The last note leads straight into `ENDING_LINES`.
+pub const ACTS: [(&str, &str); 4] = [
+    ("I", "SURFACE"),
+    ("II", "UNDERTOW"),
+    ("III", "THE DEEP"),
+    ("IV", "WHAT LISTENS"),
+];
+
+/// Notes per act.
+pub const ACT_LEN: u32 = 3;
+
+/// Which act your k-th note belongs to.
+pub fn act_of(k: u32) -> usize {
+    ((k / ACT_LEN) as usize).min(ACTS.len() - 1)
+}
+
+/// A line under the chapter title, the first time an act begins.
+pub const ACT_LINES: [&str; 4] = [
+    "the worries come first. they are the easy ones to find.",
+    "something is pulling, gently, from below.",
+    "the nightmares are not monsters. keep walking.",
+    "someone has been waiting at the bottom. it is not a stranger.",
+];
+
 #[rustfmt::skip]
-const SELF: [&str; 6] = [
-    "There's an eye behind my eyes. It's been watching this whole time. I think it's mine.",
-    "The nightmares aren't monsters. They're the things I haven't said.",
-    "The eye opens when I stop running. I keep forgetting that.",
-    "Other people's dreams leak into mine down here. Everyone is carrying something.",
-    "I don't know how long I've been asleep. These notes help me remember who I was.",
-    "The bottom isn't the end of the dream. It's where I keep the thing I'm afraid of.",
+const SELF: [(&str, &str); 12] = [
+    ("Static",
+     "I can't switch my head off. {place}, the {job} thing, what I said to {p}. They line up behind my eyes every night and wait their turn."),
+    ("Inventory",
+     "I'm good at counting what might go wrong tomorrow. It keeps me from looking at what's already wrong today."),
+    ("A quieter place",
+     "The dream is quieter than my head. I keep walking in it anyway. Something down here seems to want me to."),
+    ("The door",
+     "There's a door in me I walk past without turning my head. Behind it is an afternoon at {place} that I've never told anyone about."),
+    ("What I kept",
+     "Found the {obj} by the stairs and knew the smell of it at once. I didn't know I still had that. How much else is down here?"),
+    ("The arrangement",
+     "When I was small I decided that feeling nothing was the same as being safe. It worked for a long time. It's the reason I'm tired."),
+    ("The nightmares",
+     "The nightmares aren't monsters. They're the things I haven't said, dressed as something easy to run from."),
+    ("Leaks",
+     "Other people's dreams get in here. {p} is not the only one carrying something and calling it normal. Nobody says it out loud."),
+    ("The patient one",
+     "Something here knows me better than I do. It isn't cruel. It's patient. It has been waiting for me to stop running."),
+    ("Behind the eyes",
+     "i have been the eye behind your eyes. i wrote the worries in the dark so that you would eventually read them."),
+    ("Look",
+     "i never wanted you afraid. i wanted you to look. it took you all this way, and that is all right. it takes everyone this way."),
+    ("Put it down",
+     "you can set {p} down for a minute. all of it. i will hold it. i am the part of you that kept every note."),
 ];
 
 fn fill(t: &str, d: &Dreamer, theme: DreamTheme, k: u32) -> String {
@@ -284,25 +332,24 @@ fn fill(t: &str, d: &Dreamer, theme: DreamTheme, k: u32) -> String {
 
 /// The k-th note of dreamer `d`, as found in a `theme` dream.
 pub fn note(d: &Dreamer, k: u32, theme: DreamTheme) -> Note {
-    let body = if d.id == 0 {
-        // Yours alternate: something about the dream, then something about your life.
-        if k % 2 == 0 {
-            SELF[(k / 2) as usize % 6].to_string()
-        } else {
-            arc(d.weight)[(k / 2) as usize % 6].to_string()
-        }
-    } else {
-        arc(d.weight)[k as usize % 6].to_string()
-    };
-    let who = if d.id == 0 {
-        "you".to_string()
-    } else {
-        d.name.clone()
-    };
+    if d.id == 0 {
+        let (title, body) = SELF[k as usize % SELF.len()];
+        let (num, name) = ACTS[act_of(k)];
+        return Note {
+            title: title.to_string(),
+            body: fill(body, d, theme, k),
+            object: object(theme, k),
+            count: format!("{} of {}", k + 1, notes_for(0)),
+            act: Some(format!("ACT {num}  ·  {name}")),
+        };
+    }
+    let body = arc(d.weight)[k as usize % 6];
     Note {
-        title: format!("{} · {} of {}", who, k + 1, notes_for(d.id)),
-        body: fill(&body, d, theme, k),
+        title: format!("{} · {} of {}", d.name, k + 1, notes_for(d.id)),
+        body: fill(body, d, theme, k),
         object: object(theme, k),
+        count: format!("{} of {}", k + 1, notes_for(d.id)),
+        act: None,
     }
 }
 
@@ -329,6 +376,32 @@ pub struct Lore {
     /// Fusion recipes discovered (sorted theme pairs, as indices into ALL_THEMES).
     pub recipes: Vec<(usize, usize)>,
     pub ending_seen: bool,
+    /// Dreams in a row that ended without one of your own notes read.
+    pub dry: u32,
+    /// The dream seed whose note was already read (a reload will not hand out another).
+    pub last_read: u64,
+    /// Fears calmed and fears struck down, over the whole save (the shadow remembers).
+    pub calmed: u32,
+    pub struck: u32,
+    /// Memory fragments gathered from calmed fears; every third speeds the next note.
+    pub fragments: u32,
+    /// Where you walked in your last dream, as cell offsets from its start (the shadow walks it).
+    pub crumbs: Vec<(i16, i16)>,
+    /// Times the shadow has been seen from afar, and whether you have spoken with it.
+    pub shadow_seen: u32,
+    pub shadow_spoke: bool,
+    /// The basement: rooms (0..11 your notes, 12 the deepest) you have walked into,
+    /// and the ones that already stood the last time you went down.
+    pub basement_visited: Vec<u32>,
+    pub basement_known: Vec<u32>,
+    /// Which dream each of your own notes was found in (note, index into `ALL_THEMES`).
+    pub found_in: Vec<(u32, u32)>,
+    /// Other dreamers you have spoken with inside their own dreams.
+    pub met: Vec<u32>,
+    /// Favours done: (dreamer, the note it revealed).
+    pub helped: Vec<(u32, u32)>,
+    /// Dreamers who have said goodbye (their arc is done and they will not come again).
+    pub farewell: Vec<u32>,
 }
 
 impl Lore {
@@ -362,6 +435,39 @@ impl Lore {
     pub fn next_note(&self, id: u32, depth: u32) -> Option<u32> {
         let k = (0..notes_for(id)).find(|&k| !self.has(id, k))?;
         (id == 0 || depth >= depth_for(k)).then_some(k)
+    }
+
+    /// The note a favour for `id` would reveal at `depth`: their next unread one,
+    /// a little before its depth would normally allow (helping is a shortcut of
+    /// one step, never more).
+    pub fn favour_note(&self, id: u32, depth: u32) -> Option<u32> {
+        if id == 0 {
+            return None;
+        }
+        let k = (0..notes_for(id)).find(|&k| !self.has(id, k))?;
+        (depth + 3 >= depth_for(k)).then_some(k)
+    }
+
+    /// Helping `id` reveals their next note right there. If the dream's own
+    /// note was that one, it is spent (the page is not found twice).
+    pub fn reveal(&mut self, id: u32, dream_seed: u64, depth: u32) -> Option<Found> {
+        let k = self.favour_note(id, depth)?;
+        let was_pending = self.pending(dream_seed, depth) == Some((id, k));
+        self.found(id, k);
+        self.helped.push((id, k));
+        if !self.met.contains(&id) {
+            self.met.push(id);
+        }
+        if was_pending {
+            self.last_read = dream_seed;
+            self.dry = 0;
+        }
+        let mut collected = false;
+        if self.dreamer_complete(id) && !self.dreamers.contains(&id) {
+            self.dreamers.push(id);
+            collected = true;
+        }
+        Some(Found { id, k, collected, ending: false })
     }
 
     /// The companion riding along, if they're still a collected dreamer.
@@ -466,14 +572,29 @@ pub fn openness(age: f32) -> f32 {
 }
 
 impl Lore {
-    /// What a finished dream turns up: the owner's next note, if any.
-    pub fn collect(&mut self, dream_seed: u64, depth: u32) -> Option<Found> {
-        if self.save_seed == 0 {
+    /// The note waiting in this dream, if any: (dreamer, note). Yours roughly
+    /// every one or two dreams (never three dry dreams running); another
+    /// dreamer's note interleaves when it is their turn and the depth allows.
+    pub fn pending(&self, dream_seed: u64, depth: u32) -> Option<(u32, u32)> {
+        if self.save_seed == 0 || self.last_read == dream_seed {
             return None;
         }
-        let id = owner(self.save_seed, dream_seed);
-        let k = self.next_note(id, depth)?;
+        let mut id = owner(self.save_seed, dream_seed);
+        if self.dry >= 2 {
+            id = 0;
+        }
+        if let Some(k) = self.next_note(id, depth) {
+            return Some((id, k));
+        }
+        self.next_note(0, depth).map(|k| (0, k))
+    }
+
+    /// The note is read: it is yours now.
+    pub fn collect(&mut self, dream_seed: u64, depth: u32) -> Option<Found> {
+        let (id, k) = self.pending(dream_seed, depth)?;
         self.found(id, k);
+        self.last_read = dream_seed;
+        self.dry = 0;
         let complete = self.dreamer_complete(id);
         let mut collected = false;
         if complete && id != 0 && !self.dreamers.contains(&id) {
@@ -483,6 +604,13 @@ impl Lore {
         let ending = complete && id == 0 && !self.ending_seen;
         Some(Found { id, k, collected, ending })
     }
+
+    /// A dream is over. If its note went unread, the next one comes sooner.
+    pub fn end_dream(&mut self, dream_seed: u64) {
+        if self.last_read != dream_seed {
+            self.dry += 1;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +619,178 @@ pub struct Found {
     pub k: u32,
     pub collected: bool,
     pub ending: bool,
+}
+
+// ------------------------------------------------------------ fears
+
+/// What a calmed fear says: a line in the voice of your own weight, changing
+/// as the acts go on (accusing, then confessing, then tired, then gentle).
+pub fn fear_line(w: Weight, act: usize) -> &'static str {
+    let a = act.min(3);
+    match w {
+        Weight::Grief => ["if you stop thinking about them, they are really gone.", "i am the room you keep the door shut on. i am not angry. i am still waiting.", "i only stayed this loud because nobody sat with me.", "you can say their name now. i will stop shouting."][a],
+        Weight::Burnout => ["one more thing. there is always one more thing.", "i learned to run because standing still felt like falling.", "i am so tired. i did not know you were too.", "you are allowed to put the whole day down."][a],
+        Weight::Anxiety => ["what if. what if. what if.", "i count the exits so you do not have to. nobody has ever asked me to stop.", "i was only ever trying to get ready. nothing came.", "it is quiet when you breathe out. listen."][a],
+        Weight::Loneliness => ["nobody noticed you leave the room.", "i grew out of every message you did not send.", "i do not want you alone. i only know how to keep you company by being cold.", "someone is closer than the dark makes it seem."][a],
+        Weight::Guilt => ["you should have said something. you know the thing.", "i keep the receipt for everything you are sorry about.", "i never got to be forgiven. i only got to keep score.", "you were allowed to be a person that day."][a],
+        Weight::Insomnia => ["sleep is a door and i am sitting against it.", "if you close your eyes, who is watching the dark?", "i have been awake since before you were.", "you can go. i will keep watch."][a],
+        Weight::Heartbreak => ["i am the song you skip. you skip it every time.", "i kept their coat on the hook. i did not know how to take it off.", "it was real. that is why it hurts. that is all i am.", "it can have mattered, and be over."][a],
+        Weight::Pressure => ["everyone is watching. everyone is waiting. do not drop it.", "i taught you that being enough was somewhere you had to get to.", "i built a very tall ladder. i cannot find the top.", "you are allowed to be unfinished."][a],
+    }
+}
+
+/// How many memory fragments make a note come sooner.
+pub const FRAGMENTS_PER_NUDGE: u32 = 3;
+
+impl Lore {
+    /// Your current act, by the notes of your own you have read.
+    pub fn act(&self) -> usize {
+        act_of(self.count(0))
+    }
+
+    /// A fear was calmed: it leaves a memory fragment, and every few of them
+    /// bring the next note of yours sooner (as if a dream had gone by unread).
+    /// Returns true when this one made the nudge.
+    pub fn calmed_one(&mut self) -> bool {
+        self.calmed += 1;
+        self.fragments += 1;
+        if self.fragments % FRAGMENTS_PER_NUDGE == 0 {
+            self.dry += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+// ------------------------------------------------------------ the shadow's talk
+
+use dust_engine::dialogue::{Choice, Flags, Scene, Story};
+
+/// The order the shadow's talk goes in.
+pub const SHADOW_BEATS: [&str; 5] = ["meet", "fears", "weight", "others", "letting"];
+const SHADOW: &str = "THE SHADOW";
+
+fn sp(t: &str) -> (String, String) {
+    (SHADOW.to_string(), t.to_string())
+}
+fn ch(text: &str, set: &[(&str, i32)], reply: &[&str]) -> Choice {
+    Choice { text: text.to_string(), set: set.iter().map(|(k, v)| (k.to_string(), *v)).collect(), reply: reply.iter().map(|r| sp(r)).collect() }
+}
+fn scene(id: &str, when: &str, requires: &[(&str, i32)], lines: &[&str], choices: Vec<Choice>) -> Scene {
+    Scene { id: id.to_string(), when: when.to_string(), requires: requires.iter().map(|(k, v)| (k.to_string(), *v)).collect(), lines: lines.iter().map(|l| sp(l)).collect(), choices }
+}
+
+/// What the notes you read, the fears you faced and the people you met say
+/// about you: the flags the talk tests.
+pub fn shadow_flags(l: &Lore) -> Flags {
+    let mut f = Flags::default();
+    let me = dreamer(l.save_seed, 0);
+    f.set("listened", l.calmed.min(9) as i32);
+    f.set("fought", l.struck.min(9) as i32);
+    f.set("others", l.dreamers.len() as i32);
+    f.set("notes", l.count(0) as i32);
+    f.set(&format!("weight_{}", me.weight.label()), 1);
+    f
+}
+
+/// The talk, with your own person, place and weight written into it.
+pub fn shadow_story(l: &Lore) -> Story {
+    let me = dreamer(l.save_seed, 0);
+    let (p, place, rel) = (me.person.clone(), me.place, me.relation);
+    let fill = |s: &str| s.replace("{p}", &p).replace("{place}", place).replace("{rel}", rel).replace("{job}", me.job);
+    let mut scenes = vec![];
+    scenes.push(scene("meet", "meet", &[], &[
+        "you walked a long way to sit here.",
+        "i have been walking where you walked. i copied every step. i never learned how to stop.",
+        "do you know who i am?",
+    ], vec![
+        ch("you are me.", &[("kind", 1)], &["i am the part of you that stayed behind on the stairs, and kept every note."]),
+        ch("you are what i was afraid of.", &[("afraid", 1)], &["i was. i am. it is not the same as being your enemy."]),
+        ch("i don't know.", &[("lost", 1)], &["that is allowed. it is the honest answer, and it is where everyone starts."]),
+    ]));
+    scenes.push(scene("fears_listened", "fears", &[("listened", 3)], &[
+        "you stopped for the loud ones. you stood there and let them finish.",
+        "nobody had ever done that. it changed how all of us sound.",
+    ], vec![
+        ch("they only wanted to be heard.", &[("heard", 1)], &["yes. so did you."]),
+        ch("i was scared the whole time.", &[("honest", 1)], &["that is what listening is, mostly."]),
+    ]));
+    scenes.push(scene("fears_fought", "fears", &[("fought", 3)], &[
+        "you struck down a few of them. it is all right. you were frightened.",
+        "they came back, though. they always come back, until someone sits down next to them.",
+    ], vec![
+        ch("i did not know i could do anything else.", &[("heard", 1)], &["now you do."]),
+        ch("i would do it again.", &[("hard", 1)], &["i know. you were taught that, a long time ago."]),
+    ]));
+    scenes.push(scene("fears_few", "fears", &[], &[
+        "you slipped past most of them. that is one way to cross a dream.",
+        "but i was the one counting them. every one of them was a sentence you had not finished.",
+    ], vec![
+        ch("i did not want to hear them.", &[("hard", 1)], &["that is honest. it is also the whole reason they were so loud."]),
+        ch("i was not ready.", &[("honest", 1)], &["and you are, now. that is why you are here."]),
+    ]));
+    let weight_line = |w: Weight| -> String {
+        fill(match w {
+            Weight::Grief => "you keep {p}, your {rel}, close by never speaking of them. i have been carrying the not-speaking for you.",
+            Weight::Burnout => "you have been doing the {job} thing even in your sleep. i have been awake for all of it.",
+            Weight::Anxiety => "you rehearse every conversation with {p} before it happens. i am very tired of being the rehearsal.",
+            Weight::Loneliness => "you tell {p} you are fine, and then you come here and are not.",
+            Weight::Guilt => "what you said to {p} is still in the air at {place}. you cannot un-say it. you can stop saying it to yourself.",
+            Weight::Insomnia => "i keep you up because i do not trust the dark. it has not hurt you in years.",
+            Weight::Heartbreak => "{p} is not coming back through that door. you keep looking at {place} as if they might.",
+            Weight::Pressure => "you are afraid {p} will find out you are only trying your best. you are only trying your best. it is enough.",
+        })
+    };
+    for &w in &ALL_WEIGHTS {
+        let id = format!("weight_{}", w.label());
+        let flag = id.clone();
+        let line = weight_line(w);
+        scenes.push(Scene {
+            id,
+            when: "weight".into(),
+            requires: vec![(flag, 1)],
+            lines: vec![sp(&format!("what you carry is {}.", w.label())), sp(&line)],
+            choices: vec![
+                ch("i am tired of carrying it.", &[("tired", 1)], &["i know. i have been holding the other end."]),
+                ch("i am not ready to put it down.", &[("notyet", 1)], &["then do not. just stop pretending it is not there."]),
+            ],
+        });
+    }
+    // The others whose notes you carried.
+    if let Some(&id) = l.dreamers.first() {
+        let d = dreamer(l.save_seed, id);
+        scenes.push(scene("others", "others", &[("others", 1)], &[
+            &format!("you read {}'s notes too. {} carries {}, and you did not look away.", d.name, d.name, d.weight.label()),
+            "that is where the leaks came from. none of you were carrying it alone.",
+        ], vec![
+            ch("they were not alone. neither am i.", &[("stay", 1)], &["no. you never were. that is the whole secret."]),
+            ch("i hope they wake up too.", &[("stay", 1)], &["they will. in their own time. so will you."]),
+        ]));
+    }
+    scenes.push(scene("letting", "letting", &[], &[
+        "you read all twelve. you left the door open behind every one.",
+        "there is nothing left to find down here. there is only the part where you go up.",
+    ], vec![
+        ch("stay with me when i wake.", &[("stay", 1)], &["i never left. i am the part of you that noticed."]),
+        ch("thank you.", &[("thanks", 1)], &["it was never owed. you are welcome."]),
+        ch("i am ready.", &[("ready", 1)], &["then open your eyes."]),
+    ]));
+    // The story script may rewrite a scene's lines to suit what you did (see story/story.ox).
+    for sc in &mut scenes {
+        let said = crate::storyscript::shadow(&sc.id, l.calmed.min(9) as i32, l.struck.min(9) as i32, l.count(0) as i32, l.dreamers.len() as i32);
+        for (line, new) in sc.lines.iter_mut().zip(said) {
+            if let Some(t) = new {
+                line.1 = t;
+            }
+        }
+    }
+    Story { scenes, endings: vec![] }
+}
+
+/// Scene indexes for the whole talk, in order, for these flags.
+pub fn shadow_plan(story: &Story, flags: &Flags) -> Vec<usize> {
+    SHADOW_BEATS.iter().filter_map(|b| story.find_scene(b, flags, &[], |_| true)).collect()
 }
 
 #[cfg(test)]
@@ -634,5 +934,190 @@ mod tests {
         assert_eq!(line_at(SPOKEN - 0.1).unwrap().0, 5);
         assert!(line_at(SPOKEN).is_none());
         assert_eq!(openness(CREDITS_AT), 0.0);
+    }
+
+    #[test]
+    fn your_notes_form_a_four_act_descent_that_ends_in_the_ending() {
+        assert_eq!(SELF.len() as u32, notes_for(0));
+        assert_eq!(ACTS.len() as u32 * ACT_LEN, notes_for(0));
+        let d = dreamer(11, 0);
+        let mut seen = HashSet::new();
+        for k in 0..12 {
+            let n = note(&d, k, DreamTheme::Garden);
+            assert!(!n.body.contains('{'), "unfilled: {}", n.body);
+            assert!(n.act.as_deref().unwrap().contains(ACTS[act_of(k)].1));
+            assert!(seen.insert(n.body));
+        }
+        assert_eq!(act_of(0), 0);
+        assert_eq!(act_of(3), 1);
+        assert_eq!(act_of(6), 2);
+        assert_eq!(act_of(11), 3);
+        // The subconscious speaks in the eye's own voice.
+        assert!(note(&d, 11, DreamTheme::Garden).body.starts_with("you can"));
+    }
+
+    #[test]
+    fn one_of_yours_turns_up_every_one_or_two_dreams() {
+        // Walk a save through 40 dreams, reading every note on offer.
+        for save in [3u64, 99, 12345] {
+            let mut l = Lore::new(save);
+            let (mut gap, mut worst) = (0, 0);
+            for dream in 0..40u64 {
+                let seed = dream * 7919 + save;
+                match l.pending(seed, 1 + dream as u32) {
+                    Some((0, _)) => {
+                        l.collect(seed, 1 + dream as u32);
+                        gap = 0;
+                    }
+                    Some(_) => {
+                        l.collect(seed, 1 + dream as u32);
+                        gap += 1;
+                    }
+                    None => {
+                        l.end_dream(seed);
+                        gap += 1;
+                    }
+                }
+                worst = worst.max(gap);
+                if l.dreamer_complete(0) {
+                    break;
+                }
+            }
+            assert!(l.dreamer_complete(0), "save {save}: all 12 within 40 dreams");
+            assert!(worst <= 3, "save {save}: {worst} dreams without one of yours");
+        }
+    }
+
+    #[test]
+    fn a_note_is_only_handed_out_once_per_dream() {
+        let mut l = Lore::new(5);
+        assert!(l.pending(77, 1).is_some());
+        l.collect(77, 1).unwrap();
+        assert!(l.pending(77, 1).is_none(), "a reload must not hand out a second note");
+        assert!(l.collect(77, 1).is_none());
+    }
+
+    // ---- fears, the shadow's talk and the save
+
+    #[test]
+    fn every_weight_has_a_fear_that_changes_with_the_act() {
+        use std::collections::HashSet;
+        let mut all = HashSet::new();
+        for w in ALL_WEIGHTS {
+            let lines: Vec<&str> = (0..4).map(|a| fear_line(w, a)).collect();
+            assert!(lines.iter().all(|l| l.len() > 12 && *l == l.to_lowercase()));
+            for l in &lines {
+                assert!(all.insert(*l), "duplicate fear line: {l}");
+            }
+        }
+        assert_eq!(fear_line(Weight::Grief, 9), fear_line(Weight::Grief, 3), "past the last act it stays gentle");
+    }
+
+    #[test]
+    fn every_third_calmed_fear_brings_your_next_note_closer() {
+        let mut l = Lore::new(7);
+        l.dry = 0;
+        assert!(!l.calmed_one() && !l.calmed_one());
+        assert_eq!((l.calmed, l.fragments, l.dry), (2, 2, 0));
+        assert!(l.calmed_one());
+        assert_eq!((l.calmed, l.dry), (3, 1));
+        // Two of those and your own note is due, whoever's turn it was.
+        l.dry = 0;
+        for _ in 0..6 {
+            l.calmed_one();
+        }
+        assert_eq!(l.dry, 2);
+        for seed in 0..40u64 {
+            assert_eq!(l.pending(seed + 1, 1).map(|(id, _)| id), Some(0), "dry >= 2 means yours");
+        }
+    }
+
+    #[test]
+    fn the_acts_follow_your_own_notes() {
+        let mut l = Lore::new(7);
+        assert_eq!(l.act(), 0);
+        for k in 0..12 {
+            l.found(0, k);
+            assert_eq!(l.act(), act_of(l.count(0)));
+        }
+        assert_eq!(l.act(), 3);
+    }
+
+    #[test]
+    fn the_shadows_talk_is_built_from_you_and_always_plays_out() {
+        use dust_engine::dialogue::{Runner, VoterInput};
+        for seed in 1..30u64 {
+            for (calmed, struck, others) in [(0u32, 0u32, 0usize), (5, 0, 1), (0, 5, 0), (6, 6, 2)] {
+                let mut l = Lore::new(seed);
+                l.calmed = calmed;
+                l.struck = struck;
+                l.dreamers = (1..=others as u32).collect();
+                let story = shadow_story(&l);
+                let flags = shadow_flags(&l);
+                let me = dreamer(seed, 0);
+                // Your own weight picks the weight scene.
+                let w = story.find_scene("weight", &flags, &[], |_| true).expect("a weight scene");
+                assert_eq!(story.scenes[w].id, format!("weight_{}", me.weight.label()));
+                let plan = shadow_plan(&story, &flags);
+                assert!(plan.len() >= 4 && plan.len() <= 5, "meet, fears, weight, (others), letting: {plan:?}");
+                assert_eq!(story.scenes[plan[0]].id, "meet");
+                assert_eq!(story.scenes[*plan.last().unwrap()].id, "letting");
+                assert_eq!(plan.iter().any(|&i| story.scenes[i].id == "others"), others > 0);
+                // No placeholder is left unfilled, and every scene ends.
+                let mut f = flags.clone();
+                for &i in &plan {
+                    let sc = &story.scenes[i];
+                    for (_, t) in sc.lines.iter().chain(sc.choices.iter().flat_map(|c| c.reply.iter())) {
+                        assert!(!t.contains('{'), "{}: {t}", sc.id);
+                    }
+                    let mut r = Runner::start(i);
+                    let mut done = false;
+                    for _ in 0..40 {
+                        let (d, _) = r.update(10.0, &story, &mut f, &[VoterInput { confirm: true, nav: 0 }]);
+                        if d {
+                            done = true;
+                            break;
+                        }
+                    }
+                    assert!(done, "{} never ended", sc.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_talk_reflects_how_you_met_your_fears() {
+        let pick = |calmed, struck| {
+            let mut l = Lore::new(5);
+            l.calmed = calmed;
+            l.struck = struck;
+            let s = shadow_story(&l);
+            let f = shadow_flags(&l);
+            s.scenes[s.find_scene("fears", &f, &[], |_| true).unwrap()].id.clone()
+        };
+        assert_eq!(pick(4, 0), "fears_listened");
+        assert_eq!(pick(0, 4), "fears_fought");
+        assert_eq!(pick(0, 0), "fears_few");
+        assert_eq!(pick(4, 4), "fears_listened", "listening is honoured first");
+    }
+
+    #[test]
+    fn a_saves_story_is_the_same_every_time_and_new_fields_load_from_old_saves() {
+        let a = shadow_story(&Lore::new(11));
+        let b = shadow_story(&Lore::new(11));
+        let text = |s: &Story| s.scenes.iter().map(|x| format!("{:?}{:?}", x.lines, x.choices.iter().map(|c| &c.text).collect::<Vec<_>>())).collect::<Vec<_>>();
+        assert_eq!(text(&a), text(&b));
+        assert_ne!(text(&a), text(&shadow_story(&Lore::new(12))), "two saves tell different stories");
+        // Round trip, and an old save without the new fields.
+        let mut l = Lore::new(11);
+        l.calmed = 3;
+        l.fragments = 4;
+        l.crumbs = vec![(0, 0), (2, -1), (4, -1)];
+        l.shadow_spoke = true;
+        let back: Lore = ron::from_str(&ron::to_string(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let old: Lore = ron::from_str("(save_seed: 11, notes: [(0, 0)])").unwrap();
+        assert_eq!((old.calmed, old.crumbs.len(), old.shadow_spoke), (0, 0, false));
+        assert_eq!(old.count(0), 1);
     }
 }

@@ -50,6 +50,9 @@ pub struct Frame {
     pub breathe: f32,
     pub rise: f32,
     pub pulse: f32,
+    /// The mood look (see mood.rs): which, and how strongly.
+    pub style: i32,
+    pub style_k: f32,
     pub lights: Vec<(Vec3, f32, [f32; 3])>,
 }
 
@@ -152,7 +155,7 @@ pub fn torus_mesh(major_seg: u32, minor_seg: u32, major: f32, minor: f32) -> Mes
     MeshData { vertices, indices }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mesh {
     Cube,
     Sphere,
@@ -210,10 +213,11 @@ pub struct Gfx {
     ground: Vec<Option<GpuMesh>>,
 }
 
-const UNIFORMS: [&str; 35] = [
+const UNIFORMS: [&str; 37] = [
     "uModel", "uView", "uProj", "uColor", "uSun", "uSunColor", "uAmbient", "uLightPos", "uLightCol", "uLightCount", "uSnap",
     "uFogStart", "uFogEnd", "uFogCap", "uBreathe", "uRise", "uTime", "uPulse", "uEmissive", "uAccent", "uFogColor",
     "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
+    "uStyle", "uStyleK",
 ];
 
 impl Gfx {
@@ -299,6 +303,8 @@ impl Gfx {
             gl.uniform_1_f32(self.l("uRise"), f.rise);
             gl.uniform_1_f32(self.l("uTime"), f.time);
             gl.uniform_1_f32(self.l("uPulse"), f.pulse);
+            gl.uniform_1_i32(self.l("uStyle"), f.style);
+            gl.uniform_1_f32(self.l("uStyleK"), f.style_k);
             let n = f.lights.len().min(12);
             let mut pos = [0.0f32; 48];
             let mut col = [0.0f32; 36];

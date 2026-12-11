@@ -136,7 +136,7 @@ impl Ability {
             Ability::Surge => "A longer, faster dash.",
             Ability::Haste => "You run half again as fast.",
             Ability::Echo => "Your next strike lands twice.",
-            Ability::Recall => "What sank comes drifting back: nerve returns.",
+            Ability::Recall => "What sank comes drifting back: your head clears.",
             Ability::Swap => "Trade places with the nearest foe.",
             Ability::Mulligan => "The pattern deals itself again.",
             Ability::Wager => "Even odds: mend yourself, or shake.",
@@ -242,10 +242,10 @@ impl Boon {
             Boon::WideEyes => "See 25% farther into the dark.",
             Boon::HeavyAir => "Every foe moves 8% slower.",
             Boon::ShardSense => "The shard shows through walls from farther away.",
-            Boon::DreamAnchor => "Once per dream, a catch leaves you standing with one nerve.",
+            Boon::DreamAnchor => "Once per dream, when lucidity runs out you stay, barely.",
             Boon::DustHoarder => "+15% dust when you wake.",
             Boon::LuckyMemory => "Remembered dreams become better cards.",
-            Boon::SecondHeartbeat => "One more nerve, now.",
+            Boon::SecondHeartbeat => "A steadier mind: every blow shakes you less.",
             Boon::DoubleJump => "One extra jump in mid-air.",
             Boon::Quicken => "Abilities recharge 15% faster.",
             Boon::SharpEdge => "Strikes bite deeper into a reeling foe.",
@@ -294,7 +294,7 @@ impl Bane {
             Bane::Dim => "Sight shrinks by 20%.",
             Bane::Heavy => "Run 10% slower.",
             Bane::Thin => "-25% dust.",
-            Bane::Brittle => "One less nerve.",
+            Bane::Brittle => "A shakier mind: every blow shakes you more.",
         }
     }
 }
@@ -552,6 +552,9 @@ pub struct Run {
     /// A collected dreamer's weight, carried this run.
     #[serde(default)]
     pub burden: Option<crate::lore::Weight>,
+    /// What happened this night, for the morning journal.
+    #[serde(default)]
+    pub log: crate::journal::NightLog,
 }
 
 impl Run {
@@ -560,7 +563,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None,
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(),
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;
@@ -644,7 +647,8 @@ impl Run {
         if depth < start || Run::is_nightmare_depth(depth) {
             return vec![];
         }
-        let odds = (0.25 + 0.03 * depth as f32).min(0.7);
+        // REM makes the dream stranger: twists come likelier.
+        let odds = (0.25 + 0.03 * depth as f32 + crate::sleep::strange_bonus(depth)).min(0.8);
         if !rng.chance(odds) {
             return vec![];
         }
@@ -895,5 +899,15 @@ mod tests {
             assert!(r.roll_twists(&mut rng, 1).is_empty());
             assert!(r.roll_twists(&mut rng, 5).is_empty(), "nightmares have no twists");
         }
+    }
+
+    #[test]
+    fn rem_dreams_roll_more_twists() {
+        let r = run();
+        let mut rng = Rng::new(9);
+        let count = |d: u32, rng: &mut Rng| (0..600).filter(|_| !r.roll_twists(rng, d).is_empty()).count();
+        let deep = count(2, &mut rng);
+        let rem = count(4, &mut rng);
+        assert!(rem > deep + 80, "deep {deep} rem {rem}");
     }
 }

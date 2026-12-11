@@ -106,7 +106,7 @@ impl Relic {
             v.push(format!("+{} grace", e.grace_bonus));
         }
         if e.max_nerve > 0 {
-            v.push(format!("+{} nerve", e.max_nerve));
+            v.push(format!("+{} steadiness", e.max_nerve));
         }
         if e.start_shards > 0 {
             v.push(format!("start with {} shard", e.start_shards));

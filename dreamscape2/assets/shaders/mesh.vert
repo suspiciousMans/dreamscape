@@ -26,12 +26,15 @@ uniform float uRise;           // 0..1: how much of the dream has risen
 uniform float uTime;
 uniform float uPulse;          // beat pulse 0..1
 uniform float uEmissive;
+uniform int uStyle;            // mood look: 0 dream, 1 psx, 2 toon, 3 noir, 4 lightmapped, 5 pixel
+uniform float uStyleK;         // how strongly it shows (the lore act clears it)
 
 out vec3 vLit;
 out vec3 vNormal;
 noperspective out vec2 vUV;
 out float vFog;
 out vec3 vWorld;
+noperspective out vec3 vWorldA; // psx: texture coordinates that swim
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -53,7 +56,13 @@ void main() {
     }
     gl_Position = clip;
 
-    float sun = max(dot(n, normalize(uSun)), 0.0);
+    vec3 L = normalize(uSun);
+    float sun = max(dot(n, L), 0.0);
+    if (uStyle == 4) {
+        // Half-Lambert: shadows never go black, like baked light.
+        float h = dot(n, L) * 0.5 + 0.5;
+        sun = mix(sun, h * h, uStyleK);
+    }
     vec3 lit = uAmbient + uSunColor * sun;
     for (int i = 0; i < uLightCount; i++) {
         vec3 d = uLightPos[i].xyz - world.xyz;
@@ -63,10 +72,18 @@ void main() {
         float ndl = max(dot(n, d / max(dist, 0.001)), 0.0) * 0.7 + 0.3;
         lit += uLightCol[i] * att * ndl;
     }
+    if (uStyle == 4) {
+        // A Gouraud Blinn highlight from the sun, plus a lifted ambient.
+        vec3 cam = -transpose(mat3(uView)) * uView[3].xyz;
+        vec3 hv = normalize(L + normalize(cam - world.xyz));
+        float spec = pow(max(dot(n, hv), 0.0), 24.0);
+        lit = mix(lit, lit * 1.12 + 0.05 + uSunColor * spec * 0.7, uStyleK);
+    }
     vLit = lit * (1.0 + uPulse * 0.25);
     vNormal = n;
     vUV = aUV;
     vWorld = world.xyz;
+    vWorldA = world.xyz;
     float dist = length(view.xyz);
     vFog = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.01), 0.0, 1.0), uFogCap);
 }

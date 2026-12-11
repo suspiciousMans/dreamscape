@@ -21,7 +21,17 @@ Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev lib
 
 ## Controls
 WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
-Shift/E and X/Y abilities, F2 overhead camera, Esc/P pause, 1-3 / arrows / Enter to pick, R reroll, X skip.
+Shift/E and X/Y abilities, F2 overhead camera, Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
+
+## Lucidity, postcards, journal
+Lucidity replaces hearts: fear drains it (hits, nightmares, the dark), noticing raises it (notes, landmarks, H to look at
+your hands). Above 80% you can jump once more in mid-air; at zero you wake up and the night is written in the morning
+journal (kept in the save, leaf through it under MEMORIES > NIGHTS). P is photo mode: orbit, pick a look, Enter to keep a
+postcard (a `Postcards` folder beside the save; in the browser it downloads). Reading a note first plays a short sepia
+flashback through the place (Enter skips; reduced motion turns it off).
+Debug env: `DREAMSCAPE_LUCID=0..1`, `DREAMSCAPE_HANDS=1`, `DREAMSCAPE_PHOTO=0..4`, `DREAMSCAPE_PHOTO_AT=frame`,
+`DREAMSCAPE_PHOTO_SAVE=1`, `DREAMSCAPE_POSTCARDS=dir`, `DREAMSCAPE_SCREEN=journal` (`DREAMSCAPE_EARLY=1`),
+`DREAMSCAPE_SCREEN=memories DREAMSCAPE_NIGHTS=1`.
 
 ## Features
 55 dream themes in four sizes, 6 foe kinds, 9 dream mechanics, 12 twists, 8 abilities, 15 boons, 5 banes, combos,
@@ -38,9 +48,43 @@ nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-ru
 `DREAMSCAPE_SCREEN`, `DREAMSCAPE_THEME`, `DREAMSCAPE_DEPTH`, `DREAMSCAPE_SEED`, `DREAMSCAPE_NIGHTMARE`,
 `DREAMSCAPE_SHOT=/path.png`, `DREAMSCAPE_SHOT_AT=frames`, `DREAMSCAPE_AUTOPILOT=1`, `DREAMSCAPE_MUTE=1`,
 `DREAMSCAPE_SAVE=/path` (save file).
+Basement: `DREAMSCAPE_SCREEN=basement DREAMSCAPE_NOTES=n DREAMSCAPE_DREAMERS=n DREAMSCAPE_AT=room DREAMSCAPE_OVERHEAD=1`; stairs in a Lobby: `DREAMSCAPE_AT_STAIRS=1 DREAMSCAPE_SAVESEED=1`.
 
 ## Ported from the original
 Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck and hand scoring system, relics with pity-backed pulls, the lottery, tickets, daily fortune and streaks, the four-tab Lucid Store, pacts, forms, shareable `DS-XXXXX-XXXXX-XXXXX` dream codes, the lore (nine dreamers, notes found in dreams, a Memories screen), companions that ride along with a boon and a burden, and the ending. Twenty-five dreams in all: the original twenty, three of them seen in first person, plus five new ones (The Long Descent, The Tidal Atrium, Gale Terraces, The Hall of Doors, The Inverse Garden), with fourteen surface patterns and a per-dream texture warp, and sixteen twists including Upside Down and Echo.
 
 ## Not carried over yet
 Co-op (skipped for now), Steam, the extra hard-mode rules (shard rules, tunnel vision, pressure, tactics), secret rooms and the moth shop, pack merge and fusion.
+
+## Look per mood
+
+Each dream mood borrows a render style from the engine (`src/mood.rs`): Uncanny is PSX (vertex snap, swimming
+textures, fat texels), Playful is toon (cel bands, ink outline), Vast is lightmapped (half-lambert, Blinn, bloom),
+nightmares are noir (greyscale, red kept, hard shadows, grain). Spirit and Trippy keep the game's own look. The
+strength fades with the lore act (100/70/40/15%). Settings > DREAM LOOK: MOOD / OFF / PSX / TOON / NOIR / LIGHTMAP /
+PIXEL. It is one `uStyle` uniform in the mesh shaders plus the composite grade, so no extra passes (web-cheap).
+Debug: `DREAMSCAPE_STYLE=psx|toon|noir|lightmap|pixel|off`, `DREAMSCAPE_ACT=0..3`.
+
+## Story in Oxidized scripts
+
+Some of the story's words are decided by `story/story.ox` (the Oxidized language, run by the engine's
+script runtime): the chapter card for each act, the eye's line when you put a note down, the shadow's lines in the
+final talk (they change with what you did) and the turn announcements (they can change with depth). The Rust text in
+`lore.rs`, `story.rs` and `turns.rs` is the fallback whenever the script gives no answer.
+
+How it works: the game calls the script's one hook, `on_trigger_enter(query)`, with numbers in flags (`a` act, `d` depth,
+`listened`, `fought`, ...), and the script replies with `ui_text(slot, text)`. The queries and slots are listed at the top
+of `story/story.ox`; the glue is `src/storyscript.rs`.
+
+The scripts ship pre-compiled: `src/story_gen.rs` is generated Rust, so players need neither `oxidized` nor `rustc`, and
+the web build runs the same code. After editing `story/story.ox`, regenerate and commit the result:
+
+```
+SKIP_APT=1 bash path/to/dust-engine/scripts/setup-cloud.sh && export PATH=$HOME/.local/bin:$PATH   # once: installs oxidized
+cargo build --release -p oxc_scripts --manifest-path path/to/dust-engine/Cargo.toml
+path/to/dust-engine/target/release/oxc_scripts static story --out src/story_gen.rs --engine-path dust_engine
+cargo test --release     # storyscript tests check the script loads and answers
+```
+
+Oxidized has no string methods, only free functions (`starts_with(s, p)`, `replace(s, a, b)`), and a script `ui_text`
+answer with a missing slot is treated as no answer.

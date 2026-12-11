@@ -186,7 +186,7 @@ impl Bot {
         } else {
             self.wait = 0.0;
         }
-        if s.p.nerve <= 1 {
+        if s.p.lucid.v <= s.unit() * 1.5 {
             // Use abilities when in trouble.
             inp.ability = [true; SLOTS];
         }
@@ -335,7 +335,7 @@ mod debug2 {
             let inp = bot.act(&sim, dt);
             sim.step(&inp, dt);
             for e in sim.take_events() {
-                if matches!(e, Ev::Hit | Ev::Caught | Ev::Piece | Ev::Shard | Ev::Reached) {
+                if matches!(e, Ev::Hit | Ev::Woke | Ev::Piece | Ev::Shard | Ev::Reached) {
                     let near = sim.foes.iter().filter(|f| !f.dead).min_by(|a, b| (a.pos - sim.p.pos).length().total_cmp(&(b.pos - sim.p.pos).length())).map(|f| (f.kind, cell_of(f.pos.x, f.pos.z)));
                     println!("t{:.1} {:?} at {:?} near {:?} cp {:?}", i as f32 * dt, e, cell_of(sim.p.pos.x, sim.p.pos.z), near, cell_of(sim.checkpoint.x, sim.checkpoint.z));
                 }

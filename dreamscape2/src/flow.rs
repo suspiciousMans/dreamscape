@@ -6,6 +6,7 @@ use crate::meta::*;
 use crate::rng::Rng;
 use crate::run::*;
 use crate::sim::*;
+use dust_engine::glam::Vec3;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,18 @@ pub enum Screen {
     Code,
     Memories,
     Ending,
+    /// Reading a note found in a dream.
+    Note,
+    /// A short sepia sweep through the place a note lay, before it is read.
+    Flashback,
+    /// The morning journal page, writing itself.
+    Journal,
+    /// Photo mode: the dream stilled, the camera yours.
+    Photo,
+    /// The last conversation, with the shadow, before the ending.
+    Shadow,
+    /// A conversation with another dreamer met in their dream.
+    Meet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +57,14 @@ pub enum Sfx {
     Pick,
     Descend,
 }
+
+/// The card that fades across the dream when the night moves into a new stage of sleep.
+#[derive(Clone, Copy, Debug)]
+pub struct StageCard {
+    pub stage: crate::sleep::Stage,
+    pub left: f32,
+}
+pub const STAGE_CARD_SECS: f32 = 4.5;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -81,6 +102,8 @@ pub struct Flow {
     pub store_cursor: usize,
     pub page: usize,
     pub dream_clock: f32,
+    /// TAB held: show the full objective list.
+    pub show_list: bool,
     pub screen_t: f32,
     pub quit: bool,
     pub notices: Vec<String>,
@@ -91,6 +114,8 @@ pub struct Flow {
     /// The deck and its hand, when this run is a deck run.
     pub deck: Option<crate::deck::Deck>,
     pub hand_rank: crate::cards::HandRank,
+    /// The eye's tutorial, until a new dreamer has done every step once.
+    pub tutorial: Option<crate::tutorial::Tutorial>,
     pub loadout_cursor: usize,
     pub store_tab: usize,
     pub store_theme: usize,
@@ -100,11 +125,66 @@ pub struct Flow {
     pub last_code: Option<String>,
     /// The note just found: (title, body).
     pub note_found: Option<(String, String)>,
+    /// The note on screen, and the chapter title fading across the dream.
+    pub reading: Option<crate::story::Reading>,
+    pub chapter: Option<crate::story::Chapter>,
+    /// The stage of sleep last announced, and its card fading across the dream.
+    pub last_stage: Option<crate::sleep::Stage>,
+    pub stage_card: Option<StageCard>,
+    /// Reading your twelfth note means the dream ends in the ending.
+    pub note_ending: bool,
+    /// What the note's reader is told once they put it away.
+    pub after_note: Vec<(String, String)>,
     pub memory_dreamer: u32,
+    /// The journal page on view (index into the save's pages), and the one just written.
+    pub journal_page: usize,
+    pub photo: crate::postcard::Photo,
+    /// The run ended because lucidity ran out, not because you chose to wake.
+    pub woke_early: bool,
+    /// The dream you left to go down into the basement, if you went from a run.
+    pub stash: Option<Sim>,
+    /// The stairs down only work once you have stepped away from them.
+    pub stairs_armed: bool,
+    /// What you can touch in the basement right now.
+    pub base_hint: Option<crate::basement::Pin>,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
     pub last_rating: Option<(&'static str, i32)>,
+    /// The eye's one-off hint (the calm key, the shadow...) and how long it stays up.
+    pub eye_hint: Option<(String, f32)>,
+    /// The talk with the shadow, when it is on.
+    pub shadow_talk: Option<ShadowTalk>,
+    /// The talk with another dreamer, when it is on.
+    pub meet_talk: Option<MeetTalk>,
+    /// Debug (screenshots): pretend the save's place is this one.
+    pub debug_place: Option<usize>,
+}
+
+/// The last conversation: the dust-engine dialogue runner over a story built from you.
+pub struct ShadowTalk {
+    pub story: dust_engine::dialogue::Story,
+    pub flags: dust_engine::dialogue::Flags,
+    pub runner: dust_engine::dialogue::Runner,
+    /// Which of `lore::SHADOW_BEATS` is playing.
+    pub beat: usize,
+    /// The dream already ended (you walked out first); only the ending is left.
+    pub dream_over: bool,
+}
+
+/// A conversation with another dreamer: the same dialogue runner, over a story built from them.
+pub struct MeetTalk {
+    pub id: u32,
+    pub name: String,
+    pub glow: [f32; 3],
+    pub story: dust_engine::dialogue::Story,
+    pub flags: dust_engine::dialogue::Flags,
+    pub runner: dust_engine::dialogue::Runner,
+    pub beats: Vec<&'static str>,
+    pub beat: usize,
+    pub fav: crate::meet::Fav,
+    /// Notes of theirs you had read when it began.
+    pub notes: u32,
 }
 
 impl Flow {
@@ -117,9 +197,9 @@ impl Flow {
         Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
-            date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, memory_dreamer: 0,
-            chosen_next: None, last_rating: None,
+            date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
+            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
         }
     }
 
@@ -141,6 +221,8 @@ impl Flow {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, sub: impl Into<String>, secs: f32) {
+        // Banners are brief: they say it and get out of the way.
+        let secs = (secs * 0.65).max(1.2);
         self.toasts.push(Toast { text: text.into(), sub: sub.into(), left: secs, total: secs });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -157,6 +239,9 @@ impl Flow {
         let seed = seed.unwrap_or_else(|| if daily { daily_seed(&self.date) } else { self.rng.next_u64() });
         let perks = self.save.booklet.perks_for_run();
         let mut run = Run::new(seed, long, asc.min(self.save.booklet.ascension_unlocked), daily, perks);
+        if !self.save.tutorial_done && self.save.settings.hints && self.tutorial.is_none() {
+            self.tutorial = Some(crate::tutorial::Tutorial::default());
+        }
         if run.perks.iter().any(|p| p == "first_light") {
             let mut r = Rng::new(seed);
             run.take(Pick::Boon(*r.pick(&COMMON_BOONS)));
@@ -261,9 +346,18 @@ impl Flow {
         let depth = run.depth;
         let nightmare = Run::is_nightmare_depth(depth);
         let mut r = Rng::new(run.dream_seed() ^ 0xD1CE);
-        let twists = run.roll_twists(&mut r, depth);
+        // The dream that ends the story is the place itself.
+        let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
+        let final_dream = matches!(pending, Some((0, k)) if k + 1 == crate::lore::notes_for(0));
+        let mut twists = run.roll_twists(&mut r, depth);
+        if final_dream {
+            twists.clear();
+        }
         let swarm = twists.contains(&Twist::Swarm);
-        let dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        let mut dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        let place_idx = self.debug_place.unwrap_or_else(|| crate::place::index_of_save(self.save.lore.save_seed));
+        let your_place = &crate::place::INFOS[place_idx];
+        let room = final_dream.then(|| crate::place::make_final(&mut dream, your_place));
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
@@ -279,11 +373,88 @@ impl Flow {
         for s in &sim.dream.spawns {
             self.save.booklet.note_foe(s.kind);
         }
-        let discovered = self.save.booklet.seen_dream(theme).is_none();
+        let discovered = self.save.booklet.seen_dream(theme).is_none() && !final_dream;
         self.save.booklet.note_dream(theme, depth);
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
+        // A note waits in this dream, if one is due.
+        self.note_ending = false;
+        self.reading = None;
+        self.chapter = None;
+        self.stage_card = None;
+        if run.depth <= 1 {
+            self.last_stage = None;
+        }
+        let pending = if nightmare { None } else { self.save.lore.pending(run.dream_seed(), depth) };
+        let room_made = room.is_some();
+        let (act, save_seed, dseed) = (self.save.lore.act(), self.save.lore.save_seed, run.dream_seed());
+        if let Some(room) = room {
+            sim.turns.clear();
+            sim.final_room = true;
+            sim.shard_taken = true;
+            sim.note_at = Some(room.note);
+            sim.note_taken = false;
+            sim.place_props = room.props;
+            sim.place_coh = 1.0;
+            sim.shadow = Some(crate::shadow::Shadow::standing(room.shadow, -std::f32::consts::FRAC_PI_2));
+        } else {
+            if pending.is_some() {
+                sim.place_note();
+            }
+            // Pieces of your place, and now and then the shadow, more as the acts go on.
+            sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
+            sim.place_coh = crate::place::coherence(act);
+            if save_seed != 0 && !nightmare && crate::shadow::appears(save_seed, dseed, act) {
+                let beat = sim.note_at.unwrap_or(sim.dream.portal);
+                let route = crate::shadow::route(&sim.dream.grid, &self.save.lore.crumbs, sim.dream.start, beat);
+                if route.len() >= 2 {
+                    sim.shadow = Some(crate::shadow::Shadow::walker(route));
+                }
+            }
+        }
+        // Another dreamer may stand in a dream that is theirs; a companion walks beside you a while.
+        if !room_made && !nightmare && !sim.dream.theme.is_special() && self.tutorial.is_none() && save_seed != 0 {
+            let lore = &self.save.lore;
+            let here = crate::meet::dreamer_here(lore, dseed);
+            if let Some(id) = here {
+                let dr = crate::lore::dreamer(save_seed, id);
+                sim.add_dreamer(&dr, lore.favour_note(id, depth).is_some());
+            }
+            if let Some(c) = lore.companion().filter(|c| Some(*c) != here) {
+                let dr = crate::lore::dreamer(save_seed, c);
+                sim.walker = Some(crate::meet::Walker::new(&dr, sim.start_pos()));
+            }
+        }
+        // What the fears say, in the voice of your own weight.
+        let weight = crate::lore::dreamer(save_seed, 0).weight;
+        let mut fears = vec![crate::lore::fear_line(weight, act).to_string()];
+        let earlier = crate::lore::fear_line(weight, act.saturating_sub(1)).to_string();
+        if !fears.contains(&earlier) {
+            fears.push(earlier);
+        }
+        sim.fears = fears;
+        sim.place_idx = place_idx;
+        if theme == Theme::Lobby && !final_dream && save_seed != 0 {
+            sim.stairs = crate::basement::stairs_cell(&sim.dream);
+            self.stairs_armed = false;
+            // Debug: DREAMSCAPE_AT_STAIRS=1 starts you a few steps from the stairway.
+            if let (Some(st), true) = (sim.stairs, std::env::var("DREAMSCAPE_AT_STAIRS").is_ok()) {
+                sim.p.pos = crate::place::world(st) + Vec3::new(0.0, 0.0, 4.5);
+            }
+        }
+        self.eye_hint = None;
         self.sim = Some(sim);
+        if let Some((0, k)) = pending {
+            if k % crate::lore::ACT_LEN == 0 {
+                let act = crate::lore::act_of(k);
+                if self.save.lore.seen_once(&format!("act{act}")) {
+                    let (num, name) = crate::lore::ACTS[act];
+                    // The script writes the card; the built-in words stand when it is silent.
+                    let (name, line) = crate::storyscript::chapter(act).unwrap_or((name.to_string(), crate::lore::ACT_LINES[act].to_string()));
+                    self.chapter = Some(crate::story::Chapter { num, name, line, left: crate::story::CHAPTER_SECS + crate::story::CHAPTER_DELAY });
+                }
+            }
+        }
         self.sync_hand();
         self.dream_clock = 0.0;
         self.set_screen(Screen::Playing);
@@ -305,7 +476,7 @@ impl Flow {
                 let sky = d.planes.iter().any(|p| p.level == 1);
                 Some(format!("{sides} sides (Q to shift){} · the underworld below", if sky { " · sky islands above" } else { "" }))
             };
-            if !d.nightmare {
+            if !d.nightmare && !final_dream {
                 self.toast(size.name(), what, 4.5);
                 if let Some(l) = layers {
                     self.toast("THIS DREAM HAS MORE THAN ONE PLACE", l, 5.0);
@@ -327,12 +498,242 @@ impl Flow {
                 self.toast(k.name(), k.blurb(), 5.0);
             }
         }
+        if self.sim.as_ref().map_or(false, |s| s.note_at.is_some()) && self.chapter.is_none() {
+            self.toast("SOMETHING IS WRITTEN DOWN HERE", "The marker leads to it.", 4.0);
+        }
+        if depth == 1 && self.save.settings.hints {
+            self.toast("LUCIDITY, NOT HEARTS", "Fear drains it; noticing restores it (H: look at your hands). At zero you only wake up.", 6.0);
+        }
         if nightmare {
             self.toast("A NIGHTMARE", "Collect three sigils, or make the hunter come undone while it rests.", 5.0);
         }
         let achieved = self.save.booklet.check_achievements(None);
         self.announce(achieved);
         let _ = theme;
+    }
+
+
+    // ------------------------------------------------------------ the basement
+
+    /// Go down: from the stairway in a Lobby dream, or from the title.
+    pub fn descend(&mut self) {
+        use crate::basement::*;
+        let plan = Plan::from_lore(&self.save.lore);
+        let b = Basement::new(plan);
+        let seed = self.save.lore.save_seed ^ 0xBA5E;
+        let mut dream = generate(Theme::Lobby, 1, seed, false, false);
+        apply(&mut dream, &b.layout);
+        let mut sim = Sim::new(dream, Mods::plain(), 3, seed, false, 0);
+        sim.turns.clear();
+        sim.shard_taken = true;
+        sim.place_idx = crate::place::index_of_save(self.save.lore.save_seed);
+        let hint = b.fresh.len();
+        sim.basement = Some(b);
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_none()) {
+            self.stash = self.sim.take();
+        }
+        self.sim = Some(sim);
+        self.dream_clock = 0.0;
+        self.base_hint = None;
+        self.set_screen(Screen::Playing);
+        self.sfx.push(Sfx::Descend);
+        let sub = if hint > 0 { format!("{hint} new {} grown since you were here", if hint == 1 { "room has" } else { "rooms have" }) } else { "the part of you that keeps what you read".to_string() };
+        self.toast("THE BASEMENT", sub, 4.0);
+    }
+
+    /// Go back up: to the dream you left, or the title.
+    pub fn ascend(&mut self) {
+        if let Some(b) = self.sim.as_ref().and_then(|s| s.basement.as_ref()) {
+            self.save.lore.basement_visited = b.visited.clone();
+            self.save.lore.basement_known = b.plan.rooms();
+        }
+        self.base_hint = None;
+        self.persist();
+        match self.stash.take() {
+            Some(mut s) => {
+                if let Some(st) = s.stairs {
+                    // Come up a few steps from the stairs, so they do not take you straight back.
+                    let at = crate::place::world(st);
+                    s.p.pos = at + Vec3::new(2.4, 0.0, 0.0);
+                    if !s.dream.grid.floor((s.p.pos.x / CELL) as i32, (s.p.pos.z / CELL) as i32) {
+                        s.p.pos = at + Vec3::new(-2.4, 0.0, 0.0);
+                    }
+                }
+                self.stairs_armed = false;
+                self.sim = Some(s);
+                self.dream_clock = 1.0;
+                self.set_screen(Screen::Playing);
+                self.sfx.push(Sfx::Descend);
+            }
+            None => self.to_title(),
+        }
+    }
+
+    /// One frame in the basement: walk, wander into rooms, touch what is pinned.
+    fn update_basement(&mut self, input: &Input, dt: f32) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        self.dream_clock += dt;
+        sim.step(input, dt);
+        let mut up = false;
+        for ev in sim.take_events() {
+            match ev {
+                Ev::Reached => up = true,
+                Ev::Jump | Ev::Land => self.sfx.push(Sfx::Sim(ev)),
+                _ => {}
+            }
+        }
+        let b = sim.basement.as_mut().unwrap();
+        let visits: Vec<u32> = std::mem::take(&mut b.new_visits);
+        let hint = b.pin_near(sim.p.pos);
+        let spoke = b.plan.shadow_spoke;
+        let _ = spoke;
+        if up {
+            self.ascend();
+            return;
+        }
+        for k in visits {
+            if let Some(b) = self.sim.as_ref().and_then(|s| s.basement.as_ref()) {
+                self.save.lore.basement_visited = b.visited.clone();
+            }
+            if k == crate::basement::DEEPEST {
+                self.toast("THE DEEPEST ROOM", "something sits very still at the far end.", 4.0);
+            } else {
+                let n = crate::lore::note(&crate::lore::dreamer(self.save.lore.save_seed, 0), k, self.sim.as_ref().unwrap().basement.as_ref().unwrap().plan.theme_of(k));
+                self.toast(n.title.to_uppercase(), format!("room {} of {}", k + 1, crate::basement::OWN_ROOMS), 3.0);
+            }
+            self.persist();
+        }
+        self.base_hint = hint.clone();
+        if input.talk {
+            if let Some(pin) = hint {
+                self.touch_pin(pin);
+            }
+        }
+    }
+
+    fn touch_pin(&mut self, pin: crate::basement::Pin) {
+        use crate::basement::PinKind;
+        let seed = self.save.lore.save_seed;
+        match pin.kind {
+            PinKind::Note(k) => {
+                let theme = self.sim.as_ref().and_then(|s| s.basement.as_ref()).map_or(Theme::Lobby, |b| b.plan.theme_of(k));
+                let d = crate::lore::dreamer(seed, 0);
+                let n = crate::lore::note(&d, k, theme);
+                self.open_reading(n, "you".into(), Some(crate::lore::act_of(k)));
+            }
+            PinKind::Dreamer(id) => {
+                let d = crate::lore::dreamer(seed, id);
+                let last = self.save.lore.notes.iter().rev().find(|(i, _)| *i == id).map(|(_, k)| *k).unwrap_or(0);
+                let n = crate::lore::note(&d, last, Theme::Lobby);
+                self.open_reading(n, d.name.clone(), None);
+            }
+            PinKind::Ledger => {
+                let l = &self.save.lore;
+                let rooms = l.notes.iter().filter(|(d, _)| *d == 0).count();
+                self.toast("THE LEDGER", format!("{rooms} of {} rooms grown · {} dreamers kept · {} fears heard out", crate::basement::OWN_ROOMS, l.dreamers.len(), l.calmed), 4.0);
+            }
+            PinKind::Shadow => {
+                let plan = self.sim.as_ref().and_then(|s| s.basement.as_ref()).map(|b| b.plan.clone());
+                let Some(plan) = plan else { return };
+                let complete = plan.own.len() as u32 >= crate::basement::OWN_ROOMS;
+                if complete && !self.save.lore.shadow_spoke {
+                    self.begin_shadow_talk(true);
+                } else {
+                    self.toast("THE SHADOW", crate::basement::shadow_line(&plan), 5.0);
+                }
+            }
+        }
+    }
+
+    fn open_reading(&mut self, n: crate::lore::Note, from: String, own_act: Option<usize>) {
+        self.reading = Some(crate::story::Reading {
+            place: None,
+            title: n.title,
+            body: n.body,
+            from,
+            object: n.object.to_string(),
+            count: n.count,
+            act: n.act,
+            eye: crate::story::eye_line(own_act).to_string(),
+        });
+        self.note_ending = false;
+        self.sfx.push(Sfx::Confirm);
+        self.set_screen(Screen::Note);
+    }
+
+    /// You touched the dream's note: the game holds still and the page opens.
+    pub fn read_note(&mut self) {
+        let Some(run) = self.run.as_ref() else { return };
+        let (dseed, depth, theme) = (run.dream_seed(), run.depth, run.theme);
+        let Some(found) = self.save.lore.collect(dseed, depth) else { return };
+        let _ = (dseed, depth);
+        self.present_found(found);
+    }
+
+    /// A note is yours now: show its page (after a memory of where it lay).
+    fn present_found(&mut self, found: crate::lore::Found) {
+        let Some(run) = self.run.as_ref() else { return };
+        let theme = run.theme;
+        if found.id == 0 {
+            let i = crate::dream::ALL_THEMES.iter().position(|t| *t == theme).unwrap_or(0) as u32;
+            if !self.save.lore.found_in.iter().any(|(k, _)| *k == found.k) {
+                self.save.lore.found_in.push((found.k, i));
+            }
+        }
+        let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
+        let n = crate::lore::note(&d, found.k, theme);
+        let own = (found.id == 0).then(|| crate::lore::act_of(found.k));
+        // Read beside a piece of your place, the page carries a line of it.
+        let place = self.sim.as_ref().and_then(|sim| {
+            let near = sim.place_props.iter().any(|p| (crate::place::world(p.cell) - sim.p.pos).length() < 9.0);
+            if sim.final_room {
+                Some(crate::place::INFOS[sim.place_idx].memory.to_string())
+            } else {
+                near.then(|| crate::place::note_line(sim.place_idx, self.save.lore.act()))
+            }
+        });
+        self.reading = Some(crate::story::Reading {
+            place,
+            title: n.title.clone(),
+            body: n.body.clone(),
+            from: if found.id == 0 { "you".into() } else { d.name.clone() },
+            object: n.object.to_string(),
+            count: n.count.clone(),
+            act: n.act.clone(),
+            eye: crate::storyscript::eye(own).unwrap_or_else(|| crate::story::eye_line(own).to_string()),
+        });
+        if let Some(r) = self.run.as_mut() {
+            r.log.notes.push(n.title.clone());
+        }
+        self.note_found = Some((n.title, n.body));
+        if found.collected {
+            self.after_note.push((format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label())));
+        }
+        if found.ending {
+            self.note_ending = true;
+        }
+        self.chapter = None;
+        self.sfx.push(Sfx::Confirm);
+        self.persist();
+        // A memory of the place first, unless the player would rather not have the camera move.
+        if self.save.settings.reduced_motion {
+            self.set_screen(Screen::Note);
+        } else {
+            self.set_screen(Screen::Flashback);
+        }
+    }
+
+    /// Put the page away and go on dreaming.
+    pub fn close_note(&mut self) {
+        self.reading = None;
+        self.sfx.push(Sfx::Back);
+        for (t, sub) in std::mem::take(&mut self.after_note) {
+            self.toast(t, sub, 4.0);
+        }
+        if self.note_ending {
+            self.toast("THE DREAM LISTENS", "Something at the bottom is almost ready to speak.", 4.0);
+        }
+        self.set_screen(Screen::Playing);
     }
 
     fn announce(&mut self, ids: Vec<&'static str>) {
@@ -350,20 +751,70 @@ impl Flow {
             t.left -= dt;
         }
         self.toasts.retain(|t| t.left > 0.0);
+        if let Some(c) = self.chapter.as_mut() {
+            c.left -= dt;
+            if c.left <= 0.0 {
+                self.chapter = None;
+            }
+        }
+        if let Some(c) = self.stage_card.as_mut() {
+            c.left -= dt;
+            if c.left <= 0.0 {
+                self.stage_card = None;
+            }
+        }
         self.screen_t += dt;
         if self.screen != Screen::Playing {
             return;
         }
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_some()) {
+            self.update_basement(input, dt);
+            return;
+        }
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
+        let was = sim.p.pos;
+        // The stairway down in a Lobby dream.
+        if let Some(st) = sim.stairs {
+            let d = (crate::place::world(st) - sim.p.pos).length();
+            if d > 3.2 {
+                self.stairs_armed = true;
+            } else if d < 1.5 && self.stairs_armed && sim.p.grounded {
+                self.descend();
+                return;
+            }
+        }
         sim.step(input, dt);
+        // The night moves on: a short card says to which stage of sleep.
+        let stage = sim.sleep_stage();
+        if self.last_stage != Some(stage) {
+            self.last_stage = Some(stage);
+            if self.tutorial.is_none() {
+                self.stage_card = Some(StageCard { stage, left: STAGE_CARD_SECS });
+            }
+        }
+        if let Some(t) = self.tutorial.as_mut() {
+            t.moved(((sim.p.pos.x - was.x).hypot(sim.p.pos.z - was.z)).min(1.0));
+            t.looked(input.view);
+        }
         if let Some(d) = self.deck.as_mut() {
             d.tick(dt);
         }
         let evs = sim.take_events();
         let mut reached = false;
+        let mut woke = false;
+        let mut meet = false;
         for ev in evs {
             self.sfx.push(Sfx::Sim(ev));
+            if let Some(t) = self.tutorial.as_mut() {
+                t.on(&ev);
+                if t.done() {
+                    self.tutorial = None;
+                    self.save.tutorial_done = true;
+                    self.persist();
+                    self.toast("YOU KNOW THE WAY NOW", "The eye will keep watching.", 3.0);
+                }
+            }
             let run = self.run.as_mut().unwrap();
             match ev {
                 Ev::Shard => {
@@ -375,18 +826,44 @@ impl Flow {
                     let (have, need) = (run.shards, run.need);
                     self.toast("A LUCIDITY SHARD", format!("{have} / {need}"), 2.5);
                 }
-                Ev::Caught => {
-                    run.stats.caught += 1;
-                    let mut sub = "Back to the start of this dream.".to_string();
-                    if run.asc().caught_costs_shard && run.shards > 0 {
-                        run.shards -= 1;
-                        sub = "It cost you a shard.".into();
-                    }
-                    self.toast("CAUGHT", sub, 3.0);
+                Ev::Woke => woke = true,
+                Ev::Hands => {
+                    run.log.hands += 1;
+                    self.toast("YOUR HANDS ARE YOUR OWN", "you are dreaming, and you know it", 3.0);
                 }
+                Ev::AirStep => {}
                 Ev::Hit => run.stats.hits += 1,
                 Ev::Fell => run.stats.falls += 1,
-                Ev::Kill => run.stats.kills += 1,
+                Ev::Kill => {
+                    run.stats.kills += 1;
+                    self.save.lore.struck += 1;
+                }
+                Ev::Listen => {
+                    // They have found it: the hint is done.
+                    self.eye_hint = None;
+                    self.save.lore.seen_once("calm_hint");
+                }
+                Ev::Calmed(_) => {
+                    let heard = self.sim.as_mut().and_then(|s| s.heard.take());
+                    run.dust_bonus += 4;
+                    let nudged = self.save.lore.calmed_one();
+                    let n = self.save.lore.fragments % crate::lore::FRAGMENTS_PER_NUDGE;
+                    let sub = if nudged { "a memory fragment · the next note is closer".to_string() } else { format!("a memory fragment · {n}/{} toward the next note · +4 dust", crate::lore::FRAGMENTS_PER_NUDGE) };
+                    self.toast(heard.map_or("A FEAR, HEARD OUT".to_string(), |l| format!("\u{201c}{l}\u{201d}")), sub, 4.5);
+                }
+                Ev::ShadowSeen => {
+                    self.save.lore.shadow_seen += 1;
+                    if self.save.lore.seen_once("shadow_seen") {
+                        self.toast("A SHAPE, FAR OFF", "it is walking the way you walked.", 4.0);
+                    }
+                }
+                Ev::ShadowGone => {
+                    if self.save.lore.seen_once("shadow_gone") {
+                        self.toast("IT LEFT A TRAIL", "the motes lead where it was going.", 4.0);
+                    }
+                }
+                Ev::ShadowTalk => self.begin_shadow_talk(false),
+                Ev::Meet(_) => meet = true,
                 Ev::Ability(_) => run.stats.abilities_used += 1,
                 Ev::Played(slot) => {
                     if let (Some(d), Some(sim)) = (self.deck.as_mut(), self.sim.as_mut()) {
@@ -420,6 +897,7 @@ impl Flow {
                     let sub = if got < n { "The seal at the beacon weakens." } else { "" };
                     self.toast(format!("A SHARD PIECE  {got} / {n}"), sub, 2.8);
                 }
+                Ev::Note => self.read_note(),
                 Ev::Unsealed => self.toast("THE SEAL BREAKS", "The shard at the beacon is free. Go and take it.", 3.5),
                 Ev::Cache(i) => self.open_cache(i),
                 Ev::Token => {
@@ -445,6 +923,7 @@ impl Flow {
                     self.toast("WISH GRANTED", sub, 3.5);
                 }
                 Ev::District(i) => {
+                    run.log.landmarks += 1;
                     let sim = self.sim.as_ref().unwrap();
                     let name = sim.dream.districts[i].name.clone();
                     let (seen, n) = (sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len());
@@ -464,6 +943,12 @@ impl Flow {
                     self.toast(name, sub, 1.8);
                 }
                 Ev::Quest(qe) => self.quest_event(qe),
+                Ev::Talk => {
+                    if let Some(n) = self.sim.as_ref().and_then(|s| s.talk.as_ref().map(|t| s.npcs[t.npc].kind)) {
+                        self.run.as_mut().unwrap().log.met(n.name());
+                    }
+                }
+
                 Ev::Gift(k) => {
                     use crate::beings::NpcKind;
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
@@ -474,7 +959,7 @@ impl Flow {
                             run.dust_bonus += 8 * pay;
                             ("A KEEPSAKE RETURNED", format!("the lost one can wake now · +{} dust", 8 * pay))
                         }
-                        NpcKind::Sleeper => ("A MOMENT'S REST", "+1 nerve".to_string()),
+                        NpcKind::Sleeper => ("A MOMENT'S REST", "your head clears a little".to_string()),
                         NpcKind::Ferryman => ("WHAT WAITS OVER THERE", "the other planes' treasures are on your map".to_string()),
                     };
                     self.toast(title, sub, 3.0);
@@ -507,11 +992,12 @@ impl Flow {
                             sim.dream.exits[last].theme = pick;
                         }
                     }
+                    self.run.as_mut().unwrap().log.turns.push(title.clone());
                     self.toast(title, line, 4.0);
                 }
                 Ev::Flee => self.toast("IT RUNS", "follow the glow", 1.2),
                 Ev::ShiftFail => self.toast("NOTHING TO STAND ON", "the other side has no ground here", 1.2),
-                Ev::Lantern => self.toast("A LANTERN LIT", "If you are caught, you will come back here.", 2.5),
+                Ev::Lantern => self.toast("A LANTERN LIT", "A place to steady yourself. It will be here if you fall.", 2.5),
                 Ev::Mapped => {
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
                     run.dust_bonus += 5 * pay;
@@ -524,8 +1010,14 @@ impl Flow {
         if let Some(run) = self.run.as_mut() {
             run.stats.seconds += dt;
         }
+        self.story_hints(dt);
         self.sync_hand();
-        if reached {
+        if meet && !reached && !woke {
+            self.begin_meet();
+        }
+        if woke && !reached {
+            self.wake_early();
+        } else if reached {
             if let Some(sim) = self.sim.as_ref() {
                 self.chosen_next = sim.dream.exits.get(sim.reached_exit).map(|e| e.theme);
             }
@@ -533,11 +1025,206 @@ impl Flow {
         }
     }
 
+    /// The eye teaches calming the first time a fear is near, and your place announces itself.
+    fn story_hints(&mut self, dt: f32) {
+        if let Some((_, left)) = self.eye_hint.as_mut() {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.eye_hint = None;
+            }
+        }
+        let Some(sim) = self.sim.as_ref() else { return };
+        if self.tutorial.is_none() && self.save.settings.hints && self.eye_hint.is_none() && !self.save.lore.seen.iter().any(|s| s == "calm_hint") {
+            let near = sim.foes.iter().any(|f| !f.dead && f.kind != FoeKind::Sentry && (f.pos - sim.p.pos).length() < 10.0);
+            if near {
+                self.save.lore.seen_once("calm_hint_shown");
+                self.eye_hint = Some(("That one is a fear. Don't strike it: face it, stand still, and HOLD [L] to listen.".to_string(), 9.0));
+            }
+        }
+        // The first time a piece of your place is in sight, each act.
+        let act = self.save.lore.act();
+        let near = sim.place_props.iter().any(|p| (crate::place::world(p.cell) - sim.p.pos).length() < 14.0);
+        if near && !sim.final_room {
+            let key = format!("place_act{act}");
+            if self.save.lore.seen_once(&key) {
+                let name = crate::place::INFOS[sim.place_idx].name;
+                let sub = ["it keeps turning up, bent out of shape.", "more of it. it is starting to hold still.", "nearly whole now. you can almost smell it.", "almost as it is. something waits there."][act.min(3)];
+                self.toast(format!("{}?", name.to_uppercase()), sub, 4.0);
+            }
+        }
+    }
+
+    /// The conversation with the shadow starts. `dream_over`: you walked out first.
+    pub fn begin_shadow_talk(&mut self, dream_over: bool) {
+        use dust_engine::dialogue::Runner;
+        let story = crate::lore::shadow_story(&self.save.lore);
+        let flags = crate::lore::shadow_flags(&self.save.lore);
+        let Some((beat, sc)) = (0..crate::lore::SHADOW_BEATS.len()).find_map(|b| story.find_scene(crate::lore::SHADOW_BEATS[b], &flags, &[], |_| true).map(|i| (b, i))) else {
+            self.finish_shadow_talk(dream_over);
+            return;
+        };
+        self.shadow_talk = Some(ShadowTalk { runner: Runner::start(sc), story, flags, beat, dream_over });
+        self.set_screen(Screen::Shadow);
+    }
+
+    /// One frame of the talk: `confirm` advances, `nav` moves between choices.
+    pub fn shadow_step(&mut self, dt: f32, confirm: bool, nav: i32) {
+        use dust_engine::dialogue::{DialogueEvent, Runner, VoterInput};
+        let Some(t) = self.shadow_talk.as_mut() else { return };
+        let (done, evs) = t.runner.update(dt, &t.story, &mut t.flags, &[VoterInput { confirm, nav }]);
+        for e in evs {
+            match e {
+                DialogueEvent::Blip => self.sfx.push(Sfx::Select),
+                DialogueEvent::Choice { .. } => self.sfx.push(Sfx::Confirm),
+                _ => {}
+            }
+        }
+        if !done {
+            return;
+        }
+        // On to the next beat that has a scene for you.
+        let t = self.shadow_talk.as_mut().unwrap();
+        let next = (t.beat + 1..crate::lore::SHADOW_BEATS.len()).find_map(|b| t.story.find_scene(crate::lore::SHADOW_BEATS[b], &t.flags, &[], |_| true).map(|i| (b, i)));
+        match next {
+            Some((b, sc)) => {
+                t.beat = b;
+                t.runner = Runner::start(sc);
+            }
+            None => {
+                let over = t.dream_over;
+                self.finish_shadow_talk(over);
+            }
+        }
+    }
+
+    fn finish_shadow_talk(&mut self, dream_over: bool) {
+        self.shadow_talk = None;
+        self.save.lore.shadow_spoke = true;
+        self.persist();
+        self.sfx.push(Sfx::Back);
+        if dream_over {
+            self.set_screen(Screen::Ending);
+        } else {
+            // The talk was the climax: the dream ends here, into the ending.
+            self.note_ending = true;
+            if let Some(sim) = self.sim.as_ref() {
+                self.chosen_next = sim.dream.exits.first().map(|e| e.theme);
+            }
+            self.on_reached();
+        }
+    }
+
+    /// You speak with the dreamer standing here.
+    pub fn begin_meet(&mut self) {
+        use dust_engine::dialogue::Runner;
+        let Some(sim) = self.sim.as_mut() else { return };
+        let Some(fig) = sim.meeting.clone() else { return };
+        let lore = &self.save.lore;
+        let d = crate::lore::dreamer(lore.save_seed, fig.id);
+        let notes = lore.count(fig.id);
+        let met_before = lore.met.contains(&fig.id);
+        let again = fig.talked;
+        let fav = sim.favour_state(fig.giver);
+        let story = crate::meet::story(&d, met_before, &fav);
+        let flags = crate::meet::flags(notes);
+        let beats: Vec<&'static str> = crate::meet::beats(notes, again).to_vec();
+        let Some(first) = crate::meet::scene_for(&story, beats[0], &flags) else { return };
+        // Turn to them.
+        let to = fig.pos - sim.p.pos;
+        sim.p.dir = dust_engine::glam::Vec2::new(to.x, to.z).normalize_or_zero();
+        if let Some(m) = sim.meeting.as_mut() {
+            m.talked = true;
+        }
+        if !self.save.lore.met.contains(&fig.id) {
+            self.save.lore.met.push(fig.id);
+        }
+        if let Some(run) = self.run.as_mut() {
+            run.log.met(&d.name);
+        }
+        self.meet_talk = Some(MeetTalk { id: fig.id, name: d.name.clone(), glow: fig.look.glow, runner: Runner::start(first), story, flags, beats, beat: 0, fav, notes });
+        self.sfx.push(Sfx::Confirm);
+        self.set_screen(Screen::Meet);
+    }
+
+    /// One frame of the talk: `confirm` advances, `nav` moves between choices.
+    pub fn meet_step(&mut self, dt: f32, confirm: bool, nav: i32) {
+        use dust_engine::dialogue::{DialogueEvent, Runner, VoterInput};
+        let Some(t) = self.meet_talk.as_mut() else { return };
+        let (done, evs) = t.runner.update(dt, &t.story, &mut t.flags, &[VoterInput { confirm, nav }]);
+        for e in evs {
+            match e {
+                DialogueEvent::Blip => self.sfx.push(Sfx::Select),
+                DialogueEvent::Choice { .. } => self.sfx.push(Sfx::Confirm),
+                _ => {}
+            }
+        }
+        if !done {
+            return;
+        }
+        let t = self.meet_talk.as_mut().unwrap();
+        // "I'll leave you to it" ends it there.
+        let next = if t.flags.get("leave") > 0 {
+            None
+        } else {
+            (t.beat + 1..t.beats.len()).find_map(|b| crate::meet::scene_for(&t.story, t.beats[b], &t.flags).map(|i| (b, i)))
+        };
+        match next {
+            Some((b, sc)) => {
+                t.beat = b;
+                t.runner = Runner::start(sc);
+            }
+            None => self.finish_meet(),
+        }
+    }
+
+    /// The talk is over: take the favour they asked, give back the one you did,
+    /// or let them go. Helping reveals their next note on the spot.
+    fn finish_meet(&mut self) {
+        let Some(t) = self.meet_talk.take() else { return };
+        self.sfx.push(Sfx::Back);
+        self.set_screen(Screen::Playing);
+        let Some(sim) = self.sim.as_mut() else { return };
+        let Some(giver) = sim.meeting.as_ref().map(|f| f.giver) else { return };
+        let mut reveal = false;
+        match &t.fav {
+            crate::meet::Fav::Offer(_) if t.flags.get("accept") > 0 => {
+                sim.talk_errand(giver);
+            }
+            crate::meet::Fav::Ready(_) => {
+                sim.talk_errand(giver);
+                reveal = true;
+            }
+            _ => {}
+        }
+        if crate::meet::stage(t.notes) == crate::meet::Stage::Goodbye && t.flags.get("bye") > 0 {
+            if let Some(f) = sim.meeting.as_mut() {
+                f.leaving = true;
+            }
+            if !self.save.lore.farewell.contains(&t.id) {
+                self.save.lore.farewell.push(t.id);
+            }
+            self.toast(format!("{} WALKS ON", t.name.to_uppercase()), "they will not be here again. they are all right.", 4.5);
+        }
+        self.persist();
+        if reveal {
+            let Some(run) = self.run.as_ref() else { return };
+            let (dseed, depth) = (run.dream_seed(), run.depth);
+            if let Some(found) = self.save.lore.reveal(t.id, dseed, depth) {
+                if self.save.lore.last_read == dseed {
+                    if let Some(sim) = self.sim.as_mut() {
+                        sim.note_taken = true;
+                    }
+                }
+                self.present_found(found);
+            }
+        }
+    }
+
     pub fn on_reached(&mut self) {
         let sim = self.sim.as_ref().unwrap();
         let (nightmare, hasty_bonus, gilded) = (sim.dream.nightmare, sim.stats.time_bonus, sim.mods.has_twist(Twist::Gilded));
         let boss_killed = sim.boss.as_ref().map_or(false, |b| b.dead);
-        let nerve = sim.p.nerve;
+        let nerve = sim.nerve_units().max(0);
         let kills = sim.stats.kills;
         let pct = self.hand_rank.pct();
         let clean_dream = self.sim.as_ref().map_or(false, |s| s.stats.hits == 0);
@@ -548,6 +1235,13 @@ impl Flow {
             *e = (*e).max(pct);
         }
         self.last_rating = rating;
+        // Remember where you walked: the shadow of a later dream walks it.
+        if let Some(sim) = self.sim.as_ref() {
+            let c = crate::shadow::export(&sim.crumbs, sim.start_pos());
+            if c.len() >= 4 {
+                self.save.lore.crumbs = c;
+            }
+        }
         if let Some((letter, dust)) = rating {
             if let Some(run) = self.run.as_mut() {
                 run.dust_bonus += dust;
@@ -599,27 +1293,24 @@ impl Flow {
             }
         }
         // The dream may have left a note.
-        let (dseed, depth) = {
+        let (dseed, _depth) = {
             let run = self.run.as_ref().unwrap();
             (run.dream_seed(), run.depth)
         };
         let mut ending = false;
-        if let Some(found) = self.save.lore.collect(dseed, depth) {
-            let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
-            let theme = self.run.as_ref().map_or(crate::dream::Theme::Lobby, |r| r.theme);
-            let n = crate::lore::note(&d, found.k, theme);
-            self.toast(format!("A NOTE: {}", n.object.to_uppercase()), n.title.clone(), 3.0);
-            self.note_found = Some((n.title, n.body));
-            if found.collected {
-                self.toast(format!("{} IS WITH YOU", d.name.to_uppercase()), format!("weight: {}. they can ride along.", d.weight.label()), 4.0);
-            }
-            ending = found.ending;
+        // Notes are found in the dream itself; an unread one makes the next come sooner.
+        self.save.lore.end_dream(dseed);
+        if std::mem::take(&mut self.note_ending) {
+            ending = true;
         }
         let run = self.run.as_ref().unwrap();
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
         self.picks = run.roll_picks(&mut r, nightmare);
         self.picks_after_nightmare = nightmare;
-        if ending {
+        if ending && !self.save.lore.shadow_spoke {
+            // You left before the shadow spoke: it speaks now.
+            self.begin_shadow_talk(true);
+        } else if ending {
             self.set_screen(Screen::Ending);
         } else {
             self.set_screen(Screen::Pick);
@@ -652,6 +1343,7 @@ impl Flow {
                 let dust = r.dust * mult;
                 if let Some(run) = self.run.as_mut() {
                     run.dust_bonus += dust;
+                    run.log.errands.push(t.clone());
                 }
                 let mut sub = format!("+{dust} dust");
                 if r.tickets > 0 {
@@ -659,7 +1351,7 @@ impl Flow {
                     sub.push_str(" and a ticket");
                 }
                 if r.nerve > 0 {
-                    sub.push_str(" · a breath of nerve");
+                    sub.push_str(" · a clearer head");
                 }
                 self.toast(format!("ERRAND DONE: {t}"), sub, 3.2);
             }
@@ -688,9 +1380,10 @@ impl Flow {
             let dust = (10 + r.below(7) as i32) * mult;
             run.dust_bonus += dust;
             let sim = self.sim.as_mut().unwrap();
-            let healed = sim.p.nerve < sim.mods.nerve_max;
-            sim.p.nerve = (sim.p.nerve + 1).min(sim.mods.nerve_max);
-            self.toast("AN UNCOMMON MEMORY", format!("+{dust} dust{}{chain}", if healed { " and a breath of nerve" } else { "" }), 2.6);
+            let healed = sim.p.lucid.v < 1.0;
+            let u = sim.unit();
+            sim.p.lucid.steady(u);
+            self.toast("AN UNCOMMON MEMORY", format!("+{dust} dust{}{chain}", if healed { " and a clearer head" } else { "" }), 2.6);
         } else {
             let dust = (4 + r.below(5) as i32) * mult;
             run.dust_bonus += dust;
@@ -933,7 +1626,7 @@ impl Flow {
                     if ok {
                         run.nerve = (run.nerve + n).min(run.nerve_max());
                     }
-                    msg = "+1 nerve".into();
+                    msg = "a clearer head".into();
                 }
                 Outcome::Shard => {
                     run.shards += 1;
@@ -1007,10 +1700,30 @@ impl Flow {
         let ach = report.new_achievements.clone();
         self.report = Some(report);
         self.reveal = 0;
+        // The night, written down.
+        let night = self.save.journal.last().map_or(1, |p| p.night + 1);
+        self.woke_early = run.log.early;
+        let page = crate::journal::compose(&run, &self.date, night);
+        self.save.journal.push(page);
+        if self.save.journal.len() > crate::journal::KEEP {
+            let extra = self.save.journal.len() - crate::journal::KEEP;
+            self.save.journal.drain(..extra);
+        }
+        self.journal_page = self.save.journal.len() - 1;
         self.persist();
         self.sfx.push(Sfx::Wake);
-        self.set_screen(Screen::Summary);
+        self.set_screen(Screen::Journal);
         self.announce(ach);
+    }
+
+    /// Lucidity ran out: the dream lets go. The same waking as any other, said gently.
+    pub fn wake_early(&mut self) {
+        if let Some(run) = self.run.as_mut() {
+            run.log.early = true;
+            run.stats.caught += 1;
+        }
+        self.toast("YOU SLIP OUT OF THE DREAM", "it was too much to hold. you are waking up.", 3.0);
+        self.do_wake();
     }
 
     pub fn to_title(&mut self) {
@@ -1022,6 +1735,10 @@ impl Flow {
 
     /// Quit to the title from a run: the run is already saved at the start of the dream.
     pub fn save_and_quit_run(&mut self) {
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_some()) {
+            self.ascend();
+            return;
+        }
         self.persist();
         self.to_title();
     }
@@ -1045,6 +1762,11 @@ impl Flow {
             Screen::Event => self.choose_event(false),
             Screen::WakeDoor => self.wake_door(false),
             Screen::Summary | Screen::Cards => self.to_title(),
+            Screen::Journal => self.set_screen(Screen::Summary),
+            Screen::Flashback => self.set_screen(Screen::Note),
+            Screen::Note => self.close_note(),
+            Screen::Shadow => self.shadow_step(1.0, true, 0),
+            Screen::Meet => self.meet_step(1.0, true, 0),
             _ => {}
         }
     }
@@ -1085,6 +1807,152 @@ mod tests {
             }
         }
         (f, dreams)
+    }
+
+    // ---- the story's three new strands
+
+    fn story_flow(seed: u64, own: u32) -> Flow {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.lore.save_seed = seed;
+        for k in 0..own {
+            f.save.lore.found(0, k);
+        }
+        f.save.lore.dry = 2;
+        f.start_run(false, 0, false, Some(3));
+        f
+    }
+
+    #[test]
+    fn the_last_note_waits_in_your_place_as_it_really_is() {
+        // Eleven read: the twelfth is the last, and its dream is the place itself.
+        let f = story_flow(7, 11);
+        let sim = f.sim.as_ref().unwrap();
+        assert!(sim.final_room);
+        assert!(sim.foes.is_empty() && sim.npcs.is_empty() && sim.turns.is_empty() && !sim.dream.nightmare);
+        assert_eq!(sim.dream.name, crate::place::of_save(7).title);
+        assert!(sim.note_at.is_some() && !sim.note_taken);
+        assert!(!sim.place_props.is_empty() && sim.place_coh == 1.0);
+        assert!(sim.shadow.as_ref().map_or(false, |s| s.stays), "the last shadow waits for you");
+        // Ten read: an ordinary dream, with its note.
+        let f = story_flow(7, 10);
+        assert!(!f.sim.as_ref().unwrap().final_room);
+        assert!(f.sim.as_ref().unwrap().note_at.is_some());
+    }
+
+    #[test]
+    fn the_place_and_the_shadow_depend_on_the_save_and_the_act() {
+        // Same save, same run: the same place, pieces and shadow.
+        let a = story_flow(21, 3);
+        let b = story_flow(21, 3);
+        let (sa, sb) = (a.sim.as_ref().unwrap(), b.sim.as_ref().unwrap());
+        assert_eq!(sa.place_props, sb.place_props);
+        assert_eq!(sa.shadow.as_ref().map(|s| s.route.clone()), sb.shadow.as_ref().map(|s| s.route.clone()));
+        assert_eq!(sa.fears, sb.fears);
+        // The fears speak in your weight and act.
+        let w = crate::lore::dreamer(21, 0).weight;
+        assert_eq!(sa.fears[0], crate::lore::fear_line(w, 1));
+        assert_eq!(sa.place_coh, crate::place::coherence(1));
+        // Another save has another place.
+        let places: std::collections::HashSet<usize> = (1..40u64).map(crate::place::index_of_save).collect();
+        assert!(places.len() > 5);
+        // Later acts: more of the place.
+        let n = |own| (0..20u64).map(|s| story_flow(100 + s, own).sim.as_ref().unwrap().place_props.len()).sum::<usize>();
+        assert!(n(0) < n(9), "act I {} vs act IV {}", n(0), n(9));
+    }
+
+    #[test]
+    fn walking_out_before_the_shadow_speaks_leads_through_its_talk_into_the_ending() {
+        let mut f = story_flow(7, 11);
+        f.sim.as_mut().unwrap().note_taken = true;
+        f.note_ending = true;
+        f.on_reached();
+        assert_eq!(f.screen, Screen::Shadow, "the talk comes first");
+        let mut n = 0;
+        while f.screen == Screen::Shadow && n < 200 {
+            f.shadow_step(10.0, true, 0);
+            n += 1;
+        }
+        assert_eq!(f.screen, Screen::Ending, "the existing ending follows");
+        assert!(f.save.lore.shadow_spoke);
+        // Once spoken, it is not asked again.
+        f.set_screen(Screen::Playing);
+        f.note_ending = true;
+        f.on_reached();
+        assert_eq!(f.screen, Screen::Ending);
+    }
+
+    #[test]
+    fn speaking_to_the_shadow_in_the_dream_is_the_climax() {
+        let mut f = story_flow(7, 11);
+        f.sim.as_mut().unwrap().note_taken = true;
+        f.begin_shadow_talk(false);
+        assert_eq!(f.screen, Screen::Shadow);
+        let mut n = 0;
+        while f.screen == Screen::Shadow && n < 200 {
+            f.shadow_step(10.0, true, 0);
+            n += 1;
+        }
+        assert_eq!(f.screen, Screen::Ending);
+        assert!(f.save.lore.shadow_spoke);
+        assert!(f.shadow_talk.is_none());
+    }
+
+    #[test]
+    fn calming_pays_in_fragments_and_striking_does_not() {
+        let mut f = story_flow(9, 0);
+        f.save.lore.dry = 0;
+        let sim = f.sim.as_mut().unwrap();
+        sim.foes.clear();
+        sim.debug_foe_near(FoeKind::Pacer);
+        sim.foes[0].to = sim.foes[0].home;
+        let dust = f.run.as_ref().unwrap().dust_bonus;
+        let inp = Input { calm: true, ..Input::default() };
+        for _ in 0..200 {
+            f.update_play(&inp, 1.0 / 60.0);
+        }
+        assert_eq!(f.save.lore.calmed, 1);
+        assert_eq!(f.save.lore.fragments, 1);
+        assert_eq!(f.save.lore.struck, 0);
+        assert_eq!(f.run.as_ref().unwrap().dust_bonus, dust + 4);
+        assert!(f.toasts.iter().any(|t| t.sub.contains("memory fragment")));
+        // A strike counts the other way.
+        let sim = f.sim.as_mut().unwrap();
+        sim.debug_foe_near(FoeKind::Pacer);
+        let at = sim.p.pos + dust_engine::glam::Vec3::new(sim.p.dir.x, 0.0, sim.p.dir.y) * 1.2;
+        let fo = sim.foes.last_mut().unwrap();
+        fo.hp = 1;
+        fo.pos = at;
+        fo.home = at;
+        fo.to = at;
+        f.update_play(&Input { strike: true, ..Input::default() }, 1.0 / 60.0);
+        for _ in 0..30 {
+            f.update_play(&Input::default(), 1.0 / 60.0);
+        }
+        assert_eq!(f.save.lore.struck, 1);
+        assert_eq!(f.save.lore.calmed, 1);
+    }
+
+    #[test]
+    fn the_eye_teaches_calming_once() {
+        let mut f = story_flow(9, 0);
+        f.tutorial = None;
+        f.save.settings.hints = true;
+        let sim = f.sim.as_mut().unwrap();
+        sim.foes.clear();
+        sim.debug_foe_near(FoeKind::Pacer);
+        sim.foes[0].to = sim.foes[0].home;
+        f.update_play(&Input::default(), 1.0 / 60.0);
+        let hint = f.eye_hint.clone().expect("a fear is near: the eye speaks").0;
+        assert!(hint.contains("[L]"));
+        // Doing it clears the hint for good.
+        for _ in 0..200 {
+            f.update_play(&Input { calm: true, ..Input::default() }, 1.0 / 60.0);
+        }
+        assert!(f.eye_hint.is_none());
+        assert!(f.save.lore.seen.iter().any(|s| s == "calm_hint"));
+        f.sim.as_mut().unwrap().debug_foe_near(FoeKind::Pacer);
+        f.update_play(&Input::default(), 1.0 / 60.0);
+        assert!(f.eye_hint.is_none(), "it does not repeat itself");
     }
 
     #[test]
@@ -1285,6 +2153,112 @@ mod tests {
         c.code_buf = "00000".into();
         assert!(!c.start_from_code() && !c.code_msg.is_empty() && c.run.is_none());
     }
+
+    #[test]
+    fn running_out_of_lucidity_wakes_you_gently_into_the_journal() {
+        let mut f = Flow::new(Some(tmp()));
+        f.start_run(false, 0, false, Some(21));
+        f.sim.as_mut().unwrap().p.lucid.v = 0.0;
+        f.sim.as_mut().unwrap().p.iframes = 0.0;
+        f.sim.as_mut().unwrap().damage(dust_engine::glam::Vec3::new(500.0, 0.0, 500.0));
+        f.update_play(&Input::default(), 1.0 / 30.0);
+        assert_eq!(f.screen, Screen::Journal, "the night is written down first");
+        assert!(f.woke_early);
+        assert!(f.run.is_none() && f.report.is_some(), "the run ended like any other waking");
+        let page = f.save.journal.last().expect("a page");
+        assert!(page.early);
+        assert_eq!(f.journal_page, f.save.journal.len() - 1);
+        let words = format!("{} {}", page.lines.join(" "), page.closing).to_lowercase();
+        assert!(!words.contains("death") && !words.contains("died") && !words.contains("caught"));
+        // Then the usual summary.
+        f.auto_decide();
+        assert_eq!(f.screen, Screen::Summary);
+    }
+
+    #[test]
+    fn what_happens_in_a_night_ends_up_on_its_page() {
+        let mut f = Flow::new(Some(tmp()));
+        f.start_run(false, 0, false, Some(5));
+        {
+            let r = f.run.as_mut().unwrap();
+            r.log.notes.push("Seed packet".into());
+            r.log.hands = 1;
+            r.log.met("THE FERRYMAN");
+        }
+        f.do_wake();
+        let page = f.save.journal.last().unwrap().clone();
+        assert!(!page.early);
+        let all = page.lines.join(" ");
+        assert!(all.contains("Seed packet") && all.contains("the ferryman") && all.contains("once"));
+        // The page is in the save file and comes back from it.
+        let path = f.path.clone().unwrap();
+        let back = load(&path);
+        assert_eq!(back.journal.last(), Some(&page));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn nights_number_up_and_the_journal_keeps_a_limited_number() {
+        let mut f = Flow::new(Some(tmp()));
+        for i in 0..(crate::journal::KEEP + 5) {
+            f.start_run(false, 0, false, Some(i as u64));
+            f.do_wake();
+        }
+        assert_eq!(f.save.journal.len(), crate::journal::KEEP);
+        let nights: Vec<u32> = f.save.journal.iter().map(|p| p.night).collect();
+        assert!(nights.windows(2).all(|w| w[1] == w[0] + 1), "consecutive nights");
+        assert_eq!(*nights.last().unwrap() as usize, crate::journal::KEEP + 5);
+        if let Some(p) = f.path.clone() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn touching_a_note_plays_a_flashback_first_unless_motion_is_reduced() {
+        for reduced in [false, true] {
+            let mut f = Flow::new(Some(tmp()));
+            f.save.settings.reduced_motion = reduced;
+            // Find a seed with a note waiting.
+            let mut seed = 1;
+            loop {
+                f.start_run(false, 0, false, Some(seed));
+                if f.sim.as_ref().unwrap().note_at.is_some() {
+                    break;
+                }
+                seed += 1;
+                assert!(seed < 200, "no note in 200 seeds");
+            }
+            f.read_note();
+            assert_eq!(f.screen, if reduced { Screen::Note } else { Screen::Flashback });
+            assert!(f.reading.is_some(), "the page is ready either way");
+            if !reduced {
+                f.auto_decide();
+                assert_eq!(f.screen, Screen::Note);
+            }
+            f.close_note();
+            assert_eq!(f.screen, Screen::Playing);
+            assert_eq!(f.run.as_ref().unwrap().log.notes.len(), 1);
+            if let Some(p) = f.path.clone() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    #[test]
+    fn bots_mostly_finish_their_nights_without_losing_the_thread() {
+        let mut early = 0;
+        let mut total = 0;
+        for seed in 0..16u64 {
+            for long in [false, true] {
+                let (f, _) = full_run(long, 0, seed * 13 + 1);
+                total += 1;
+                let e = f.save.journal.last().map_or(false, |p| p.early);
+                early += e as i32;
+            }
+        }
+        eprintln!("early wakes: {early} of {total}");
+        assert!(early * 2 <= total, "{early} of {total} runs ended early");
+    }
 }
 
 
@@ -1309,4 +2283,80 @@ pub fn dream_rating(s: &Sim) -> (&'static str, i32) {
         ("D", 0)
     };
     (l, d * pay)
+}
+
+#[cfg(test)]
+mod basement_tests {
+    use super::*;
+
+    fn flow_with(notes: u32) -> Flow {
+        let mut f = Flow::new(None);
+        f.save.lore.save_seed = 777;
+        for k in 0..notes {
+            f.save.lore.found(0, k);
+        }
+        f
+    }
+
+    #[test]
+    fn you_can_go_down_from_the_title_read_a_note_again_and_come_back() {
+        let mut f = flow_with(3);
+        f.descend();
+        assert_eq!(f.screen, Screen::Playing);
+        assert!(f.sim.as_ref().unwrap().basement.is_some());
+        // Stand beside the first room's pinned note and touch it.
+        let (stand, k) = {
+            let sim = f.sim.as_mut().unwrap();
+            let b = sim.basement.as_mut().unwrap();
+            let c = b.room_centre(0).unwrap();
+            sim.p.pos = c;
+            b.update(c, 0.1);
+            let pin = b.furn.iter().flatten().flat_map(|f| f.pins.iter()).find(|p| matches!(p.kind, crate::basement::PinKind::Note(0))).cloned().expect("a pinned note");
+            (pin.at, 0)
+        };
+        let _ = k;
+        f.sim.as_mut().unwrap().p.pos = stand;
+        let mut inp = Input::default();
+        inp.talk = true;
+        f.update_play(&inp, 1.0 / 30.0);
+        assert_eq!(f.screen, Screen::Note, "touching the note opens it");
+        assert!(f.reading.is_some());
+        f.close_note();
+        assert_eq!(f.screen, Screen::Playing);
+        assert!(f.save.lore.basement_visited.contains(&0), "the room you walked into is saved");
+        f.ascend();
+        assert_eq!(f.screen, Screen::Title);
+        assert_eq!(f.save.lore.basement_known.len(), 3);
+    }
+
+    #[test]
+    fn going_down_from_a_dream_and_up_again_returns_to_that_dream() {
+        let mut f = flow_with(2);
+        f.start_run(false, 0, false, Some(5));
+        let seed = f.sim.as_ref().unwrap().dream.seed;
+        f.descend();
+        assert!(f.stash.is_some());
+        f.ascend();
+        assert!(f.stash.is_none());
+        let sim = f.sim.as_ref().unwrap();
+        assert!(sim.basement.is_none());
+        assert_eq!(sim.dream.seed, seed);
+        assert_eq!(f.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn the_shadow_in_the_deepest_room_only_speaks_once_every_note_is_read() {
+        let mut f = flow_with(9);
+        f.descend();
+        let pin = crate::basement::Pin { kind: crate::basement::PinKind::Shadow, at: Vec3::ZERO, label: String::new(), sub: String::new() };
+        f.touch_pin(pin.clone());
+        assert_eq!(f.screen, Screen::Playing, "nine notes in: it only looks up");
+        for k in 9..12 {
+            f.save.lore.found(0, k);
+        }
+        f.ascend();
+        f.descend();
+        f.touch_pin(pin);
+        assert_eq!(f.screen, Screen::Shadow, "all twelve read: it speaks");
+    }
 }

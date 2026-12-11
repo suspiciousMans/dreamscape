@@ -13,11 +13,53 @@ uniform float uTintStrength;
 uniform float uTime;
 uniform float uExposure;      // reused: kaleidoscope amount 0..1
 
+// The picture's grade (src/look.rs). The engine's ColorGrade uniforms carry most of it:
+//   uGradeSatCon (saturation, contrast), uGradeTint, uGradeFx (keep_red, vignette, grain, edge),
+//   uGradeTexel (1 / source size). Blur and colour drift are ours: they ride in the screen
+//   overlay's table (uOvRing[7], [8]) and only when they are in use.
+uniform vec2 uGradeSatCon;
+uniform vec3 uGradeTint;
+uniform vec4 uGradeFx;
+uniform vec2 uGradeTexel;
+uniform int uGradeTonemap;    // unused: the dream shaders are already display-referred
+uniform vec2 uGradeQuant;     // unused: the game quantises with uColorLevels
+uniform int uOvOn;
+uniform float uOvRing[11];
+
 float bayer(vec2 p) {
     ivec2 i = ivec2(mod(p, 4.0));
     int idx = i.x + i.y * 4;
     int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
     return float(m[idx]) / 16.0 - 0.5;
+}
+
+float hash(vec2 p) {
+    p = fract(p * vec2(443.897, 441.423));
+    p += dot(p, p.yx + 19.19);
+    return fract((p.x + p.y) * p.x);
+}
+
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+// Turn the hue about the grey axis.
+vec3 hueTurn(vec3 c, float a) {
+    float s = sin(a), k = cos(a);
+    vec3 ax = vec3(0.57735);
+    return c * k + cross(ax, c) * s + ax * dot(ax, c) * (1.0 - k);
+}
+
+// A soft blur: a spiral of taps `r` pixels wide.
+vec3 blurred(vec2 uv, float r) {
+    vec2 texel = 1.0 / vec2(textureSize(uSourceTex, 0));
+    vec3 sum = texture(uSourceTex, uv).rgb;
+    float n = 1.0;
+    for (int i = 1; i < 14; i++) {
+        float a = float(i) * 2.39996;
+        float d = sqrt(float(i) / 14.0) * r;
+        sum += texture(uSourceTex, uv + vec2(cos(a), sin(a)) * d * texel).rgb;
+        n += 1.0;
+    }
+    return sum / n;
 }
 
 void main() {
@@ -28,12 +70,44 @@ void main() {
     }
     vec2 c = uv - 0.5;
     float r2 = dot(c, c);
-    vec2 off = c * (0.0015 + r2 * 0.01);
+    // Colours that wander pull the channels apart a little more.
+    float sat = uGradeSatCon.x, con = uGradeSatCon.y, vig = uGradeFx.y, grain = uGradeFx.z;
+    float blur = uOvOn != 0 ? uOvRing[7] : 0.0, drift = uOvOn != 0 ? uOvRing[8] : 0.0;
+    vec3 tint = uGradeTint;
+    vec2 off = c * (0.0015 + r2 * 0.01) * (1.0 + drift * 5.0);
     vec3 col;
-    col.r = texture(uSourceTex, uv + off).r;
-    col.g = texture(uSourceTex, uv).g;
-    col.b = texture(uSourceTex, uv - off).b;
+    if (blur > 0.05) {
+        col = blurred(uv, blur);
+    } else {
+        col.r = texture(uSourceTex, uv + off).r;
+        col.g = texture(uSourceTex, uv).g;
+        col.b = texture(uSourceTex, uv - off).b;
+    }
     col += texture(uBloomTex, uv).rgb * uBloomStrength;
+    if (drift > 0.001) {
+        col = hueTurn(col, drift * 0.55 * sin(uTime * 0.7 + r2 * 6.0));
+    }
+    if (uGradeFx.w > 0.0) {
+        // Ink: dark lines where the light changes sharply (toon).
+        vec2 t = uGradeTexel;
+        float tl = lum(texture(uSourceTex, uv + t * vec2(-1.0, 1.0)).rgb), tc = lum(texture(uSourceTex, uv + t * vec2(0.0, 1.0)).rgb);
+        float tr = lum(texture(uSourceTex, uv + t * vec2(1.0, 1.0)).rgb), ml = lum(texture(uSourceTex, uv + t * vec2(-1.0, 0.0)).rgb);
+        float mr = lum(texture(uSourceTex, uv + t * vec2(1.0, 0.0)).rgb), bl = lum(texture(uSourceTex, uv + t * vec2(-1.0, -1.0)).rgb);
+        float bc = lum(texture(uSourceTex, uv + t * vec2(0.0, -1.0)).rgb), br = lum(texture(uSourceTex, uv + t * vec2(1.0, -1.0)).rgb);
+        float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl), gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
+        col *= 1.0 - smoothstep(0.2, 0.5, length(vec2(gx, gy))) * uGradeFx.w;
+    }
+    float luma = lum(col);
+    // Selective colour (noir): strongly red pixels resist the desaturation.
+    float redness = clamp((col.r - max(col.g, col.b)) * 3.0, 0.0, 1.0);
+    sat = mix(sat, max(sat, 1.1), redness * uGradeFx.x);
+    col = mix(vec3(luma), col, sat);
+    col = (col - 0.5) * con + 0.5;
+    col *= tint;
+    col *= 1.0 - vig * smoothstep(0.08, 0.5, r2) * 1.6;
+    if (grain > 0.001) {
+        col += (hash(gl_FragCoord.xy + fract(uTime * 7.31) * 311.0) - 0.5) * grain * 0.42;
+    }
     col = mix(col, uTintColor, uTintStrength);
     float d = bayer(gl_FragCoord.xy) * uDitherStrength;
     col = floor(col * uColorLevels + 0.5 + d) / uColorLevels;

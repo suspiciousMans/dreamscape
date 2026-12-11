@@ -10,7 +10,16 @@ use std::collections::VecDeque;
 
 pub const SLOTS: usize = 5;
 pub const RADIUS: f32 = 0.32;
+/// How long a strike's flash lasts: the fan's sweep plus its last sparks.
+pub const SWING_LIFE: f32 = 0.36;
 pub const BASE_SPEED: f32 = 6.0;
+/// Seconds of listening to hear a fear out, how far a fear can be, and how
+/// calm it must be to stop attacking.
+pub const CALM_SECS: f32 = 2.0;
+pub const CALM_RANGE: f32 = 3.4;
+pub const CALM_STOP: f32 = 0.35;
+/// Standing still this long, facing a fear, is listening too.
+pub const STILL_LISTEN: f32 = 0.7;
 pub const GRAVITY: f32 = 26.0;
 pub const JUMP_V: f32 = 9.0;
 const MIMIC_DELAY: f32 = 3.0;
@@ -136,6 +145,10 @@ pub struct Input {
     /// Talk to whoever is near, or go on to the next line.
     pub talk: bool,
     pub ability: [bool; SLOTS],
+    /// Look at your hands (standing still).
+    pub hands: bool,
+    /// Held: stand and listen to the fear in front of you.
+    pub calm: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,7 +156,12 @@ pub enum Ev {
     Jump,
     Land,
     Hit,
-    Caught,
+    /// Lucidity ran out: the dreamer wakes up.
+    Woke,
+    /// Stepped on air (high lucidity).
+    AirStep,
+    /// Finished looking at your hands.
+    Hands,
     Saved,
     Shard,
     Sigil,
@@ -177,6 +195,8 @@ pub enum Ev {
     MulliganNow,
     WagerWon,
     WagerLost,
+    /// You touched the dream's note.
+    Note,
     /// A shard piece; the last one breaks the seal.
     Piece,
     /// The dream turns.
@@ -216,6 +236,17 @@ pub enum Ev {
     Befriend,
     /// You found the lost one's keepsake.
     Keepsake,
+    /// You began to listen to a fear.
+    Listen,
+    /// A fear was heard out and dissolved into a memory fragment.
+    Calmed(FoeKind),
+    /// The shadow showed itself at a distance, and left (with its trail of motes).
+    ShadowSeen,
+    ShadowGone,
+    /// You spoke to the shadow at the end.
+    ShadowTalk,
+    /// You spoke to another dreamer standing in this dream.
+    Meet(u32),
 }
 
 /// Something falling out of a meteor sky.
@@ -289,6 +320,8 @@ pub struct Foe {
     pub elite: Elite,
     pub dead: bool,
     pub unravel: f32,
+    /// How far you have listened it out (0..1); it slows, then stops, then dissolves.
+    pub calm: f32,
     pub cool: f32,
     pub face: f32,
     pub beam: f32,
@@ -322,7 +355,7 @@ impl Foe {
         }
     }
     pub fn harmful(&self) -> bool {
-        if self.dead || self.stagger > 0.0 {
+        if self.dead || self.stagger > 0.0 || self.calm >= CALM_STOP {
             return false;
         }
         match self.kind {
@@ -366,7 +399,8 @@ pub struct Player {
     pub coyote: f32,
     pub jumps_left: u32,
     pub iframes: f32,
-    pub nerve: i32,
+    /// How clearly you know you are dreaming (replaces hearts).
+    pub lucid: crate::lucid::Lucid,
     pub dash: f32,
     pub phase: f32,
     pub float_t: f32,
@@ -401,6 +435,7 @@ pub struct DreamStats {
     pub falls: u32,
     pub kills: u32,
     pub strikes: u32,
+    pub calmed: u32,
     pub abilities: u32,
     pub loops: u32,
     pub time_bonus: bool,
@@ -427,6 +462,8 @@ pub struct Sim {
     pub events: Vec<Ev>,
     pub stats: DreamStats,
     pub reached: bool,
+    /// The dreamer ran out of lucidity and is waking up.
+    pub woke: bool,
     pub freeze: f32,
     pub call: f32,
     pub time_limit: Option<f32>,
@@ -438,6 +475,10 @@ pub struct Sim {
     rng: Rng,
     stutter: f32,
     pub last_view: Vec2,
+    /// Seconds the dreamer has stood still (no move, jump, strike or ability).
+    pub idle_t: f32,
+    /// Set by the shell while a note is open: the giants watch you read.
+    pub reading: bool,
     pub tears: Vec<Tear>,
     pub slow_t: f32,
     pub veil_t: f32,
@@ -486,11 +527,35 @@ pub struct Sim {
     pub critters: Vec<Critter>,
     pub talk: Option<Talk>,
     pub keepsake_taken: bool,
+    /// The note this dream holds, and whether you have read it.
+    pub note_at: Option<Pos>,
+    pub note_taken: bool,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
     pub turn_i: usize,
     pub turn: Option<ActiveTurn>,
+    /// What the fears say (set by the flow from your weight and act), and who is being heard now.
+    pub fears: Vec<String>,
+    pub listen: Option<(usize, f32)>,
+    /// The last fear's words, for the flow to show.
+    pub heard: Option<String>,
+    still_t: f32,
+    /// Your breadcrumbs this dream; the shadow of a later dream walks them.
+    pub crumbs: dust_engine::follow::PartyTrail,
+    pub shadow: Option<crate::shadow::Shadow>,
+    pub shadow_motes: Vec<Mote>,
+    /// Another dreamer standing in this dream, and a companion walking beside you at the start.
+    pub meeting: Option<crate::meet::Figure>,
+    pub walker: Option<crate::meet::Walker>,
+    /// Pieces of your place, how whole they are, and whether this dream is the place itself.
+    pub place_props: Vec<crate::place::PlaceProp>,
+    pub place_coh: f32,
+    pub place_idx: usize,
+    pub final_room: bool,
+    /// The stairway down in a Lobby dream, and the basement itself when you are in it.
+    pub stairs: Option<Pos>,
+    pub basement: Option<crate::basement::Basement>,
 }
 
 /// A turn under way.
@@ -512,7 +577,7 @@ pub struct Tear {
     pub life: f32,
 }
 
-fn v3(c: (f32, f32), y: f32) -> Vec3 {
+pub fn v3(c: (f32, f32), y: f32) -> Vec3 {
     Vec3::new(c.0, y, c.1)
 }
 
@@ -569,15 +634,15 @@ impl Sim {
         let limit = if hasty { Some(28.0 + dream.route.len() as f32 * 0.5) } else { None };
         let p = Player {
             pos: start, vy: 0.0, dir: Vec2::new(0.0, -1.0), grounded: true, coyote: 0.0, jumps_left: mods.extra_jumps,
-            iframes: 1.0, nerve: nerve.clamp(1, mods.nerve_max), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
+            iframes: 1.0, lucid: crate::lucid::Lucid::new(nerve.clamp(1, mods.nerve_max) as f32 / mods.nerve_max.max(1) as f32), dash: 0.0, phase: 0.0, float_t: 0.0, flare: 0.0,
             ward: false, swing: 0.0, strike_cd: 0.0, cd: [0.0; SLOTS], last_safe: start, safe_t: 0.0,
             anchor_used: false, moving: false, speed_now: 0.0, on_vein: false, in_fog: false, leech: None, shakes: 0, shake_t: 0.0,
         };
         let mut s = Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
-            reached: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
-            field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
+            reached: false, woke: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
+            field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), idle_t: 0.0, reading: false, tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
             pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
@@ -589,8 +654,10 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
+            fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
+            place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
             dream,
         };
         s.sort_foes();
@@ -659,6 +726,102 @@ impl Sim {
     pub fn exit_pos(&self, i: usize) -> Vec3 {
         v3(Dream::center(self.dream.exits[i].pos), 0.0)
     }
+    /// Where you should be heading: the nearest shard piece still out there,
+    /// then the shard, then the way out once it opens. `None` when there is
+    /// nothing to point at (a nightmare before its boss falls).
+    pub fn objective(&self) -> Option<Vec3> {
+        let me = self.p.pos;
+        let flat = |v: Vec3| (v - me).truncate_xz().length();
+        if !self.shard_taken && !self.dream.nightmare {
+            let piece = self.pieces_taken.iter().zip(&self.dream.pieces).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).min_by(|a, b| flat(*a).total_cmp(&flat(*b)));
+            return Some(piece.unwrap_or(self.shard_pos));
+        }
+        if self.portal_open() {
+            return Some(self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i)));
+        }
+        None
+    }
+    /// Put a note in the dream, at a landmark away from the start.
+    pub fn place_note(&mut self) {
+        self.note_at = crate::story::spot(&self.dream);
+        self.note_taken = false;
+    }
+    /// Where the unread note lies, for the direction marker to lead to.
+    pub fn story_target(&self) -> Option<Vec3> {
+        if let Some(b) = self.basement.as_ref() {
+            return b.next_step().map(|(_, at)| at);
+        }
+        let c = self.note_at.filter(|_| !self.note_taken)?;
+        Some(v3(Dream::center(c), 0.0))
+    }
+    /// The ONE thing to do now, as a short line and the spot to head for. The HUD shows
+    /// it and the direction marker points at it. Priority: a story beat, shard pieces,
+    /// the shard at the beacon, the nightmare's sigils, errands under way, then the way out.
+    pub fn next_step(&self) -> Option<(String, Vec3)> {
+        if let Some(b) = self.basement.as_ref() {
+            return b.next_step();
+        }
+        if let Some(at) = self.story_target() {
+            return Some(("a note is waiting: find it".to_string(), at));
+        }
+        if let Some(f) = self.meeting.as_ref().filter(|f| f.visible() && !f.leaving) {
+            // Someone in this dream wants a word; if they asked a favour, it comes next.
+            if let Some(q) = self.quests.of_giver(f.giver) {
+                let quest = &self.quests.quests[q];
+                match self.quests.stage[q] {
+                    crate::quests::Stage::Out(k) => {
+                        let m = &quest.marks[k];
+                        return Some((format!("{}: {} (for {})", quest.title.to_lowercase(), m.label.to_lowercase(), f.name), v3(Dream::center(m.cell), 0.0)));
+                    }
+                    crate::quests::Stage::Return => return Some((format!("go back to {}", f.name), f.pos)),
+                    _ => {}
+                }
+            }
+            if !f.talked {
+                return Some(("someone is standing there: go and speak with them".to_string(), f.pos));
+            }
+        }
+        if self.final_room {
+            if let Some(sh) = self.shadow.as_ref().filter(|s| s.visible()) {
+                return Some(("the shadow is waiting: go and speak to it".to_string(), sh.pos));
+            }
+        }
+        let me = self.p.pos;
+        let flat = |v: Vec3| (v - me).truncate_xz().length();
+        let nearest = |it: Vec<Vec3>| it.into_iter().min_by(|a, b| flat(*a).total_cmp(&flat(*b)));
+        if !self.shard_taken && !self.dream.nightmare {
+            let pieces: Vec<Vec3> = self.pieces_taken.iter().zip(&self.dream.pieces).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).collect();
+            if let Some(c) = nearest(pieces) {
+                return Some((format!("gather the shard pieces ({}/{})", self.pieces_got(), self.dream.pieces.len()), c));
+            }
+            let line = if self.dream.hub.is_some() { "take the shard at the beacon" } else { "find the shard" };
+            return Some((line.to_string(), self.shard_pos));
+        }
+        if self.dream.nightmare && !self.portal_open() {
+            let s: Vec<Vec3> = self.sigils_taken.iter().zip(&self.dream.sigils).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).collect();
+            let n = self.sigils_taken.iter().filter(|s| **s).count();
+            return nearest(s).map(|c| (format!("take the sigils ({n}/{}) or strike the hunter", self.sigils_taken.len()), c));
+        }
+        let errands = self.quests.targets(&self.givers);
+        if let Some(c) = nearest(errands.iter().map(|(_, _, c)| v3(Dream::center(*c), 0.0)).collect()) {
+            if let Some((q, pl, _)) = errands.iter().find(|(_, _, e)| v3(Dream::center(*e), 0.0) == c) {
+                let line = self.quests.log_lines(&self.dream.planes).into_iter().nth(errands.iter().position(|x| x.0 == *q).unwrap_or(0)).unwrap_or_default();
+                let hint = if *pl as usize != self.plane && !self.dream.planes.is_empty() { " · shift sides" } else { "" };
+                return Some((format!("{}{hint}", line.to_lowercase()), c));
+            }
+        }
+        if self.portal_open() {
+            return Some(("the way out is open: step into the portal".to_string(), self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i))));
+        }
+        None
+    }
+    /// How far into tonight's sleep this moment is (see `sleep`).
+    pub fn sleep_units(&self) -> f32 {
+        crate::sleep::units(self.dream.depth, self.t)
+    }
+    pub fn sleep_stage(&self) -> crate::sleep::Stage {
+        crate::sleep::stage_at(self.sleep_units())
+    }
     /// The exit nearest to you.
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
         self.dream.exits.iter().enumerate().map(|(i, e)| (i, (v3(Dream::center(e.pos), 0.0) - self.p.pos).truncate_xz().length())).min_by(|a, b| a.1.total_cmp(&b.1))
@@ -674,6 +837,16 @@ impl Sim {
     /// The dream's spec, dressed in the current plane's colours.
     pub fn look_spec(&self) -> Spec {
         let real = self.dream.theme.spec();
+        if let Some(b) = self.basement.as_ref() {
+            let (floor, wall, light, fog) = crate::basement::wing_palette(b.wing_f);
+            return Spec { floor, wall, accent: light, fog, sky_top: [fog[0] * 0.6, fog[1] * 0.6, fog[2] * 0.8], sky: false, ..real };
+        }
+        if self.final_room {
+            // The place as it really is: its own colours, a warm dim room, a dark sky.
+            let info = &crate::place::INFOS[self.place_idx.min(crate::place::INFOS.len() - 1)];
+            let sc = |c: [f32; 3], k: f32| [c[0] * k, c[1] * k, c[2] * k];
+            return Spec { floor: sc(info.col, 0.55), wall: sc(info.col, 0.8), accent: info.accent, fog: [0.16, 0.12, 0.14], sky_top: [0.08, 0.07, 0.14], sky: false, ..real };
+        }
         if self.plane == 0 {
             return real;
         }
@@ -960,6 +1133,82 @@ impl Sim {
         self.npcs.iter().enumerate().filter(|(_, n)| n.plane as usize == self.plane).map(|(i, n)| (i, (n.pos - me).truncate_xz().length())).filter(|(_, d)| *d < 2.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
     }
 
+    /// The dreamer close enough to speak to.
+    pub fn figure_near(&self) -> Option<&crate::meet::Figure> {
+        let f = self.meeting.as_ref().filter(|f| f.visible() && !f.leaving)?;
+        (self.plane == 0 && (f.pos - self.p.pos).truncate_xz().length() < 3.0).then_some(f)
+    }
+
+    /// Put another dreamer in the dream: where they stand, and (if there is
+    /// one to ask) the favour they hang on the errand system. Returns false
+    /// when the dream has no room for them.
+    pub fn add_dreamer(&mut self, dr: &crate::lore::Dreamer, with_favour: bool) -> bool {
+        let avoid: Vec<Pos> = self.npcs.iter().map(|n| n.cell).chain(self.note_at).chain(self.place_props.iter().map(|p| p.cell)).collect();
+        let Some(cell) = crate::meet::place(&self.dream, dr.weight, self.dream.seed ^ dr.id as u64, &avoid) else { return false };
+        let giver = self.givers.len();
+        self.givers.push(crate::quests::Giver { plane: 0, cell, name: dr.name.to_uppercase(), errand: true });
+        if with_favour {
+            let mut taken: Vec<Pos> = vec![cell, self.dream.start, self.dream.portal, self.dream.shard];
+            taken.extend(self.dream.exits.iter().map(|e| e.pos));
+            taken.extend(self.dream.pieces.iter().copied());
+            taken.extend(self.dream.caches.iter().copied());
+            taken.extend(self.dream.tokens.iter().copied());
+            taken.extend(avoid.iter().copied());
+            if let Some(q) = crate::quests::favour(&self.dream, giver, cell, dr, &taken, self.dream.seed) {
+                self.quests.push(q);
+            }
+        }
+        let (px, pz) = Dream::center(self.dream.start);
+        let pos = v3(Dream::center(cell), 0.0);
+        self.meeting = Some(crate::meet::Figure { id: dr.id, name: dr.name.clone(), look: crate::meet::look(dr), pos, cell, face: (px - pos.x).atan2(pz - pos.z), giver, talked: false, fade: 1.0, leaving: false });
+        true
+    }
+
+    /// Where their favour stands, for the talk.
+    pub fn favour_state(&self, giver: usize) -> crate::meet::Fav {
+        use crate::quests::Stage;
+        let Some(q) = self.quests.of_giver(giver) else { return crate::meet::Fav::None };
+        let quest = &self.quests.quests[q];
+        match self.quests.stage[q] {
+            Stage::Offered => crate::meet::Fav::Offer(quest.ask.clone()),
+            Stage::Out(_) => crate::meet::Fav::Open(quest.nudge.clone()),
+            Stage::Return => crate::meet::Fav::Ready(quest.thanks.clone()),
+            Stage::Done => crate::meet::Fav::None,
+        }
+    }
+
+    fn update_dreamers(&mut self, inp: &Input, dt: f32) {
+        let me = self.p.pos;
+        if let Some(f) = self.meeting.as_mut() {
+            let to = me - f.pos;
+            if to.truncate_xz().length() < 9.0 && !f.leaving {
+                let want = to.x.atan2(to.z);
+                let mut d = want - f.face;
+                while d > std::f32::consts::PI {
+                    d -= std::f32::consts::TAU;
+                }
+                while d < -std::f32::consts::PI {
+                    d += std::f32::consts::TAU;
+                }
+                f.face += d * (1.0 - (-dt * 2.5).exp());
+            }
+            if f.leaving {
+                f.fade = (f.fade - dt / 2.5).max(0.0);
+            }
+        }
+        if inp.talk && self.talk.is_none() {
+            if let Some(id) = self.figure_near().map(|f| f.id) {
+                self.events.push(Ev::Meet(id));
+            }
+        }
+        if let Some(w) = self.walker.as_mut() {
+            w.update(dt, me, self.p.dir, &self.dream.grid);
+            if w.done() {
+                self.walker = None;
+            }
+        }
+    }
+
     fn update_beings(&mut self, inp: &Input, dt: f32) {
         use crate::beings::{CritterKind, NpcKind};
         let me = self.p.pos;
@@ -1130,7 +1379,7 @@ impl Sim {
                 self.events.push(Ev::Gift(kind));
             }
             (NpcKind::Sleeper, 0) => {
-                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                { let u = self.unit(); self.p.lucid.steady(u); }
                 self.npcs[i].stage = 2;
                 self.events.push(Ev::Gift(kind));
             }
@@ -1238,7 +1487,7 @@ impl Sim {
         let t = self.quests.talk(i)?;
         if let Some(ev) = t.ev {
             if let crate::quests::QuestEv::Done(_, r) = ev {
-                self.p.nerve = (self.p.nerve + r.nerve).min(self.mods.nerve_max);
+                { let u = self.unit() * r.nerve as f32; self.p.lucid.steady(u); }
             }
             self.events.push(Ev::Quest(ev));
         }
@@ -1264,9 +1513,18 @@ impl Sim {
             return;
         }
         self.t += dt;
+        if let Some(b) = self.basement.as_mut() {
+            b.update(self.p.pos, dt);
+            self.p.lucid.v = self.p.lucid.v.max(0.8);
+        }
         self.field_age += dt;
         if inp.view.length() > 0.01 {
             self.last_view = inp.view;
+        }
+        if inp.mv.length() > 0.05 || inp.jump || inp.strike || inp.shift || inp.ability.iter().any(|a| *a) {
+            self.idle_t = 0.0;
+        } else {
+            self.idle_t += dt;
         }
         let feature = self.dream.theme.spec().feature;
         // Timers.
@@ -1293,6 +1551,10 @@ impl Sim {
         }
         self.refresh_field();
 
+        if inp.hands {
+            let moving = self.p.moving;
+            self.p.lucid.start_hands(moving);
+        }
         // ---- abilities and strike
         for slot in 0..SLOTS {
             if inp.ability[slot] {
@@ -1308,7 +1570,9 @@ impl Sim {
             }
         }
 
-        // ---- planes, then movement
+        // ---- planes, then movement (you stand still to listen)
+        let held = if inp.calm && self.listen_target().is_some() { Input { mv: Vec2::ZERO, ..*inp } } else { *inp };
+        let inp = &held;
         if self.planes_step(inp, dt) {
             let calm = Input { jump: false, ..*inp };
             self.move_player(&calm, dt, feature);
@@ -1368,6 +1632,11 @@ impl Sim {
             self.trail.pop_front();
         }
 
+        // ---- breadcrumbs, listening, the shadow
+        self.crumbs.record(self.p.pos);
+        self.update_calm(inp, dt);
+        self.update_shadow(inp, dt);
+
         // ---- foes, boss
         self.update_foes(dt);
         self.update_extras(dt);
@@ -1376,8 +1645,10 @@ impl Sim {
         // ---- pickups
         self.update_pickups(dt);
         self.update_beings(inp, dt);
+        self.update_dreamers(inp, dt);
         self.turns_step(dt);
         self.update_world(dt, feature);
+        self.lucid_step(dt);
 
         // ---- loop feature
         if feature == Feature::Loop {
@@ -1418,6 +1689,28 @@ impl Sim {
                 }
                 self.events.push(Ev::Reached);
             }
+        }
+    }
+
+    /// Lucidity for this tick: fear from what is near, the dark, the hands gesture.
+    fn lucid_step(&mut self, dt: f32) {
+        let me = self.p.pos;
+        let nightmare = self.dream.nightmare;
+        let mut near = f32::MAX;
+        for f in self.foes.iter().filter(|f| !f.dead && (f.harmful() || f.kind == FoeKind::Stalker)) {
+            near = near.min((f.pos - me).truncate_xz().length());
+        }
+        if let Some(b) = self.boss.as_ref().filter(|b| !b.dead) {
+            near = near.min((b.pos - me).truncate_xz().length());
+        }
+        let calmed = self.freeze > 0.0 || self.decoy_t > 0.0;
+        let dread = if calmed { 0.0 } else { crate::lucid::dread_of(near, if nightmare { 9.0 } else { 6.0 }) };
+        let dark = self.turn_is(crate::turns::TurnKind::Blackout) || (self.dream.theme.spec().feature == Feature::Lanterns && self.sight() < self.mods.sight * 0.8);
+        let moving = self.p.moving;
+        self.p.lucid.tick(dt, moving, dread, dark, nightmare);
+        self.check_zero();
+        if self.p.lucid.tick_hands(dt, moving) {
+            self.events.push(Ev::Hands);
         }
     }
 
@@ -1500,7 +1793,44 @@ impl Sim {
 
     // ------------------------------------------------------------ player
 
+    /// Standing inside a wall (a plane change, warp or swap put you there)
+    /// would block every step, so hop to the nearest open floor.
+    fn unstick(&mut self) {
+        let cur = cell_of(self.p.pos.x, self.p.pos.z);
+        if !self.solid_at(self.p.pos.x, self.p.pos.z, cur) {
+            return;
+        }
+        let here = Vec2::new(self.p.pos.x, self.p.pos.z);
+        let mut best: Option<(f32, (f32, f32))> = None;
+        for r in 0..=6i32 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let (cx, cz) = (cur.0 + dx, cur.1 + dz);
+                    if dx.abs().max(dz.abs()) != r || cx < 0 || cz < 0 || !self.dream.grid.floor(cx, cz) || self.gone(cx, cz) {
+                        continue;
+                    }
+                    let c = Dream::center((cx as usize, cz as usize));
+                    if self.solid_at(c.0, c.1, (cx, cz)) {
+                        continue;
+                    }
+                    let d = (Vec2::new(c.0, c.1) - here).length();
+                    if best.map_or(true, |b| d < b.0) {
+                        best = Some((d, c));
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        if let Some((_, c)) = best {
+            self.p.pos.x = c.0;
+            self.p.pos.z = c.1;
+        }
+    }
+
     fn move_player(&mut self, inp: &Input, dt: f32, feature: Feature) {
+        self.unstick();
         let cur = cell_of(self.p.pos.x, self.p.pos.z);
         let mut dir = inp.mv;
         if self.mods.has_twist(Twist::Mirrored) {
@@ -1614,6 +1944,11 @@ impl Sim {
                 }
                 self.p.vy = JUMP_V * 0.85 * self.mods.jump;
                 self.events.push(Ev::Jump);
+            } else if self.p.lucid.power() && !self.p.lucid.air_used {
+                // Lucid enough to know the air will hold you.
+                self.p.lucid.air_used = true;
+                self.p.vy = JUMP_V * 0.9 * self.mods.jump;
+                self.events.push(Ev::AirStep);
             }
         }
         let mut g = GRAVITY * self.mods.gravity;
@@ -1632,6 +1967,7 @@ impl Sim {
             self.p.vy = 0.0;
             self.p.grounded = true;
             self.p.jumps_left = self.mods.extra_jumps;
+            self.p.lucid.air_used = false;
         } else {
             self.p.grounded = false;
         }
@@ -1806,7 +2142,7 @@ impl Sim {
             Ability::Haste => self.haste_t = 5.0,
             Ability::Echo => self.echo_t = 6.0,
             Ability::Recall => {
-                self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                { let u = self.unit(); self.p.lucid.steady(u); }
             }
             Ability::Swap => {
                 let me = self.p.pos;
@@ -1828,7 +2164,7 @@ impl Sim {
             Ability::Mulligan => self.events.push(Ev::MulliganNow),
             Ability::Wager => {
                 if self.rng.chance(0.5) {
-                    self.p.nerve = (self.p.nerve + 1).min(self.mods.nerve_max);
+                    { let u = self.unit(); self.p.lucid.steady(u); }
                     self.p.ward = true;
                     self.events.push(Ev::WagerWon);
                 } else {
@@ -1849,7 +2185,7 @@ impl Sim {
 
     fn do_strike(&mut self) {
         self.p.strike_cd = 0.45;
-        self.p.swing = 0.22;
+        self.p.swing = SWING_LIFE;
         self.stats.strikes += 1;
         self.events.push(Ev::Swing);
         let origin = self.p.pos;
@@ -1901,7 +2237,8 @@ impl Sim {
                 f.unravel = 0.7;
                 self.stats.kills += 1;
                 self.events.push(Ev::Kill);
-                if self.rng.chance(0.4) {
+                // Striking a fear down leaves little behind; listening to it leaves more.
+                if self.rng.chance(0.15) {
                     let pos = f.pos;
                     self.motes.push(Mote { pos, life: 14.0 });
                 }
@@ -1935,7 +2272,8 @@ impl Sim {
             self.events.push(Ev::WardBroke);
             return;
         }
-        p.nerve -= 1;
+        let unit = 1.0 / self.mods.nerve_max.max(1) as f32;
+        p.lucid.panic(unit);
         p.iframes = 1.2 + self.mods.grace;
         self.stats.hits += 1;
         // Knock back along the line from the foe.
@@ -1951,19 +2289,178 @@ impl Sim {
             }
         }
         self.events.push(Ev::Hit);
-        if self.p.nerve <= 0 {
-            if self.mods.anchor && !self.p.anchor_used {
-                self.p.anchor_used = true;
-                self.p.nerve = 1;
-                self.p.iframes = 2.0;
-                self.events.push(Ev::Saved);
-            } else {
-                self.stats.caught += 1;
-                self.events.push(Ev::Caught);
-                self.p.nerve = self.mods.nerve_max.min(2).max(1);
-                self.reset_positions();
+        self.check_zero();
+    }
+
+    /// At zero lucidity the dream lets go: the anchor holds you once, else you wake.
+    fn check_zero(&mut self) {
+        if !self.p.lucid.is_zero() || self.woke {
+            return;
+        }
+        if self.mods.anchor && !self.p.anchor_used {
+            let unit = self.unit();
+            self.p.anchor_used = true;
+            self.p.lucid.v = unit;
+            self.p.lucid.shown = unit;
+            self.p.iframes = 2.0;
+            self.events.push(Ev::Saved);
+        } else {
+            // Not death: the dream simply lets go of you.
+            self.woke = true;
+            self.events.push(Ev::Woke);
+        }
+    }
+
+    /// One nerve unit as a share of the lucidity meter.
+    pub fn unit(&self) -> f32 {
+        1.0 / self.mods.nerve_max.max(1) as f32
+    }
+
+    /// Lucidity in whole nerve units, rounded (for the run's carry-over).
+    pub fn nerve_units(&self) -> i32 {
+        (self.p.lucid.v * self.mods.nerve_max as f32).round() as i32
+    }
+
+    /// Debug (screenshots): a fear of `kind` a few steps in front of the dreamer, who faces it.
+    pub fn debug_foe_near(&mut self, kind: FoeKind) {
+        let me = self.p.pos;
+        let (cx, cz) = cell_of(me.x, me.z);
+        let mut at = None;
+        for (dx, dz) in [(0, -2), (2, 0), (-2, 0), (0, 2), (0, -1), (1, 0), (-1, 0), (0, 1)] {
+            if self.dream.grid.floor(cx + dx, cz + dz) {
+                at = Some(((cx + dx) as usize, (cz + dz) as usize));
+                break;
             }
         }
+        let Some(cell) = at else { return };
+        let s = Spawn { kind, plane: 0, cell, to: cell, phase: 0.0 };
+        let f = make_foe(s, Elite::None);
+        self.p.dir = Vec2::new(f.pos.x - me.x, f.pos.z - me.z).normalize_or_zero();
+        self.last_view = self.p.dir;
+        self.foes.push(f);
+    }
+
+    // ------------------------------------------------------------ calming fears
+
+    /// Seconds of listening a fear needs.
+    fn calm_need(f: &Foe) -> f32 {
+        CALM_SECS * if f.elite == Elite::Big { 1.4 } else { 1.0 }
+    }
+
+    /// The fear you are listening to, if you are: the nearest one in reach that you face.
+    pub fn listen_target(&self) -> Option<usize> {
+        let me = self.p.pos;
+        let dir = if self.p.dir.length() > 0.01 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+        self.foes
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.dead && self.p.leech != Some(*i))
+            .filter_map(|(i, f)| {
+                let to = Vec2::new(f.pos.x - me.x, f.pos.z - me.z);
+                let d = to.length();
+                // A flock circles wide, and flies high.
+                let wide = if f.kind == FoeKind::Moths { 2.4 } else { 0.0 };
+                if d > CALM_RANGE + wide + f.radius() || (f.pos.y - me.y).abs() > 2.0 {
+                    return None;
+                }
+                // In front of you, or so close it hardly matters.
+                (d < f.radius() + 0.9 || f.kind == FoeKind::Moths || to.normalize_or_zero().dot(dir) > 0.25).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0)
+    }
+
+    /// Listening: hold the key (or stand still facing it) and the ring fills.
+    fn update_calm(&mut self, inp: &Input, dt: f32) {
+        if inp.mv.length() < 0.1 && self.p.grounded {
+            self.still_t += dt;
+        } else {
+            self.still_t = 0.0;
+        }
+        let want = inp.calm || self.still_t >= STILL_LISTEN;
+        let target = if want && self.talk.is_none() { self.listen_target() } else { None };
+        let was_listening = self.listen.is_some();
+        self.listen = None;
+        for i in 0..self.foes.len() {
+            let need = Sim::calm_need(&self.foes[i]);
+            let f = &mut self.foes[i];
+            if f.dead {
+                continue;
+            }
+            if Some(i) == target {
+                f.calm = (f.calm + dt / need).min(1.0);
+                self.listen = Some((i, f.calm));
+            } else if f.calm > 0.0 {
+                f.calm = (f.calm - dt * 0.4).max(0.0);
+            }
+        }
+        if !was_listening && self.listen.is_some() {
+            self.events.push(Ev::Listen);
+        }
+        if let Some((i, k)) = self.listen {
+            if k >= 1.0 {
+                self.dissolve(i);
+            }
+        }
+    }
+
+    /// A fear has been heard out: it comes undone, and leaves a memory fragment.
+    fn dissolve(&mut self, i: usize) {
+        let kind = self.foes[i].kind;
+        let (home, pos) = (self.foes[i].spawn.cell, self.foes[i].pos);
+        // A flock of moths is one fear.
+        let mates: Vec<usize> = (0..self.foes.len()).filter(|&j| j == i || (kind == FoeKind::Moths && self.foes[j].kind == FoeKind::Moths && self.foes[j].spawn.cell == home && !self.foes[j].dead)).collect();
+        for j in mates {
+            let f = &mut self.foes[j];
+            f.dead = true;
+            f.unravel = 0.9;
+            f.calm = 1.0;
+            if self.p.leech == Some(j) {
+                self.p.leech = None;
+            }
+        }
+        self.listen = None;
+        if !self.fears.is_empty() {
+            self.heard = Some(self.fears[i % self.fears.len()].clone());
+        }
+        self.stats.calmed += 1;
+        self.events.push(Ev::Calmed(kind));
+        self.motes.push(Mote { pos: Vec3::new(pos.x, 0.0, pos.z), life: 20.0 });
+    }
+
+    // ------------------------------------------------------------ the shadow
+
+    /// The shadow walks; it shows itself once, goes when you come near, and (at
+    /// the very end) waits for you to speak.
+    fn update_shadow(&mut self, inp: &Input, dt: f32) {
+        let me = self.p.pos;
+        for m in self.shadow_motes.iter_mut() {
+            m.life -= dt;
+        }
+        self.shadow_motes.retain(|m| m.life > 0.0);
+        let Some(sh) = self.shadow.as_mut() else { return };
+        let pos = sh.pos;
+        let seen_before = sh.seen;
+        if let Some(motes) = sh.update(dt, me) {
+            self.shadow_motes = motes.into_iter().map(|p| Mote { pos: p, life: 22.0 }).collect();
+            self.events.push(Ev::ShadowGone);
+        }
+        let d = Vec2::new(pos.x - me.x, pos.z - me.z).length();
+        let sh = self.shadow.as_mut().unwrap();
+        if !seen_before && sh.visible() && d < 30.0 && Vec2::new(pos.x - me.x, pos.z - me.z).normalize_or_zero().dot(self.last_view.normalize_or_zero()) > -0.2 {
+            sh.seen = true;
+            self.events.push(Ev::ShadowSeen);
+        }
+        // The last one: speak to it once the last note is read.
+        if self.final_room && self.note_taken && inp.talk && sh.visible() && d < 3.4 {
+            self.events.push(Ev::ShadowTalk);
+        }
+    }
+
+    /// Is the shadow close enough, in the last dream, to speak to?
+    pub fn shadow_near(&self) -> bool {
+        let me = self.p.pos;
+        self.final_room && self.note_taken && self.shadow.as_ref().map_or(false, |s| s.visible() && Vec2::new(s.pos.x - me.x, s.pos.z - me.z).length() < 3.4)
     }
 
     // ------------------------------------------------------------ foes
@@ -2000,6 +2497,14 @@ impl Sim {
             self.foes[i].alert = (self.foes[i].alert - dt).max(0.0);
             self.foes[i].cool = (self.foes[i].cool - dt).max(0.0);
             self.foes[i].moving = false;
+            // A fear being heard out slows, then stops, and does not attack.
+            let calm = self.foes[i].calm;
+            if calm >= CALM_STOP {
+                continue;
+            }
+            // Being listened to, even before it is calm, it hesitates (a weeper stops backing away).
+            let hearing = self.listen.map_or(false, |(j, _)| j == i);
+            let dt = dt * (1.0 - calm * 2.0).max(0.2).min(if hearing { 0.25 } else { 1.0 });
             let kind = self.foes[i].kind;
             let lost_you = (self.decoy_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Mimic | FoeKind::Tooth | FoeKind::Leech | FoeKind::Mask | FoeKind::Lullaby)) || (self.veil_t > 0.0 && matches!(kind, FoeKind::Stalker | FoeKind::Sentry));
             if frozen_all || lost_you || self.foes[i].stagger > 0.0 {
@@ -2653,6 +3158,13 @@ impl Sim {
                 }
             }
         }
+        if let (Some(c), false) = (self.note_at, self.note_taken) {
+            if ground && self.plane == 0 && near(c, 1.5) {
+                self.note_taken = true;
+                self.p.lucid.notice(0.3);
+                self.events.push(Ev::Note);
+            }
+        }
         for i in 0..self.caches_open.len() {
             if !self.caches_open[i] && self.dream.cache_plane.get(i).map_or(0, |p| *p as usize) == self.plane && near(self.dream.caches[i], 1.3) {
                 self.caches_open[i] = true;
@@ -2681,6 +3193,7 @@ impl Sim {
             if ground && !self.lit[i] && near(self.dream.lanterns[i], 1.6) {
                 self.lit[i] = true;
                 self.checkpoint = v3(Dream::center(self.dream.lanterns[i]), 0.0);
+                self.p.lucid.notice(0.12);
                 self.events.push(Ev::Lantern);
             }
         }
@@ -2697,8 +3210,9 @@ impl Sim {
         while i < self.motes.len() {
             self.motes[i].life -= dt;
             let m = self.motes[i];
-            if (m.pos - self.p.pos).truncate_xz().length() < 1.1 && self.p.nerve < self.mods.nerve_max {
-                self.p.nerve += 1;
+            if (m.pos - self.p.pos).truncate_xz().length() < 1.1 && self.p.lucid.v < 1.0 {
+                let u = self.unit();
+                self.p.lucid.steady(u);
                 self.events.push(Ev::Calm);
                 self.motes.swap_remove(i);
             } else if m.life <= 0.0 {
@@ -2720,6 +3234,7 @@ impl Sim {
             if let Some(i) = now {
                 if !self.visited[i] {
                     self.visited[i] = true;
+                    self.p.lucid.notice(0.07);
                     self.events.push(Ev::District(i));
                 }
                 let a = self.dream.districts[i].anchor;
@@ -2823,7 +3338,7 @@ fn make_foe(s: Spawn, elite: Elite) -> Foe {
     let to = v3(Dream::center(s.to), pos.y);
     Foe {
         kind: s.kind, pos, home: pos, to, spawn: s, t: 0.0, hp: s.kind.hp() + if elite == Elite::Big { 1 } else { 0 },
-        stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
+        stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, calm: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
         st: 0, stt: 0.0, aim: 0.0, dir: Vec2::new(0.0, 1.0),
     }
 }
@@ -2871,7 +3386,17 @@ mod foe_tests {
     }
 
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS] }
+        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS], hands: false, calm: false }
+    }
+
+    fn pin(sim: &mut Sim) {
+        for f in sim.foes.iter_mut() {
+            f.to = f.home;
+        }
+    }
+
+    fn face(sim: &mut Sim, toward: Vec3) {
+        sim.p.dir = Vec2::new(toward.x - sim.p.pos.x, toward.z - sim.p.pos.z).normalize_or_zero();
     }
 
     #[test]
@@ -2882,13 +3407,144 @@ mod foe_tests {
     }
 
     #[test]
+    fn holding_the_key_near_a_fear_fills_the_ring_and_it_dissolves() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        let hold = Input { calm: true, ..idle() };
+        run(&mut s, CALM_SECS * 0.5, hold);
+        assert!(s.foes[0].calm > 0.4 && s.foes[0].calm < 0.7, "half way: {}", s.foes[0].calm);
+        assert!(s.listen.is_some(), "the HUD shows the ring");
+        assert!(!s.foes[0].harmful(), "a fear half heard stops attacking");
+        assert!(!s.foes[0].dead);
+        run(&mut s, CALM_SECS * 0.7, hold);
+        assert!(s.foes[0].dead, "heard out, it is gone");
+        assert_eq!(s.stats.calmed, 1);
+        assert_eq!(s.stats.kills, 0, "calming is not killing");
+        assert_eq!(s.stats.hits, 0, "and it never touched you");
+        let evs = s.take_events();
+        assert!(evs.contains(&Ev::Listen));
+        assert!(evs.contains(&Ev::Calmed(FoeKind::Pacer)));
+        assert!(!s.motes.is_empty(), "it leaves a fragment you can take");
+    }
+
+    #[test]
+    fn standing_still_facing_a_fear_is_listening_too() {
+        let mut s = arena(FoeKind::Sentry, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, STILL_LISTEN + CALM_SECS + 0.5, idle());
+        assert!(s.foes[0].dead && s.stats.calmed == 1);
+    }
+
+    #[test]
+    fn turning_your_back_or_walking_off_does_not_calm_it() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        s.p.dir = Vec2::new(-1.0, 0.0);
+        run(&mut s, 3.0, Input { calm: true, ..idle() });
+        assert_eq!(s.foes[0].calm, 0.0, "you have to face it");
+        let mut s = arena(FoeKind::Pacer, 9.0);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, 3.0, Input { calm: true, ..idle() });
+        assert_eq!(s.foes[0].calm, 0.0, "and be close");
+    }
+
+    #[test]
+    fn a_fear_being_heard_slows_and_stays_off_you() {
+        // A drifter sweeps back and forth; heard half out it barely moves.
+        let mut a = arena(FoeKind::Pacer, 1.2);
+        let mut b = arena(FoeKind::Pacer, 1.2);
+        for s in [&mut a, &mut b] {
+            s.foes[0].to = s.foes[0].home + Vec3::new(6.0, 0.0, 0.0);
+            s.p.iframes = 99.0;
+        }
+        run(&mut a, 0.6, idle());
+        b.foes[0].calm = 0.3;
+        run(&mut b, 0.6, idle());
+        let moved = |s: &Sim| (s.foes[0].pos - s.foes[0].home).length();
+        assert!(moved(&b) < moved(&a) * 0.8, "calm foe {} vs wild {}", moved(&b), moved(&a));
+    }
+
+    #[test]
+    fn a_calm_foe_on_top_of_you_does_no_harm() {
+        let mut s = arena(FoeKind::Pacer, 0.0);
+        pin(&mut s);
+        s.foes[0].calm = CALM_STOP + 0.01;
+        run(&mut s, 1.0, Input { calm: true, ..idle() });
+        assert_eq!(s.stats.hits, 0);
+        let mut s = arena(FoeKind::Pacer, 0.0);
+        run(&mut s, 2.0, idle());
+        assert!(s.stats.hits > 0, "an unheard one does");
+    }
+
+    #[test]
+    fn a_calm_that_is_not_kept_up_ebbs() {
+        let mut s = arena(FoeKind::Pacer, 2.2);
+        pin(&mut s);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        run(&mut s, 1.0, Input { calm: true, ..idle() });
+        let k = s.foes[0].calm;
+        s.p.dir = Vec2::new(-1.0, 0.0);
+        run(&mut s, 1.0, idle());
+        assert!(s.foes[0].calm < k);
+    }
+
+    #[test]
+    fn a_flock_of_moths_is_one_fear() {
+        let mut s = arena(FoeKind::Moths, 2.0);
+        let sp = s.foes[0].spawn;
+        s.foes.clear();
+        s.foes.extend(make_foes(sp, Elite::None));
+        s.p.iframes = 99.0;
+        let n = s.foes.len();
+        assert!(n > 1);
+        let at = s.foes[0].pos;
+        face(&mut s, at);
+        s.foes[0].pos = Vec3::new(s.p.pos.x + 2.0, 0.0, s.p.pos.z);
+        run(&mut s, CALM_SECS + 1.5, Input { calm: true, ..idle() });
+        assert!(s.foes.iter().all(|f| f.dead), "the whole flock goes");
+        assert_eq!(s.stats.calmed, 1);
+    }
+
+    #[test]
+    fn striking_a_fear_leaves_less_behind_than_listening() {
+        let motes = |strike: bool| {
+            let mut n = 0;
+            for seed in 0..30u64 {
+                let mut s = arena(FoeKind::Pacer, 1.0);
+                pin(&mut s);
+                s.rng = Rng::new(seed);
+                let at = s.foes[0].pos;
+                face(&mut s, at);
+                s.foes[0].hp = 1;
+                if strike {
+                    run(&mut s, 0.1, Input { strike: true, ..idle() });
+                } else {
+                    run(&mut s, CALM_SECS + 0.3, Input { calm: true, ..idle() });
+                }
+                assert!(s.foes[0].dead, "seed {seed}");
+                n += s.motes.len();
+            }
+            n
+        };
+        assert_eq!(motes(false), 30, "listening always leaves a fragment");
+        assert!(motes(true) < 15, "striking mostly leaves nothing");
+    }
+
+    #[test]
     fn a_leech_latches_and_three_jumps_shake_it() {
         let mut s = arena(FoeKind::Leech, 0.6);
         run(&mut s, 0.2, idle());
         assert_eq!(s.p.leech, Some(0));
-        let nerve = s.p.nerve;
+        let nerve = s.p.lucid.v;
         run(&mut s, 2.3, idle());
-        assert!(s.p.nerve < nerve, "a latched leech drains nerve");
+        assert!(s.p.lucid.v < nerve, "a latched leech drains nerve");
         let jump = Input { jump: true, ..idle() };
         for _ in 0..3 {
             run(&mut s, 0.02, jump.clone());
@@ -3009,6 +3665,21 @@ mod plane_tests {
     }
     fn idle() -> Input {
         Input { view: Vec2::new(0.0, -1.0), ..Input::default() }
+    }
+
+    #[test]
+    fn landing_inside_a_wall_does_not_trap_you() {
+        let mut s = open_sim();
+        let g = s.dream.grid.clone();
+        let wall = (1..g.h as i32 - 1)
+            .flat_map(|z| (1..g.w as i32 - 1).map(move |x| (x, z)))
+            .find(|&(x, z)| g.at(x, z) == Cell::Wall && DIRS.iter().any(|(dx, dz)| g.floor(x + dx, z + dz)))
+            .expect("a wall beside floor");
+        stand(&mut s, (wall.0 as usize, wall.1 as usize));
+        tick(&mut s, idle(), 2);
+        let start = s.p.pos;
+        assert!(!s.solid_at(start.x, start.z, cell_of(start.x, start.z)), "still inside the wall");
+        assert!(start.distance(v3(Dream::center((wall.0 as usize, wall.1 as usize)), 0.0)) < CELL * 1.5, "moved too far");
     }
 
     #[test]
@@ -3246,5 +3917,234 @@ mod turn_tests {
         assert_eq!(s.dream.caches.len(), n + 1);
         assert_eq!(s.caches_open.len(), n + 1);
         assert_eq!(s.dream.cache_plane.len(), n + 1);
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use crate::run::Run;
+
+    /// A playability sweep: the bot plays every dream at a spread of depths,
+    /// hopping planes now and then like a curious player. The dreamer must never
+    /// stay inside a wall, never leave the numbers, and always have something
+    /// to point the objective arrow at until the dream is done.
+    #[test]
+    fn every_dream_stays_playable_while_you_wander() {
+        let mut trouble = vec![];
+        for (n, t) in ALL_THEMES.iter().copied().enumerate() {
+            for depth in [2u32, 7] {
+                let seed = n as u64 * 13 + depth as u64;
+                let mut r = Run::new(seed, true, 0, false, vec![]);
+                r.depth = depth;
+                let mut sim = Sim::new(generate(t, depth, seed, false, false), Mods::from_run(&r, &[]), 3, seed, true, depth / 5);
+                let mut bot = crate::bot::Bot::new(true);
+                let dt = 1.0 / 30.0;
+                let mut inside = 0;
+                let mut secs = 0.0;
+                while !sim.reached && secs < 120.0 {
+                    let mut inp = bot.act(&sim, dt);
+                    // Shift sides every so often (the bot alone rarely does).
+                    inp.shift |= (secs as i32) % 17 == 5 && (secs * 30.0) as i32 % 30 == 0;
+                    sim.step(&inp, dt);
+                    sim.take_events();
+                    secs += dt;
+                    let p = sim.p.pos;
+                    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                        trouble.push(format!("{t:?} d{depth}: position broke at {secs:.1}s"));
+                        break;
+                    }
+                    if sim.p.grounded && sim.solid_at(p.x, p.z, cell_of(p.x, p.z)) {
+                        inside += 1;
+                    } else {
+                        inside = 0;
+                    }
+                    if inside > 15 {
+                        trouble.push(format!("{t:?} d{depth} plane {}: stuck in a wall at {secs:.1}s", sim.plane));
+                        break;
+                    }
+                    if !sim.shard_taken && sim.objective().is_none() {
+                        trouble.push(format!("{t:?} d{depth}: nothing to point at before the shard"));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(trouble.is_empty(), "{}", trouble.join("\n"));
+    }
+
+    #[test]
+    fn touching_the_note_reads_it_once_and_the_marker_leads_there() {
+        let d = crate::dream::generate(crate::dream::Theme::Garden, 3, 41, false, false);
+        let run = crate::run::Run::new(1, false, 0, false, vec![]);
+        let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        assert!(s.story_target().is_none(), "no note until one is placed");
+        s.place_note();
+        let at = s.story_target().expect("a note is placed");
+        assert!(s.note_at.is_some() && !s.note_taken);
+        assert!((at - s.p.pos).truncate_xz().length() > 8.0, "not at the start");
+        s.take_events();
+        s.p.pos = at;
+        s.step(&Input::default(), 0.05);
+        let evs = s.take_events();
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Note)).count(), 1);
+        assert!(s.story_target().is_none(), "read: the marker moves on");
+        s.step(&Input::default(), 0.05);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::Note)));
+    }
+
+    #[test]
+    fn calm_dreams_are_nearly_foe_free_and_the_rest_are_lighter() {
+        use crate::dream::{generate, Theme, ALL_THEMES};
+        let mut calm = 0;
+        let mut calm_n = 0;
+        for t in ALL_THEMES.iter().filter(|t| t.is_gentle()) {
+            for seed in 0..3u64 {
+                calm_n += 1;
+                let d = generate(*t, 4, seed + 100, false, false);
+                calm += d.spawns.len();
+            }
+        }
+        assert!(calm as f32 / (calm_n as f32) < 0.8, "gentle dreams average {calm} foes over {calm_n}");
+        for t in [Theme::CursedForest, Theme::NightmareFactory] {
+            let d = generate(t, 8, 5, false, false);
+            assert!(d.spawns.iter().filter(|s| s.plane == 0).count() <= 9, "{t:?}: {}", d.spawns.len());
+            assert!(d.spawns.len() <= 14, "{t:?}: {}", d.spawns.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod lucid_tests {
+    use super::*;
+
+    fn open_sim() -> Sim {
+        let run = Run::new(1, true, 0, false, vec![]);
+        let d = generate(Theme::Garden, 2, 3, false, false);
+        let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        s.foes.clear();
+        s.parked.clear();
+        s.p.iframes = 0.0;
+        s
+    }
+
+    #[test]
+    fn a_hit_costs_one_nerve_unit_of_lucidity_and_the_last_one_wakes_you_once() {
+        let mut s = open_sim();
+        let unit = s.unit();
+        s.p.lucid = crate::lucid::Lucid::new(1.0);
+        s.p.iframes = 0.0;
+        let before = s.p.lucid.v;
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!((before - s.p.lucid.v - unit).abs() < 1e-4);
+        assert!(s.p.lucid.since_panic < 1.0, "being hit is a panic");
+        s.take_events();
+        for _ in 0..8 {
+            s.p.iframes = 0.0;
+            s.damage(Vec3::new(50.0, 0.0, 50.0));
+        }
+        let evs = s.take_events();
+        assert!(s.p.lucid.is_zero());
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Woke)).count(), 1, "wakes exactly once");
+        assert!(s.woke);
+    }
+
+    #[test]
+    fn the_dream_anchor_holds_you_once_before_you_wake() {
+        let mut s = open_sim();
+        s.mods.anchor = true;
+        s.p.lucid = crate::lucid::Lucid::new(0.2);
+        s.p.iframes = 0.0;
+        s.p.lucid.panic(1.0);
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::Saved)));
+        assert!(!s.woke && s.p.lucid.v > 0.0);
+        s.p.iframes = 0.0;
+        s.p.lucid.v = 0.0;
+        s.damage(Vec3::new(50.0, 0.0, 50.0));
+        assert!(s.woke);
+    }
+
+    #[test]
+    fn reading_a_note_and_finding_a_landmark_raise_lucidity() {
+        let mut s = open_sim();
+        s.place_note();
+        let c = s.note_at.expect("a note");
+        s.p.lucid = crate::lucid::Lucid::new(0.4);
+        s.p.pos = v3(Dream::center(c), 0.0);
+        s.step(&Input::default(), 0.05);
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::Note)));
+        assert!(s.p.lucid.v >= 0.69, "noticing a note lifts it: {}", s.p.lucid.v);
+    }
+
+    #[test]
+    fn high_lucidity_lets_you_step_on_air_once_per_jump() {
+        let mut s = open_sim();
+        s.mods.extra_jumps = 0;
+        s.p.lucid = crate::lucid::Lucid::new(0.95);
+        let jump = Input { jump: true, ..Input::default() };
+        s.step(&jump, 1.0 / 60.0);
+        s.take_events();
+        for _ in 0..10 {
+            s.step(&Input::default(), 1.0 / 60.0);
+        }
+        assert!(!s.p.grounded);
+        s.p.lucid.v = 0.95;
+        s.step(&jump, 1.0 / 60.0);
+        assert!(s.take_events().iter().any(|e| matches!(e, Ev::AirStep)), "a second jump in the air");
+        s.p.lucid.v = 0.95;
+        s.step(&Input::default(), 1.0 / 60.0);
+        s.step(&jump, 1.0 / 60.0);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::AirStep)), "only once until you land");
+    }
+
+    #[test]
+    fn without_lucidity_there_is_no_air_to_step_on() {
+        let mut s = open_sim();
+        s.mods.extra_jumps = 0;
+        s.p.lucid = crate::lucid::Lucid::new(0.5);
+        let jump = Input { jump: true, ..Input::default() };
+        s.step(&jump, 1.0 / 60.0);
+        for _ in 0..10 {
+            s.step(&Input::default(), 1.0 / 60.0);
+        }
+        s.p.lucid.v = 0.5;
+        s.step(&jump, 1.0 / 60.0);
+        assert!(!s.take_events().iter().any(|e| matches!(e, Ev::AirStep)));
+    }
+
+    #[test]
+    fn standing_still_and_looking_at_your_hands_pays_in_lucidity() {
+        let mut s = open_sim();
+        s.p.lucid = crate::lucid::Lucid::new(0.5);
+        let look = Input { hands: true, ..Input::default() };
+        s.step(&look, 1.0 / 60.0);
+        assert!(s.p.lucid.hands > 0.0);
+        let mut done = false;
+        for _ in 0..200 {
+            s.step(&Input::default(), 1.0 / 60.0);
+            done |= s.take_events().iter().any(|e| matches!(e, Ev::Hands));
+        }
+        assert!(done, "the gesture completes");
+        assert!(s.p.lucid.v > 0.6);
+        // Walking away from it does nothing.
+        let mut w = open_sim();
+        w.p.lucid = crate::lucid::Lucid::new(0.5);
+        let walk = Input { mv: Vec2::new(0.0, 1.0), hands: true, ..Input::default() };
+        w.step(&Input::default(), 1.0 / 60.0);
+        w.step(&walk, 1.0 / 60.0);
+        for _ in 0..200 {
+            w.step(&Input { mv: Vec2::new(0.0, 1.0), ..Input::default() }, 1.0 / 60.0);
+        }
+        assert!(!w.take_events().iter().any(|e| matches!(e, Ev::Hands)));
+    }
+
+    #[test]
+    fn nerve_units_convert_both_ways() {
+        let mut s = open_sim();
+        for n in 1..=s.mods.nerve_max {
+            s.p.lucid = crate::lucid::Lucid::new(n as f32 / s.mods.nerve_max as f32);
+            assert_eq!(s.nerve_units(), n);
+        }
     }
 }

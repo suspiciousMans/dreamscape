@@ -383,7 +383,7 @@ mod tests {
         adjust(&mut s, Row::ColorblindMarkers, 1);
         assert!(s.colorblind_markers);
         assert_eq!(value(&s, Row::ColorblindMarkers), "on");
-        assert_eq!(rows().len(), 13 + ALL_ACTIONS.len() + 1);
+        assert_eq!(rows().len(), 14 + ALL_ACTIONS.len() + 1);
         adjust(&mut s, Row::GentleNerve, 1);
         assert!(s.gentle_nerve);
         assert_eq!(value(&s, Row::GentleNerve), "on");

@@ -19,7 +19,7 @@ pub enum Cell {
 
 pub type Pos = (usize, usize);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
     pub w: usize,
     pub h: usize,
@@ -469,6 +469,15 @@ const fn mood(breathe: f32, glow: f32, bpm: f32, trails: f32) -> Mood {
 }
 
 impl Theme {
+    /// Dreams that are calm places first: few or no foes (the story lives here).
+    pub fn is_gentle(self) -> bool {
+        use Theme::*;
+        matches!(
+            self,
+            Lobby | LiminalOffice | VoidPlatforms | Garden | Awakening | JellyfishSky | SkyStairs | WhiteDissolve | Elfworks | TidalAtrium | GaleTerraces | FrozenLake | BouncyCastle | GrandmothersHouse | AmberMuseum | InverseGarden | DrownedLibrary | MyceliumGrove | AfterimageFields | SynesthesiaHall | EndlessMall | HallOfDoors
+        )
+    }
+
     pub fn spec(self) -> Spec {
         use FoeKind::*;
         use LayoutKind as L;
@@ -2577,7 +2586,16 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     }
     // Foes: more of them in a bigger dream, but never crowding the start.
     let per = if spec.foes.is_empty() { 0 } else { (1 + depth as usize / 2).min(9) };
-    let want = (per * if size == Size::Small { 1 } else { scale.div_ceil(2) + 1 }).min(26) * if swarm { 2 } else { 1 };
+    let old_want = (per * if size == Size::Small { 1 } else { scale.div_ceil(2) + 1 }).min(26);
+    // The game is about what the dreams hold, not what hunts you in them: gentle
+    // dreams are nearly foe-free, the rest keep a handful. Nightmares carry the tension.
+    let want = if per == 0 {
+        0
+    } else if theme.is_gentle() {
+        (depth as usize / 6).min(2)
+    } else {
+        ((old_want as f32 * 0.35).round() as usize).clamp(1, 9)
+    } * if swarm { 2 } else { 1 };
     let mut spawns = Vec::new();
     for p in pieces.iter().chain(exits_at.iter()).chain(districts.iter().map(|d| &d.anchor)).chain(hub.iter()) {
         if !taken.contains(p) {

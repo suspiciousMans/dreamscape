@@ -146,3 +146,189 @@ impl<'a> Kit<'a> {
         self.g.draw(self.gl, m, &mat, look);
     }
 }
+
+/// A right / up / forward frame, for building things that turn to look at you.
+#[derive(Clone, Copy)]
+pub struct Basis {
+    pub r: Vec3,
+    pub u: Vec3,
+    pub f: Vec3,
+}
+
+impl Basis {
+    /// Facing `f`, with the world's up kept as up as it can be, then rolled about `f`.
+    pub fn facing(f: Vec3, roll: f32) -> Basis {
+        let f = f.try_normalize().unwrap_or(Vec3::Z);
+        let r = f.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let u = r.cross(f);
+        let (s, c) = roll.sin_cos();
+        Basis { r: r * c + u * s, u: u * c - r * s, f }
+    }
+    /// Facing `f`, with `up` as near to up as it can be.
+    pub fn aim(f: Vec3, up: Vec3) -> Basis {
+        let f = f.try_normalize().unwrap_or(Vec3::Z);
+        let r = f.cross(up).try_normalize().unwrap_or(Vec3::X);
+        Basis { r, u: r.cross(f), f }
+    }
+    /// A point `x` right, `y` up and `z` forward of `o`.
+    pub fn p(&self, o: Vec3, x: f32, y: f32, z: f32) -> Vec3 {
+        o + self.r * x + self.u * y + self.f * z
+    }
+    pub fn mat(&self, at: Vec3, s: Vec3) -> dust_engine::glam::Mat4 {
+        use dust_engine::glam::Vec4;
+        dust_engine::glam::Mat4::from_cols((self.r * s.x).extend(0.0), (self.u * s.y).extend(0.0), (self.f * s.z).extend(0.0), Vec4::new(at.x, at.y, at.z, 1.0))
+    }
+}
+
+/// A chain of `n` joints from `root`, each `len` long (shrinking by `shrink`), the
+/// heading turning by `bend` about `axis` at every joint: fingers, tendrils, ribs.
+pub fn curl(root: Vec3, dir: Vec3, axis: Vec3, n: usize, len: f32, bend: f32, shrink: f32) -> Vec<Vec3> {
+    let q = dust_engine::glam::Quat::from_axis_angle(axis.try_normalize().unwrap_or(Vec3::X), bend);
+    let mut d = dir.try_normalize().unwrap_or(Vec3::Y);
+    let mut p = root;
+    let mut l = len;
+    let mut out = Vec::with_capacity(n + 1);
+    out.push(p);
+    for _ in 0..n {
+        p += d * l;
+        out.push(p);
+        d = q * d;
+        l *= shrink;
+    }
+    out
+}
+
+/// Like `curl`, but the bend ripples along the chain: tendrils, hair, things in water.
+pub fn wave(root: Vec3, dir: Vec3, axis: Vec3, n: usize, len: f32, bend: f32, amp: f32, phase: f32, shrink: f32) -> Vec<Vec3> {
+    let axis = axis.try_normalize().unwrap_or(Vec3::X);
+    let mut d = dir.try_normalize().unwrap_or(Vec3::Y);
+    let mut p = root;
+    let mut l = len;
+    let mut out = Vec::with_capacity(n + 1);
+    out.push(p);
+    for i in 0..n {
+        p += d * l;
+        out.push(p);
+        let b = bend + amp * (phase - i as f32 * 0.9).sin();
+        d = dust_engine::glam::Quat::from_axis_angle(axis, b) * d;
+        l *= shrink;
+    }
+    out
+}
+
+/// A slow thing's sudden movement: every so often (by `seed`) it snaps to one side
+/// and then eases back over a few seconds. Returns -1..1.
+pub fn twitch(t: f32, period: f32, seed: f32) -> f32 {
+    let x = t / period + seed;
+    let k = x.floor();
+    let ph = (x - k) * period;
+    let h = rnd(seed + 3.1, k);
+    if h < 0.45 {
+        return 0.0;
+    }
+    let sign = if rnd(seed + 7.7, k) < 0.5 { -1.0 } else { 1.0 };
+    let attack = (ph / 0.12).clamp(0.0, 1.0);
+    let release = 1.0 - ((ph - 0.6) / (period * 0.5)).clamp(0.0, 1.0);
+    sign * (0.5 + h) * attack * attack * (3.0 - 2.0 * attack) * release
+}
+
+/// Draws the far giants: smooth tapered limbs, hands, and eyes that turn to follow
+/// the camera, with the fog swallowing whatever hangs low in the abyss.
+pub struct Colossus<'a> {
+    pub kit: Kit<'a>,
+    /// Where the camera is (the eyes look here).
+    pub cam: Vec3,
+    /// Fog cap at and above `top`, and at and below `bottom` (heights in the world).
+    pub top: f32,
+    pub bottom: f32,
+    pub cap_hi: f32,
+    pub cap_lo: f32,
+    pub last_cap: std::cell::Cell<f32>,
+}
+
+impl<'a> Colossus<'a> {
+    fn cap(&self, y: f32, eye: bool) {
+        let k = ((self.top - y) / (self.top - self.bottom).max(1.0)).clamp(0.0, 1.0);
+        let mut c = self.cap_hi + (self.cap_lo - self.cap_hi) * k * k;
+        if eye {
+            c = 0.18 + c * 0.35;
+        }
+        if (c - self.last_cap.get()).abs() > 0.02 {
+            self.kit.g.set_fog_cap(self.kit.gl, c);
+            self.last_cap.set(c);
+        }
+    }
+
+    /// One shape in a frame.
+    pub fn part(&self, m: Mesh, b: &Basis, at: Vec3, s: Vec3, look: &Look) {
+        self.cap(at.y, look.emissive > 1.0);
+        self.kit.g.draw(self.kit.gl, m, &b.mat(at, s), look);
+    }
+
+    /// A stretched blob from `a` to `b`, overlapping its neighbours so chains read as one limb.
+    pub fn bone(&self, a: Vec3, b: Vec3, r: f32, look: &Look) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1e-4 {
+            return;
+        }
+        self.cap((a.y + b.y) * 0.5, false);
+        let q = dust_engine::glam::Quat::from_rotation_arc(Vec3::Y, d / len);
+        let mat = dust_engine::glam::Mat4::from_scale_rotation_translation(Vec3::new(r * 2.0, len * 1.4, r * 2.0), q, (a + b) * 0.5);
+        self.kit.g.draw(self.kit.gl, Mesh::Sphere, &mat, look);
+    }
+
+    /// A tapering limb through `pts`, `r0` thick at the root and `r1` at the end; with
+    /// `tip` the last joint is a needle point.
+    pub fn tube(&self, pts: &[Vec3], r0: f32, r1: f32, tip: bool, look: &Look) {
+        let n = pts.len().saturating_sub(1);
+        for i in 0..n {
+            let k = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
+            let r = r0 + (r1 - r0) * k;
+            if tip && i == n - 1 {
+                self.cap(pts[i].y, false);
+                self.kit.limb(Mesh::Cone, pts[i], pts[i + 1], r, look);
+            } else {
+                self.bone(pts[i], pts[i + 1], r, look);
+            }
+        }
+    }
+
+    /// A long-fingered hand at `wrist`: fingers point along `b.f`, the back of the hand is
+    /// `b.u`; `close` curls the fingers under (radians a joint), `flex` 0..1 lifts one.
+    pub fn hand(&self, wrist: Vec3, b: &Basis, size: f32, close: f32, flex: f32, seed: f32, look: &Look) {
+        self.part(Mesh::Sphere, b, b.p(wrist, 0.0, 0.0, size * 0.55), Vec3::new(size * 1.0, size * 0.35, size * 1.25), look);
+        for k in 0..4 {
+            let kf = k as f32 - 1.5;
+            let root = b.p(wrist, kf * size * 0.3, 0.0, size * 1.05);
+            let lift = if k == (seed as usize) % 4 { flex } else { 0.0 };
+            let dir = (b.f + b.r * kf * 0.22 + b.u * lift * 0.9).normalize();
+            let len = size * (0.95 - (kf.abs() - 0.5) * 0.18) * (0.9 + 0.2 * rnd(seed, kf));
+            let pts = curl(root, dir, -b.r, 3, len, close * (1.0 - lift * 0.8), 0.82);
+            self.tube(&pts, size * 0.13, size * 0.08, true, look);
+        }
+        let root = b.p(wrist, size * 0.55, 0.0, size * 0.3);
+        let pts = curl(root, b.f * 0.6 + b.r * 0.8, -b.r, 2, size * 0.6, close * 0.7, 0.8);
+        self.tube(&pts, size * 0.13, size * 0.09, true, look);
+    }
+
+    /// An eye of radius `r` that turns to watch the camera: a dark socket with a glowing
+    /// iris swivelled toward you inside it, a slit pupil on the big ones, and a lid that
+    /// now and then blinks shut.
+    pub fn eye(&self, at: Vec3, r: f32, iris: [f32; 3], e: f32, slit: f32, t: f32, seed: f32) {
+        let to = (self.cam - at).try_normalize().unwrap_or(Vec3::Z);
+        let b = Basis::facing(to, 0.0);
+        let blink = {
+            let x = t * 0.21 + seed * 1.7;
+            let ph = x.fract();
+            if rnd(seed, x.floor()) > 0.55 && ph < 0.04 { 0.1 } else { 1.0 }
+        };
+        self.cap(at.y, true);
+        self.kit.g.draw(self.kit.gl, Mesh::Sphere, &b.mat(at, Vec3::splat(r * 2.0)), &Look::flat([0.03, 0.02, 0.03]));
+        self.kit.g.draw(self.kit.gl, Mesh::Sphere, &b.mat(at + to * r * 0.55, Vec3::new(r * 1.25, r * 1.25 * blink, r * 0.8)), &Look::glow(iris, e));
+        if slit > 0.0 && blink > 0.5 {
+            self.kit.g.draw(self.kit.gl, Mesh::Sphere, &b.mat(at + to * r * 0.9, Vec3::new(r * slit, r * 1.05, r * 0.25)), &Look::flat([0.02, 0.0, 0.01]));
+        }
+    }
+
+}
