@@ -676,6 +676,48 @@ impl Sim {
         }
         None
     }
+    /// A story beat that outranks everything else (a note to find, a character to
+    /// meet): its line and where it is. Nothing yet.
+    /// TODO(story): the story agent fills this in; `next_step` already asks it first.
+    pub fn story_target(&self) -> Option<(String, Vec3)> {
+        None
+    }
+    /// The ONE thing to do now, as a short line and the spot to head for. The HUD shows
+    /// it and the direction marker points at it. Priority: a story beat, shard pieces,
+    /// the shard at the beacon, the nightmare's sigils, errands under way, then the way out.
+    pub fn next_step(&self) -> Option<(String, Vec3)> {
+        if let Some(s) = self.story_target() {
+            return Some(s);
+        }
+        let me = self.p.pos;
+        let flat = |v: Vec3| (v - me).truncate_xz().length();
+        let nearest = |it: Vec<Vec3>| it.into_iter().min_by(|a, b| flat(*a).total_cmp(&flat(*b)));
+        if !self.shard_taken && !self.dream.nightmare {
+            let pieces: Vec<Vec3> = self.pieces_taken.iter().zip(&self.dream.pieces).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).collect();
+            if let Some(c) = nearest(pieces) {
+                return Some((format!("gather the shard pieces ({}/{})", self.pieces_got(), self.dream.pieces.len()), c));
+            }
+            let line = if self.dream.hub.is_some() { "take the shard at the beacon" } else { "find the shard" };
+            return Some((line.to_string(), self.shard_pos));
+        }
+        if self.dream.nightmare && !self.portal_open() {
+            let s: Vec<Vec3> = self.sigils_taken.iter().zip(&self.dream.sigils).filter(|(t, _)| !**t).map(|(_, c)| v3(Dream::center(*c), 0.0)).collect();
+            let n = self.sigils_taken.iter().filter(|s| **s).count();
+            return nearest(s).map(|c| (format!("take the sigils ({n}/{}) or strike the hunter", self.sigils_taken.len()), c));
+        }
+        let errands = self.quests.targets(&self.givers);
+        if let Some(c) = nearest(errands.iter().map(|(_, _, c)| v3(Dream::center(*c), 0.0)).collect()) {
+            if let Some((q, pl, _)) = errands.iter().find(|(_, _, e)| v3(Dream::center(*e), 0.0) == c) {
+                let line = self.quests.log_lines(&self.dream.planes).into_iter().nth(errands.iter().position(|x| x.0 == *q).unwrap_or(0)).unwrap_or_default();
+                let hint = if *pl as usize != self.plane && !self.dream.planes.is_empty() { " · shift sides" } else { "" };
+                return Some((format!("{}{hint}", line.to_lowercase()), c));
+            }
+        }
+        if self.portal_open() {
+            return Some(("the way out is open: step into the portal".to_string(), self.nearest_exit().map_or(self.portal_pos(), |(i, _)| self.exit_pos(i))));
+        }
+        None
+    }
     /// The exit nearest to you.
     pub fn nearest_exit(&self) -> Option<(usize, f32)> {
         self.dream.exits.iter().enumerate().map(|(i, e)| (i, (v3(Dream::center(e.pos), 0.0) - self.p.pos).truncate_xz().length())).min_by(|a, b| a.1.total_cmp(&b.1))
