@@ -19,7 +19,7 @@ pub enum Cell {
 
 pub type Pos = (usize, usize);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
     pub w: usize,
     pub h: usize,

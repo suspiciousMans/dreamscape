@@ -6,6 +6,7 @@ use crate::meta::*;
 use crate::rng::Rng;
 use crate::run::*;
 use crate::sim::*;
+use dust_engine::glam::Vec3;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,6 +139,12 @@ pub struct Flow {
     pub photo: crate::postcard::Photo,
     /// The run ended because lucidity ran out, not because you chose to wake.
     pub woke_early: bool,
+    /// The dream you left to go down into the basement, if you went from a run.
+    pub stash: Option<Sim>,
+    /// The stairs down only work once you have stepped away from them.
+    pub stairs_armed: bool,
+    /// What you can touch in the basement right now.
+    pub base_hint: Option<crate::basement::Pin>,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
@@ -172,7 +179,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
             chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, debug_place: None,
         }
     }
@@ -394,6 +401,14 @@ impl Flow {
         }
         sim.fears = fears;
         sim.place_idx = place_idx;
+        if theme == Theme::Lobby && !final_dream && save_seed != 0 {
+            sim.stairs = crate::basement::stairs_cell(&sim.dream);
+            self.stairs_armed = false;
+            // Debug: DREAMSCAPE_AT_STAIRS=1 starts you a few steps from the stairway.
+            if let (Some(st), true) = (sim.stairs, std::env::var("DREAMSCAPE_AT_STAIRS").is_ok()) {
+                sim.p.pos = crate::place::world(st) + Vec3::new(0.0, 0.0, 4.5);
+            }
+        }
         self.eye_hint = None;
         self.sim = Some(sim);
         if let Some((0, k)) = pending {
@@ -464,11 +479,166 @@ impl Flow {
         let _ = theme;
     }
 
+
+    // ------------------------------------------------------------ the basement
+
+    /// Go down: from the stairway in a Lobby dream, or from the title.
+    pub fn descend(&mut self) {
+        use crate::basement::*;
+        let plan = Plan::from_lore(&self.save.lore);
+        let b = Basement::new(plan);
+        let seed = self.save.lore.save_seed ^ 0xBA5E;
+        let mut dream = generate(Theme::Lobby, 1, seed, false, false);
+        apply(&mut dream, &b.layout);
+        let mut sim = Sim::new(dream, Mods::plain(), 3, seed, false, 0);
+        sim.turns.clear();
+        sim.shard_taken = true;
+        sim.place_idx = crate::place::index_of_save(self.save.lore.save_seed);
+        let hint = b.fresh.len();
+        sim.basement = Some(b);
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_none()) {
+            self.stash = self.sim.take();
+        }
+        self.sim = Some(sim);
+        self.dream_clock = 0.0;
+        self.base_hint = None;
+        self.set_screen(Screen::Playing);
+        self.sfx.push(Sfx::Descend);
+        let sub = if hint > 0 { format!("{hint} new {} grown since you were here", if hint == 1 { "room has" } else { "rooms have" }) } else { "the part of you that keeps what you read".to_string() };
+        self.toast("THE BASEMENT", sub, 4.0);
+    }
+
+    /// Go back up: to the dream you left, or the title.
+    pub fn ascend(&mut self) {
+        if let Some(b) = self.sim.as_ref().and_then(|s| s.basement.as_ref()) {
+            self.save.lore.basement_visited = b.visited.clone();
+            self.save.lore.basement_known = b.plan.rooms();
+        }
+        self.base_hint = None;
+        self.persist();
+        match self.stash.take() {
+            Some(mut s) => {
+                if let Some(st) = s.stairs {
+                    // Come up a few steps from the stairs, so they do not take you straight back.
+                    let at = crate::place::world(st);
+                    s.p.pos = at + Vec3::new(2.4, 0.0, 0.0);
+                    if !s.dream.grid.floor((s.p.pos.x / CELL) as i32, (s.p.pos.z / CELL) as i32) {
+                        s.p.pos = at + Vec3::new(-2.4, 0.0, 0.0);
+                    }
+                }
+                self.stairs_armed = false;
+                self.sim = Some(s);
+                self.dream_clock = 1.0;
+                self.set_screen(Screen::Playing);
+                self.sfx.push(Sfx::Descend);
+            }
+            None => self.to_title(),
+        }
+    }
+
+    /// One frame in the basement: walk, wander into rooms, touch what is pinned.
+    fn update_basement(&mut self, input: &Input, dt: f32) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        self.dream_clock += dt;
+        sim.step(input, dt);
+        let mut up = false;
+        for ev in sim.take_events() {
+            match ev {
+                Ev::Reached => up = true,
+                Ev::Jump | Ev::Land => self.sfx.push(Sfx::Sim(ev)),
+                _ => {}
+            }
+        }
+        let b = sim.basement.as_mut().unwrap();
+        let visits: Vec<u32> = std::mem::take(&mut b.new_visits);
+        let hint = b.pin_near(sim.p.pos);
+        let spoke = b.plan.shadow_spoke;
+        let _ = spoke;
+        if up {
+            self.ascend();
+            return;
+        }
+        for k in visits {
+            if let Some(b) = self.sim.as_ref().and_then(|s| s.basement.as_ref()) {
+                self.save.lore.basement_visited = b.visited.clone();
+            }
+            if k == crate::basement::DEEPEST {
+                self.toast("THE DEEPEST ROOM", "something sits very still at the far end.", 4.0);
+            } else {
+                let n = crate::lore::note(&crate::lore::dreamer(self.save.lore.save_seed, 0), k, self.sim.as_ref().unwrap().basement.as_ref().unwrap().plan.theme_of(k));
+                self.toast(n.title.to_uppercase(), format!("room {} of {}", k + 1, crate::basement::OWN_ROOMS), 3.0);
+            }
+            self.persist();
+        }
+        self.base_hint = hint.clone();
+        if input.talk {
+            if let Some(pin) = hint {
+                self.touch_pin(pin);
+            }
+        }
+    }
+
+    fn touch_pin(&mut self, pin: crate::basement::Pin) {
+        use crate::basement::PinKind;
+        let seed = self.save.lore.save_seed;
+        match pin.kind {
+            PinKind::Note(k) => {
+                let theme = self.sim.as_ref().and_then(|s| s.basement.as_ref()).map_or(Theme::Lobby, |b| b.plan.theme_of(k));
+                let d = crate::lore::dreamer(seed, 0);
+                let n = crate::lore::note(&d, k, theme);
+                self.open_reading(n, "you".into(), Some(crate::lore::act_of(k)));
+            }
+            PinKind::Dreamer(id) => {
+                let d = crate::lore::dreamer(seed, id);
+                let last = self.save.lore.notes.iter().rev().find(|(i, _)| *i == id).map(|(_, k)| *k).unwrap_or(0);
+                let n = crate::lore::note(&d, last, Theme::Lobby);
+                self.open_reading(n, d.name.clone(), None);
+            }
+            PinKind::Ledger => {
+                let l = &self.save.lore;
+                let rooms = l.notes.iter().filter(|(d, _)| *d == 0).count();
+                self.toast("THE LEDGER", format!("{rooms} of {} rooms grown · {} dreamers kept · {} fears heard out", crate::basement::OWN_ROOMS, l.dreamers.len(), l.calmed), 4.0);
+            }
+            PinKind::Shadow => {
+                let plan = self.sim.as_ref().and_then(|s| s.basement.as_ref()).map(|b| b.plan.clone());
+                let Some(plan) = plan else { return };
+                let complete = plan.own.len() as u32 >= crate::basement::OWN_ROOMS;
+                if complete && !self.save.lore.shadow_spoke {
+                    self.begin_shadow_talk(true);
+                } else {
+                    self.toast("THE SHADOW", crate::basement::shadow_line(&plan), 5.0);
+                }
+            }
+        }
+    }
+
+    fn open_reading(&mut self, n: crate::lore::Note, from: String, own_act: Option<usize>) {
+        self.reading = Some(crate::story::Reading {
+            place: None,
+            title: n.title,
+            body: n.body,
+            from,
+            object: n.object.to_string(),
+            count: n.count,
+            act: n.act,
+            eye: crate::story::eye_line(own_act).to_string(),
+        });
+        self.note_ending = false;
+        self.sfx.push(Sfx::Confirm);
+        self.set_screen(Screen::Note);
+    }
+
     /// You touched the dream's note: the game holds still and the page opens.
     pub fn read_note(&mut self) {
         let Some(run) = self.run.as_ref() else { return };
         let (dseed, depth, theme) = (run.dream_seed(), run.depth, run.theme);
         let Some(found) = self.save.lore.collect(dseed, depth) else { return };
+        if found.id == 0 {
+            let i = crate::dream::ALL_THEMES.iter().position(|t| *t == theme).unwrap_or(0) as u32;
+            if !self.save.lore.found_in.iter().any(|(k, _)| *k == found.k) {
+                self.save.lore.found_in.push((found.k, i));
+            }
+        }
         let d = crate::lore::dreamer(self.save.lore.save_seed, found.id);
         let n = crate::lore::note(&d, found.k, theme);
         let own = (found.id == 0).then(|| crate::lore::act_of(found.k));
@@ -556,9 +726,23 @@ impl Flow {
         if self.screen != Screen::Playing {
             return;
         }
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_some()) {
+            self.update_basement(input, dt);
+            return;
+        }
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
         let was = sim.p.pos;
+        // The stairway down in a Lobby dream.
+        if let Some(st) = sim.stairs {
+            let d = (crate::place::world(st) - sim.p.pos).length();
+            if d > 3.2 {
+                self.stairs_armed = true;
+            } else if d < 1.5 && self.stairs_armed && sim.p.grounded {
+                self.descend();
+                return;
+            }
+        }
         sim.step(input, dt);
         // The night moves on: a short card says to which stage of sleep.
         let stage = sim.sleep_stage();
@@ -1399,6 +1583,10 @@ impl Flow {
 
     /// Quit to the title from a run: the run is already saved at the start of the dream.
     pub fn save_and_quit_run(&mut self) {
+        if self.sim.as_ref().map_or(false, |s| s.basement.is_some()) {
+            self.ascend();
+            return;
+        }
         self.persist();
         self.to_title();
     }
@@ -1942,4 +2130,80 @@ pub fn dream_rating(s: &Sim) -> (&'static str, i32) {
         ("D", 0)
     };
     (l, d * pay)
+}
+
+#[cfg(test)]
+mod basement_tests {
+    use super::*;
+
+    fn flow_with(notes: u32) -> Flow {
+        let mut f = Flow::new(None);
+        f.save.lore.save_seed = 777;
+        for k in 0..notes {
+            f.save.lore.found(0, k);
+        }
+        f
+    }
+
+    #[test]
+    fn you_can_go_down_from_the_title_read_a_note_again_and_come_back() {
+        let mut f = flow_with(3);
+        f.descend();
+        assert_eq!(f.screen, Screen::Playing);
+        assert!(f.sim.as_ref().unwrap().basement.is_some());
+        // Stand beside the first room's pinned note and touch it.
+        let (stand, k) = {
+            let sim = f.sim.as_mut().unwrap();
+            let b = sim.basement.as_mut().unwrap();
+            let c = b.room_centre(0).unwrap();
+            sim.p.pos = c;
+            b.update(c, 0.1);
+            let pin = b.furn.iter().flatten().flat_map(|f| f.pins.iter()).find(|p| matches!(p.kind, crate::basement::PinKind::Note(0))).cloned().expect("a pinned note");
+            (pin.at, 0)
+        };
+        let _ = k;
+        f.sim.as_mut().unwrap().p.pos = stand;
+        let mut inp = Input::default();
+        inp.talk = true;
+        f.update_play(&inp, 1.0 / 30.0);
+        assert_eq!(f.screen, Screen::Note, "touching the note opens it");
+        assert!(f.reading.is_some());
+        f.close_note();
+        assert_eq!(f.screen, Screen::Playing);
+        assert!(f.save.lore.basement_visited.contains(&0), "the room you walked into is saved");
+        f.ascend();
+        assert_eq!(f.screen, Screen::Title);
+        assert_eq!(f.save.lore.basement_known.len(), 3);
+    }
+
+    #[test]
+    fn going_down_from_a_dream_and_up_again_returns_to_that_dream() {
+        let mut f = flow_with(2);
+        f.start_run(false, 0, false, Some(5));
+        let seed = f.sim.as_ref().unwrap().dream.seed;
+        f.descend();
+        assert!(f.stash.is_some());
+        f.ascend();
+        assert!(f.stash.is_none());
+        let sim = f.sim.as_ref().unwrap();
+        assert!(sim.basement.is_none());
+        assert_eq!(sim.dream.seed, seed);
+        assert_eq!(f.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn the_shadow_in_the_deepest_room_only_speaks_once_every_note_is_read() {
+        let mut f = flow_with(9);
+        f.descend();
+        let pin = crate::basement::Pin { kind: crate::basement::PinKind::Shadow, at: Vec3::ZERO, label: String::new(), sub: String::new() };
+        f.touch_pin(pin.clone());
+        assert_eq!(f.screen, Screen::Playing, "nine notes in: it only looks up");
+        for k in 9..12 {
+            f.save.lore.found(0, k);
+        }
+        f.ascend();
+        f.descend();
+        f.touch_pin(pin);
+        assert_eq!(f.screen, Screen::Shadow, "all twelve read: it speaks");
+    }
 }

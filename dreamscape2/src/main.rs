@@ -1,6 +1,7 @@
 //! DREAMSCAPE: a PS2-style dream-escape roguelike, rebuilt on the Dust engine.
 
 mod audio;
+mod basement;
 mod beings;
 mod bot;
 mod cine;
@@ -286,6 +287,7 @@ impl Dreamscape {
                     f.memory_dreamer = 0;
                     f.set_screen(Screen::Memories);
                 }
+                "GO DOWN" => f.descend(),
                 "DREAM CODE" => {
                     f.code_buf.clear();
                     f.code_msg.clear();
@@ -1173,6 +1175,27 @@ impl Dreamscape {
             }
             "settings" => f.set_screen(Screen::Settings),
             "help" => f.set_screen(Screen::Help),
+            "basement" => {
+                // Debug: DREAMSCAPE_NOTES=n of your own read, DREAMSCAPE_DREAMERS=n collected, DREAMSCAPE_AT=room to stand in.
+                let n: u32 = std::env::var("DREAMSCAPE_NOTES").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+                let ds: u32 = std::env::var("DREAMSCAPE_DREAMERS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+                let l = &mut f.save.lore;
+                l.save_seed = 4242;
+                for k in 0..n.min(12) {
+                    l.found(0, k);
+                    l.found_in.push((k, (k * 5 + 1) % ALL_THEMES.len() as u32));
+                }
+                l.dreamers = (1..=ds).collect();
+                f.descend();
+                if let Some(room) = std::env::var("DREAMSCAPE_AT").ok().and_then(|v| v.parse::<u32>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let at = sim.basement.as_ref().and_then(|b| b.room_centre(room));
+                        if let Some(c) = at {
+                            sim.p.pos = Vec3::new(c.x + 1.5, 0.0, c.z + 2.5);
+                        }
+                    }
+                }
+            }
             "memories" | "ending" => {
                 let l = &mut f.save.lore;
                 l.save_seed = 4242;
@@ -1330,7 +1353,7 @@ impl Game for Dreamscape {
             if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
             }
-            if ctx.input.just_pressed(K::F2) {
+            if ctx.input.just_pressed(K::F2) || (shot && self.frame == 2 && std::env::var("DREAMSCAPE_OVERHEAD").is_ok()) {
                 self.cam.overhead = !self.cam.overhead;
             }
             self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();

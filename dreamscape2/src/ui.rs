@@ -170,7 +170,44 @@ pub fn draw_stage_card(p: &Painter, m: &Metrics, c: &crate::flow::StageCard, ink
     text(p, Pos2::new(mid.x, mid.y + 30.0 * u), Align2::CENTER_TOP, c.stage.line(), 18.0 * u, a(ink, 0.85 * k));
 }
 
+/// The basement's quiet HUD: where you are, what you can touch, where to go next.
+fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    let Some(sim) = f.sim.as_ref() else { return };
+    let Some(b) = sim.basement.as_ref() else { return };
+    let u = m.u;
+    let ink = ink(f);
+    let cx = m.w * 0.5;
+    let k = (f.dream_clock / 0.8).clamp(0.0, 1.0);
+    text(p, Pos2::new(cx, 30.0 * u), Align2::CENTER_CENTER, &b.place_name(), 18.0 * u, a(ink, 0.8 * k));
+    text(p, Pos2::new(20.0 * u, 26.0 * u), Align2::LEFT_CENTER, &format!("{} of 12 rooms", b.plan.own.len()), 15.0 * u, a(ink, 0.6));
+    if let Some((line, _)) = b.next_step() {
+        let galley = p.layout_no_wrap(line, FontId::proportional(16.0 * u), a(PAPER, 0.95 * k));
+        let sz = galley.size();
+        let r = Rect::from_center_size(Pos2::new(cx, 62.0 * u), sz + Vec2::new(30.0 * u, 8.0 * u));
+        p.rect_filled(r, r.height() * 0.5, a(Color32::from_rgb(18, 10, 8), 0.5 * k));
+        diamond(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(GOLD, k * (0.7 + 0.3 * (t * 3.0).sin())), None);
+        p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
+    }
+    if let Some(pin) = &f.base_hint {
+        let pw = 460.0 * u;
+        let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
+        p.rect_filled(r, 10.0 * u, a(Color32::from_rgb(18, 10, 8), 0.7));
+        text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &pin.label, 19.0 * u, a(PAPER, 0.95));
+        let verb = match pin.kind {
+            crate::basement::PinKind::Shadow => "[T] speak",
+            crate::basement::PinKind::Ledger => "[T] look",
+            _ => "[T] read",
+        };
+        let sub = if pin.sub.is_empty() { verb.to_string() } else { format!("{}   ·   {verb}", pin.sub) };
+        text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, &sub, 13.0 * u, a(GOLD, 0.9));
+    }
+    toasts(p, m, f);
+}
+
 pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
+    if f.sim.as_ref().map_or(false, |s| s.basement.is_some()) {
+        return draw_basement_hud(p, m, f, t);
+    }
     let (Some(sim), Some(run)) = (f.sim.as_ref(), f.run.as_ref()) else { return };
     let u = m.u;
     let ink = ink(f);
@@ -524,6 +561,10 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v.push(Row { label: "FORM".into(), value: format!("< {} >", fm.label()), enabled: b.codex_open() });
     let l = &f.save.lore;
     v.push(Row { label: "MEMORIES".into(), value: format!("{} notes", l.notes.len()), enabled: true });
+    if l.save_seed != 0 {
+        let n = l.notes.iter().filter(|(d, _)| *d == 0).count();
+        v.push(Row { label: "GO DOWN".into(), value: format!("the basement · {n} of 12 rooms"), enabled: true });
+    }
     if !l.dreamers.is_empty() {
         let who = l.companion().map(|id| crate::lore::dreamer(l.save_seed, id).name).unwrap_or_else(|| "alone".into());
         v.push(Row { label: "COMPANION".into(), value: format!("< {who} >"), enabled: true });
@@ -1267,7 +1308,8 @@ pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.6));
     text(p, Pos2::new(m.w * 0.5, 130.0 * u), Align2::CENTER_TOP, "ASLEEP, BRIEFLY", 56.0 * u, ink(f));
-    let r: Vec<Row> = ["RESUME", "CONTROLS", "SETTINGS", "SAVE & QUIT TO MENU"].iter().map(|l| Row { label: l.to_string(), value: String::new(), enabled: true }).collect();
+    let down = f.sim.as_ref().map_or(false, |s| s.basement.is_some());
+    let r: Vec<Row> = ["RESUME", "CONTROLS", "SETTINGS", if down { "GO BACK UP" } else { "SAVE & QUIT TO MENU" }].iter().map(|l| Row { label: l.to_string(), value: String::new(), enabled: true }).collect();
     rows(p, Pos2::new(m.w * 0.5 - 220.0 * u, 250.0 * u), 440.0 * u, &r, f.cursor, 34.0 * u, ink(f), t);
     if let Some(run) = f.run.as_ref() {
         text(p, Pos2::new(m.w * 0.5, 460.0 * u), Align2::CENTER_TOP, &format!("depth {}  ·  {} / {} shards  ·  {}", run.depth, run.shards, run.need, if run.long { "long run" } else { "short run" }), 24.0 * u, a(PAPER, 0.75));

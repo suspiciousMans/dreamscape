@@ -48,6 +48,7 @@ nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-ru
 `DREAMSCAPE_SCREEN`, `DREAMSCAPE_THEME`, `DREAMSCAPE_DEPTH`, `DREAMSCAPE_SEED`, `DREAMSCAPE_NIGHTMARE`,
 `DREAMSCAPE_SHOT=/path.png`, `DREAMSCAPE_SHOT_AT=frames`, `DREAMSCAPE_AUTOPILOT=1`, `DREAMSCAPE_MUTE=1`,
 `DREAMSCAPE_SAVE=/path` (save file).
+Basement: `DREAMSCAPE_SCREEN=basement DREAMSCAPE_NOTES=n DREAMSCAPE_DREAMERS=n DREAMSCAPE_AT=room DREAMSCAPE_OVERHEAD=1`; stairs in a Lobby: `DREAMSCAPE_AT_STAIRS=1 DREAMSCAPE_SAVESEED=1`.
 
 ## Ported from the original
 Twenty dream themes, twelve foe types, thirty abilities in five slots, the deck and hand scoring system, relics with pity-backed pulls, the lottery, tickets, daily fortune and streaks, the four-tab Lucid Store, pacts, forms, shareable `DS-XXXXX-XXXXX-XXXXX` dream codes, the lore (nine dreamers, notes found in dreams, a Memories screen), companions that ride along with a boon and a burden, and the ending. Twenty-five dreams in all: the original twenty, three of them seen in first person, plus five new ones (The Long Descent, The Tidal Atrium, Gale Terraces, The Hall of Doors, The Inverse Garden), with fourteen surface patterns and a per-dream texture warp, and sixteen twists including Upside Down and Echo.
