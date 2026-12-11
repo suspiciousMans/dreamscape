@@ -555,6 +555,9 @@ pub struct Run {
     /// What happened this night, for the morning journal.
     #[serde(default)]
     pub log: crate::journal::NightLog,
+    /// Sealed packets picked up in this night's dreams, by the theme they were found in.
+    #[serde(default)]
+    pub packets: Vec<Theme>,
 }
 
 impl Run {
@@ -563,7 +566,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(),
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(), packets: vec![],
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;

@@ -42,6 +42,8 @@ pub enum Screen {
     Shadow,
     /// A conversation with another dreamer met in their dream.
     Meet,
+    /// Waking: the sealed packs on the bedside table, pick one.
+    Packs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,6 +161,11 @@ pub struct Flow {
     pub meet_talk: Option<MeetTalk>,
     /// Debug (screenshots): pretend the save's place is this one.
     pub debug_place: Option<usize>,
+    /// The sealed packs offered on waking, the cards of the one opened, and the
+    /// night they came from (its dreams decide what is remembered).
+    pub offers: Vec<crate::packs::Pack>,
+    pub opened: Vec<crate::packs::PackCard>,
+    pub waking_run: Option<Run>,
 }
 
 /// The last conversation: the dust-engine dialogue runner over a story built from you.
@@ -200,6 +207,7 @@ impl Flow {
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
             chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
+            offers: vec![], opened: vec![], waking_run: None,
         }
     }
 
@@ -401,6 +409,10 @@ impl Flow {
             if pending.is_some() {
                 sim.place_note();
             }
+            // Now and then a sealed packet lies somewhere in the dream.
+            let avoid: Vec<crate::dream::Pos> = sim.note_at.into_iter().collect();
+            sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, std::env::var("DREAMSCAPE_PACKET").is_ok());
+            sim.packet_taken = false;
             // Pieces of your place, and now and then the shadow, more as the acts go on.
             sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
             sim.place_coh = crate::place::coherence(act);
@@ -898,6 +910,15 @@ impl Flow {
                     self.toast(format!("A SHARD PIECE  {got} / {n}"), sub, 2.8);
                 }
                 Ev::Note => self.read_note(),
+                Ev::Packet => {
+                    let t = self.sim.as_ref().map_or(Theme::Lobby, |s| s.dream.theme);
+                    if !self.take_packet(t) {
+                        if let Some(sim) = self.sim.as_mut() {
+                            sim.packet_taken = false;
+                            sim.packet_refused = 2.0;
+                        }
+                    }
+                }
                 Ev::Unsealed => self.toast("THE SEAL BREAKS", "The shard at the beacon is free. Go and take it.", 3.5),
                 Ev::Cache(i) => self.open_cache(i),
                 Ev::Token => {
@@ -1676,20 +1697,10 @@ impl Flow {
         let mut r = Rng::new(self.rng.next_u64());
         let date = self.date.clone();
         let mut report = self.save.booklet.wake(&run, &mut r, &date);
-        // A pack that comes up dry for four wakes in a row upgrades one card.
-        let new_n = report.flips.iter().filter(|(_, c)| c.is_some()).count();
-        if new_n > 0 {
-            let len = self.save.booklet.cards.len();
-            let from = len.saturating_sub(new_n);
-            crate::retention::apply_pack_pity(&mut self.save.lottery, &mut self.save.booklet.cards[from..]);
-            let mut k = from;
-            for (_, c) in report.flips.iter_mut() {
-                if c.is_some() && k < len {
-                    *c = Some(self.save.booklet.cards[k].clone());
-                    k += 1;
-                }
-            }
-        }
+        // The night's packs wait on the bedside table: one is opened, the rest fade.
+        self.offers = crate::packs::offer(&run);
+        self.opened.clear();
+        self.waking_run = Some(run.clone());
         // One scrap of an ability, for the next deck run.
         let mut sr = Rng::new(run.seed ^ 0x5C4A);
         if self.save.scraps.len() < 5 {
@@ -1717,13 +1728,64 @@ impl Flow {
     }
 
     /// Lucidity ran out: the dream lets go. The same waking as any other, said gently.
+    /// A packet slips out of your hands on the way up.
     pub fn wake_early(&mut self) {
         if let Some(run) = self.run.as_mut() {
             run.log.early = true;
             run.stats.caught += 1;
+            run.packets.pop();
         }
         self.toast("YOU SLIP OUT OF THE DREAM", "it was too much to hold. you are waking up.", 3.0);
         self.do_wake();
+    }
+
+    /// Open the offered pack `i`: its dream cards go into the booklet, every other
+    /// card into the collection, faded dreams into dust. The rest of the offer fades.
+    pub fn open_pack(&mut self, i: usize) {
+        let (Some(pack), Some(run)) = (self.offers.get(i).cloned(), self.waking_run.as_ref()) else { return };
+        let mut r = Rng::new(pack.seed ^ 0xD2EA);
+        let mut cards = crate::packs::open(&pack, run, &mut |rec| crate::meta::card_for(rec, run, &mut r));
+        // Four dry packs in a row: one dream card comes out Lucid.
+        let mut dream: Vec<crate::meta::Card> = cards.iter().filter_map(|c| if let crate::packs::PackCard::Dream(d) = c { Some(d.clone()) } else { None }).collect();
+        crate::retention::apply_pack_pity(&mut self.save.lottery, &mut dream);
+        let mut k = 0;
+        for c in cards.iter_mut() {
+            if let crate::packs::PackCard::Dream(d) = c {
+                *d = dream[k].clone();
+                k += 1;
+            }
+        }
+        let b = &mut self.save.booklet;
+        let mut dust = 0;
+        for c in &cards {
+            match c {
+                crate::packs::PackCard::Dream(d) => b.cards.push(d.clone()),
+                crate::packs::PackCard::Faded { dust: d, .. } => dust += d,
+                crate::packs::PackCard::Extra(e) => self.save.collection.push(e.clone()),
+            }
+        }
+        dust += b.trim_cards();
+        b.dust += dust;
+        let ach = self.save.booklet.check_achievements(None);
+        self.opened = cards;
+        self.offers.clear();
+        self.reveal = 0;
+        self.persist();
+        self.sfx.push(Sfx::Confirm);
+        self.set_screen(Screen::Cards);
+        self.announce(ach);
+    }
+
+    /// A packet picked up in a dream; past the carry limit it is left where it lay.
+    pub fn take_packet(&mut self, theme: Theme) -> bool {
+        let Some(run) = self.run.as_mut() else { return false };
+        if run.packets.len() >= crate::packs::MAX_CARRIED {
+            self.toast("YOUR HANDS ARE FULL", "you can carry three packets out of one night.", 2.5);
+            return false;
+        }
+        run.packets.push(theme);
+        self.toast("A SEALED PACKET", "you'll open it when you wake.", 2.5);
+        true
     }
 
     pub fn to_title(&mut self) {
@@ -1762,6 +1824,7 @@ impl Flow {
             Screen::Event => self.choose_event(false),
             Screen::WakeDoor => self.wake_door(false),
             Screen::Summary | Screen::Cards => self.to_title(),
+            Screen::Packs => self.open_pack(0),
             Screen::Journal => self.set_screen(Screen::Summary),
             Screen::Flashback => self.set_screen(Screen::Note),
             Screen::Note => self.close_note(),

@@ -205,7 +205,7 @@ pub struct WakeReport {
     pub depth: u32,
 }
 
-fn card_for(rec: &DreamRecord, run: &Run, rng: &mut Rng) -> Card {
+pub fn card_for(rec: &DreamRecord, run: &Run, rng: &mut Rng) -> Card {
     let theme = rec.theme.unwrap_or(Theme::Lobby);
     let score = rec.twists.len() as i32 * 2 + rec.depth as i32 / 4 + if rec.nightmare { 4 } else { 0 } + if rec.shard { 1 } else { 0 } + rng.below(4) as i32 + if run.has(crate::run::Boon::LuckyMemory) { 1 } else { 0 };
     let rarity = match score {
@@ -245,6 +245,17 @@ pub fn daily_seed(date: &str) -> u64 {
 }
 
 impl Booklet {
+    /// The booklet holds 100; the dimmest cards fade into dust (returned, not yet paid).
+    pub fn trim_cards(&mut self) -> i32 {
+        if self.cards.len() <= 100 {
+            return 0;
+        }
+        self.cards.sort_by(|a, b| b.rarity.cmp(&a.rarity).then(b.depth.cmp(&a.depth)));
+        let extra = self.cards.len() - 100;
+        self.cards.truncate(100);
+        extra as i32 * 2
+    }
+
     pub fn perks_for_run(&mut self) -> Vec<String> {
         let mut out = vec![];
         for (k, v) in self.perks.iter_mut() {
@@ -292,26 +303,10 @@ impl Booklet {
     pub fn wake(&mut self, run: &Run, rng: &mut Rng, date: &str) -> WakeReport {
         let run_dust = run.payout();
         let mut card_dust = 0;
-        let mut flips = vec![];
-        let deep = run.perks.iter().any(|p| p == "deep_memory");
-        for rec in &run.history {
-            let p: f32 = 0.3 + if rec.shard { 0.15 } else { 0.0 } + if rec.nightmare { 0.4 } else { 0.0 } + if deep { 0.15 } else { 0.0 } + if run.has(crate::run::Boon::LuckyMemory) { 0.12 } else { 0.0 } + run.relic_fx.memory_bonus;
-            if rng.chance(p.min(0.95)) {
-                let c = card_for(rec, run, rng);
-                self.cards.push(c.clone());
-                flips.push((rec.name.clone(), Some(c)));
-            } else {
-                card_dust += 3 + rec.depth as i32 / 3;
-                flips.push((rec.name.clone(), None));
-            }
-        }
-        // The booklet holds 100; the dimmest cards fade into dust.
-        if self.cards.len() > 100 {
-            self.cards.sort_by(|a, b| b.rarity.cmp(&a.rarity).then(b.depth.cmp(&a.depth)));
-            let extra = self.cards.len() - 100;
-            card_dust += extra as i32 * 2;
-            self.cards.truncate(100);
-        }
+        let flips: Vec<(String, Option<Card>)> = vec![];
+        // Dreams are no longer flipped here: they come out of the pack you pick (packs.rs).
+        let _ = rng;
+        card_dust += self.trim_cards();
         let dust = run_dust + card_dust;
         self.dust += dust;
         self.runs += 1;
@@ -411,6 +406,9 @@ pub struct SaveFile {
     pub journal: Vec<crate::journal::Page>,
     /// How many postcards have been taken (names the files).
     pub postcards: u32,
+    /// Cards that are not dreams (keepsakes, beings, places...): kept apart from the
+    /// deck and used from the Basement.
+    pub collection: Vec<crate::packs::Extra>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -479,12 +477,12 @@ mod tests {
         let run = finished_run();
         let mut rng = Rng::new(1);
         let rep = b.wake(&run, &mut rng, "2026-01-01");
-        assert_eq!(rep.flips.len(), 6);
+        assert!(rep.flips.is_empty(), "dreams come out of packs now");
         assert_eq!(b.dust, rep.dust);
         assert!(rep.run_dust > 0);
         assert_eq!(b.best_depth, 6);
         assert!(b.achievements.contains(&"wake_once".to_string()));
-        assert_eq!(b.cards.len(), rep.flips.iter().filter(|f| f.1.is_some()).count());
+        assert!(b.cards.is_empty());
     }
 
     #[test]
