@@ -50,13 +50,15 @@ impl Filter {
     }
 }
 
-/// Photo mode: where the camera is and which look is chosen.
+/// Photo mode: where you look, how far you zoom, and which look is chosen.
 #[derive(Clone, Debug)]
 pub struct Photo {
     pub filter: Filter,
+    /// Turned (0 = north, -z) and tilted (up is positive), from your own eyes.
     pub yaw: f32,
     pub pitch: f32,
-    pub dist: f32,
+    /// The lens: field of view in degrees.
+    pub fov: f32,
     /// The shutter flash, 1 -> 0.
     pub shutter: f32,
     /// Take the picture on the next drawn frame (hides the controls for it).
@@ -67,25 +69,25 @@ pub struct Photo {
 
 impl Default for Photo {
     fn default() -> Self {
-        Photo { filter: Filter::Natural, yaw: 0.0, pitch: 0.36, dist: 9.0, shutter: 0.0, capture: false, note: None }
+        Photo { filter: Filter::Natural, yaw: 0.0, pitch: 0.0, fov: 75.0, shutter: 0.0, capture: false, note: None }
     }
 }
 
-pub const DIST_RANGE: (f32, f32) = (2.2, 42.0);
-pub const PITCH_RANGE: (f32, f32) = (0.04, 1.45);
+pub const FOV_RANGE: (f32, f32) = (18.0, 95.0);
+pub const PITCH_RANGE: (f32, f32) = (-1.35, 1.35);
 
 impl Photo {
-    pub fn orbit(&mut self, dyaw: f32, dpitch: f32, zoom_mul: f32) {
+    /// Turn, tilt and zoom (a `zoom_mul` under 1 narrows the lens).
+    pub fn look(&mut self, dyaw: f32, dpitch: f32, zoom_mul: f32) {
         self.yaw = (self.yaw + dyaw).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + dpitch).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
-        self.dist = (self.dist * zoom_mul).clamp(DIST_RANGE.0, DIST_RANGE.1);
+        self.fov = (self.fov * zoom_mul).clamp(FOV_RANGE.0, FOV_RANGE.1);
     }
 
-    /// The camera's position and target, looking at `focus` from this orbit.
-    pub fn camera(&self, focus: Vec3) -> (Vec3, Vec3) {
-        let fwd = Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
-        let pos = focus - fwd * self.pitch.cos() * self.dist + Vec3::Y * self.pitch.sin() * self.dist;
-        (pos, focus)
+    /// The camera's position and target, looking out from `eye`.
+    pub fn camera(&self, eye: Vec3) -> (Vec3, Vec3) {
+        let (s, c) = self.pitch.sin_cos();
+        (eye, eye + Vec3::new(self.yaw.sin() * c, s, -self.yaw.cos() * c) * 6.0)
     }
 }
 
@@ -243,24 +245,23 @@ mod tests {
     }
 
     #[test]
-    fn the_orbit_keeps_its_distance_and_its_limits() {
+    fn the_lens_looks_from_your_eyes_within_its_limits() {
         let mut p = Photo::default();
-        let focus = Vec3::new(5.0, 1.4, 5.0);
-        let (pos, tgt) = p.camera(focus);
-        assert_eq!(tgt, focus);
-        assert!(((pos - focus).length() - p.dist).abs() < 1e-3);
-        assert!(pos.y > focus.y, "above, looking down a little");
-        p.orbit(0.0, 9.0, 0.0001);
+        let eye = Vec3::new(5.0, 1.55, 5.0);
+        let (pos, tgt) = p.camera(eye);
+        assert_eq!(pos, eye);
+        assert!(tgt.z < eye.z && (tgt.y - eye.y).abs() < 1e-4, "level, looking north");
+        p.look(0.0, 9.0, 0.0001);
         assert_eq!(p.pitch, PITCH_RANGE.1);
-        assert_eq!(p.dist, DIST_RANGE.0);
-        p.orbit(0.0, -9.0, 1e6);
+        assert_eq!(p.fov, FOV_RANGE.0);
+        assert!(p.camera(eye).1.y > eye.y, "tilted up");
+        p.look(0.0, -9.0, 1e6);
         assert_eq!(p.pitch, PITCH_RANGE.0);
-        assert_eq!(p.dist, DIST_RANGE.1);
-        // Turning the whole way round puts the camera behind the focus again.
+        assert_eq!(p.fov, FOV_RANGE.1);
         let mut q = Photo::default();
-        let a = q.camera(focus).0;
-        q.orbit(std::f32::consts::TAU, 0.0, 1.0);
-        assert!((q.camera(focus).0 - a).length() < 1e-3);
+        let a = q.camera(eye).1;
+        q.look(std::f32::consts::TAU, 0.0, 1.0);
+        assert!((q.camera(eye).1 - a).length() < 1e-3);
     }
 
     #[test]

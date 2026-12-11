@@ -656,10 +656,6 @@ impl Run {
             return vec![];
         }
         let mut pool = ALL_TWISTS.to_vec();
-        if self.theme.first_person() {
-            // Nothing to pull back, turn over or swap in a view you look out of.
-            pool.retain(|t| !matches!(t, Twist::Tiny | Twist::Inverted | Twist::Mirrored));
-        }
         rng.shuffle(&mut pool);
         let n = if self.long && depth >= 8 && rng.chance(0.4) { 2 } else { 1 };
         pool.truncate(n);

@@ -446,9 +446,16 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     }
     // Dust, small, top right.
     text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 15.0 * u, a(ink, 0.8));
+    // Where your eyes are pointed: a small soft dot, so you know what you face when you
+    // listen to a fear or strike.
+    {
+        let c = Pos2::new(m.w * 0.5, m.h * 0.5);
+        p.circle_filled(c, 3.2 * u, a(Color32::BLACK, 0.35));
+        p.circle_filled(c, 2.0 * u, a(PAPER, 0.7));
+    }
     // The first game's objective arrow: a rainbow pixel chevron (white-gold once the
-    // shard is yours) circling the dreamer toward the next thing to do,
-    // with a dotted trail and how far it is.
+    // shard is yours) circling the middle of your view toward the next thing to do
+    // (pointing up means straight ahead), with a dotted trail and how far it is.
     if let Some((dir, dist)) = goal_dir(sim) {
         if dist > 6.0 {
             use crate::eye::{arrow_cells, hue, snap8};
@@ -456,10 +463,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let fs = snap8(dir);
             let fv = Vec2::new(fs[0], fs[1]);
             let bob = ((t * 5.0).sin() * 1.5).round() * px;
-            // It circles the dreamer (low in the middle of the screen), not the screen's centre,
-            // so it reads as "go this way" and stays clear of the messages up top.
-            let fp = sim.dream.theme.first_person();
-            let centre = Pos2::new(m.w * 0.5, m.h * if fp { 0.5 } else { 0.64 });
+            // It circles the middle of your view, so "up" reads as "straight ahead".
+            let centre = Pos2::new(m.w * 0.5, m.h * 0.5);
             let raw = centre + Vec2::new(dir[0], dir[1] * 0.7) * (m.h * 0.22) + fv * bob;
             let at = Pos2::new((raw.x / px).round() * px, (raw.y / px).round() * px);
             let cell = |o: Pos2, x: i32, y: i32, col: Color32| {
@@ -1262,6 +1267,8 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "GUIDE THREAD".into(), value: onoff(s.thread), enabled: true },
         Row { label: "GUIDE HUM".into(), value: onoff(s.hum), enabled: true },
         Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)]), enabled: true },
+        Row { label: "LOOK SPEED".into(), value: pct(s.look_speed), enabled: true },
+        Row { label: "INVERT LOOK".into(), value: onoff(s.invert_look), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }
@@ -1301,11 +1308,10 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
         ("Q / right stick", "shift sides in a dream with more than one"),
         ("hold TAB", "everything this dream holds"),
-        ("F2", "toggle the overhead camera"),
-        ("right-drag / Z C / right stick", "turn the camera (wheel zooms)"),
+        ("mouse / arrows / Z C / right stick", "look around (through your own eyes)"),
         ("ESC / Start", "pause"),
         ("H", "stand still and look at your hands: you notice you are dreaming"),
-        ("P", "photo mode: orbit, pick a look, keep a postcard"),
+        ("P", "photo mode: look, zoom, pick a look, keep a postcard"),
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),
     ];

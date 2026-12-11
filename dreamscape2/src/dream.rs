@@ -1146,12 +1146,6 @@ impl Theme {
         }
     }
 
-    /// Dreams seen through your own eyes: the close, eerie, indoor ones.
-    pub fn first_person(self) -> bool {
-        use Theme::*;
-        matches!(self, TheTunnel | MeltingClockworks | WatchingWallpaper | GrandmothersHouse | Dollhouse | HospitalOfEchoes | SchoolAtNight | HauntedBallroom | ExamHall)
-    }
-
     /// How this dream looks and feels.
     pub fn style(self) -> Style {
         use Style::*;
@@ -1573,7 +1567,7 @@ impl Twist {
             Twist::Hasty => "Reach the portal before the timer ends for bonus dust.",
             Twist::Gilded => "A sure shard and double dust. The foes are quicker.",
             Twist::NightShift => "The lights cut out for a couple of seconds, over and over.",
-            Twist::Tiny => "The camera pulls back. A small dreamer in a huge dream.",
+            Twist::Tiny => "Your eyes sink to knee height. A small dreamer in a huge dream.",
             Twist::Mirrored => "Left is right and right is left.",
             Twist::Kaleidoscope => "The frame folds into four mirrored quadrants.",
             Twist::Breathing => "The walls swell and settle.",

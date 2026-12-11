@@ -126,7 +126,7 @@ The cube-block look is replaced by floating surreal worlds, each dream in one of
 | Trippy | the first game | patterned blocks | spinning rings and crystals | full |
 
 Districts are separate islands over the void, joined by bridges; every island edge hangs rock, roots or foundations.
-Indoor, eerie dreams are first person. Scenery stays light enough for the web build.
+Every dream is first person (you never see yourself; the mouse is your head). Scenery stays light enough for the web build.
 
 ## 9. Planes: parallel sides and levels
 

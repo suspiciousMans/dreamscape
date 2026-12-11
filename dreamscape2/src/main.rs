@@ -132,7 +132,8 @@ struct Dreamscape {
     bot: Bot,
     auto_wait: f32,
     snap_cam: bool,
-    fp_yaw: f32,
+    mouse_captured: bool,
+    mouse_skip: u8,
     settings_seen: Settings,
     res_applied: f32,
     /// The flashback's camera path, built when one begins.
@@ -153,7 +154,7 @@ impl Dreamscape {
         Dreamscape {
             audio: AudioOut::new(o.mute),
             flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
-            frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, fp_yaw: 0.0, settings_seen: settings,
+            frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
         }
     }
@@ -749,6 +750,8 @@ impl Dreamscape {
                             let n = crate::mood::CHOICES.len() as i32;
                             s.look_style = (s.look_style as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(n) as u8;
                         }
+                        10 => s.look_speed = (s.look_speed + step).clamp(0.0, 1.0),
+                        11 => s.invert_look = !s.invert_look,
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -757,7 +760,7 @@ impl Dreamscape {
                             }
                         }
                     }
-                    if dx != 0.0 || f.cursor < 10 {
+                    if dx != 0.0 || f.cursor < 12 {
                         f.sfx.push(Sfx::Select);
                     }
                 }
@@ -820,7 +823,7 @@ impl Dreamscape {
         }
     }
 
-    /// Photo mode: orbit, choose a look, take the picture.
+    /// Photo mode: look around from your eyes, zoom, choose a look, take the picture.
     fn photo_step(&mut self, ctx: &mut Context, dt: f32, interactive: bool) {
         let i = &ctx.input;
         let f = &mut self.flow;
@@ -844,7 +847,7 @@ impl Dreamscape {
         if i.is_button_down(Mb::Right) || i.is_button_down(Mb::Left) {
             let (dx, dy) = i.mouse_delta();
             dyaw += dx as f32 * 0.006;
-            dpitch += dy as f32 * 0.004;
+            dpitch -= dy as f32 * 0.004;
         }
         dyaw += ((down(K::D) || down(K::Right) || down(K::C)) as i32 - (down(K::A) || down(K::Left) || down(K::Z)) as i32) as f32 * 1.6 * dt;
         dpitch += ((down(K::W) || down(K::Up)) as i32 - (down(K::S) || down(K::Down)) as i32) as f32 * 1.0 * dt;
@@ -853,11 +856,11 @@ impl Dreamscape {
             dyaw += rx * 2.0 * dt;
         }
         if ry.abs() > 0.2 {
-            dpitch += ry * 1.2 * dt;
+            dpitch -= ry * 1.2 * dt;
         }
         let mut zoom = 0.9f32.powi(i.mouse_wheel());
         zoom *= 1.0 + ((down(K::E)) as i32 - (down(K::Q)) as i32) as f32 * 1.4 * dt;
-        f.photo.orbit(dyaw, dpitch, zoom);
+        f.photo.look(dyaw, dpitch, zoom);
         let pad = |b: Pad| i.controller_just_pressed(b);
         if i.just_pressed(K::F) || i.just_pressed(K::Tab) || pad(Pad::RightShoulder) {
             f.photo.filter = f.photo.filter.next(1);
@@ -1387,6 +1390,15 @@ impl Game for Dreamscape {
             c.shake = (c.shake - dt * 3.0).max(0.0);
         }
         let n = self.nav(ctx);
+        // While you play, the mouse is your head: capture it. Every other screen gets the pointer back.
+        let capture = self.flow.screen == Screen::Playing && !shot && !self.opts.autopilot;
+        if capture != self.mouse_captured {
+            ctx.platform.sdl.mouse().set_relative_mouse_mode(capture);
+            self.mouse_captured = capture;
+            // The jump the pointer makes as it is caught or let go is not a look.
+            self.mouse_skip = 2;
+        }
+        self.mouse_skip = self.mouse_skip.saturating_sub(1);
         // Screen entry housekeeping.
         if self.flow.screen != self.last_screen {
             if self.flow.screen == Screen::Title {
@@ -1399,10 +1411,10 @@ impl Game for Dreamscape {
                 }
             }
             if self.flow.screen == Screen::Photo {
-                // Start from where the game camera is, a little lower for a nicer picture.
-                self.flow.photo.yaw = if self.cam.fp { self.fp_yaw } else { self.cam.yaw };
-                self.flow.photo.pitch = 0.36;
-                self.flow.photo.dist = 9.0;
+                // Start from where you were looking.
+                self.flow.photo.yaw = self.cam.yaw;
+                self.flow.photo.pitch = self.cam.pitch;
+                self.flow.photo.fov = scene::FOV;
                 self.flow.photo.capture = false;
             }
             if self.flow.screen == Screen::Flashback {
@@ -1431,8 +1443,7 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
             // The dream stays behind the page and the talk.
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.cam.fp = sim.dream.theme.first_person();
-                self.cam.follow(sim.p.pos, sim.mods.has_twist(Twist::Tiny), dt, self.frame < 3);
+                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
             }
         }
         if playing {
@@ -1445,70 +1456,83 @@ impl Game for Dreamscape {
             if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
             }
-            if ctx.input.just_pressed(K::F2) || (shot && self.frame == 2 && std::env::var("DREAMSCAPE_OVERHEAD").is_ok()) {
-                self.cam.overhead = !self.cam.overhead;
-            }
             self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();
-            let inp = if self.opts.autopilot || (shot && self.opts.screen.as_deref() == Some("play") && std::env::var("DREAMSCAPE_BOT").is_ok()) {
-                self.bot.act(self.flow.sim.as_ref().unwrap(), dt)
+            if self.snap_cam {
+                // Wake into a new dream looking level, toward the first thing to do.
+                if let Some((p, goal)) = self.flow.sim.as_ref().and_then(|s| s.next_step().map(|g| (s.p.pos, g.1))) {
+                    let d = Vec2::new(goal.x - p.x, goal.z - p.z);
+                    if d.length() > 0.1 {
+                        self.cam.yaw = d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU);
+                    }
+                }
+                self.cam.pitch = 0.0;
+            }
+            let bot = self.opts.autopilot || (shot && self.opts.screen.as_deref() == Some("play") && std::env::var("DREAMSCAPE_BOT").is_ok());
+            let inp = if bot {
+                let inp = self.bot.act(self.flow.sim.as_ref().unwrap(), dt);
+                // The bot's head turns, smoothly, to where it walks.
+                if inp.mv.length() > 0.1 {
+                    let want = inp.mv.x.atan2(inp.mv.y);
+                    let d = (want - self.cam.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                    let k = if self.snap_cam { 1.0 } else { 1.0 - (-dt * 4.0).exp() };
+                    self.cam.look(d * k, 0.0);
+                }
+                self.cam.pitch = -0.08;
+                inp
             } else if shot {
-                // Debug: DREAMSCAPE_CAM_YAW=radians turns the camera for a still shot.
+                // Debug: DREAMSCAPE_CAM_YAW / DREAMSCAPE_CAM_PITCH=radians turn the head for a still shot.
                 if let Some(y) = std::env::var("DREAMSCAPE_CAM_YAW").ok().and_then(|v| v.parse::<f32>().ok()) {
                     self.cam.yaw = y;
                 }
-                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk: false, ..Input::default() }
+                if let Some(y) = std::env::var("DREAMSCAPE_CAM_PITCH").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    self.cam.pitch = y;
+                }
+                // Debug: DREAMSCAPE_STRIKE=1 swings just before the shot, to see the flash.
+                let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
+                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk: false, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
             } else {
                 let mut inp = self.game_input(ctx);
-                let fp = self.flow.sim.as_ref().map_or(false, |s| s.dream.theme.first_person());
-                if fp {
-                    // Arrows turn the head; the stick's x turns it too. A/D and the stick's y walk.
-                    let i = &ctx.input;
-                    let turn = i.is_key_down(K::Right) as i32 as f32 - i.is_key_down(K::Left) as i32 as f32;
-                    self.fp_yaw += turn * 2.2 * dt;
-                    let fwd = Vec2::new(self.fp_yaw.sin(), -self.fp_yaw.cos());
-                    let right = Vec2::new(self.fp_yaw.cos(), self.fp_yaw.sin());
-                    let mx = i.is_key_down(K::D) as i32 as f32 - i.is_key_down(K::A) as i32 as f32;
-                    let my = i.is_key_down(K::W) as i32 as f32 - i.is_key_down(K::S) as i32 as f32;
-                    let w = right * mx + fwd * my;
-                    let w = if w.length() > 1.0 { w.normalize() } else { w };
-                    inp.mv = Vec2::new(w.x, -w.y);
-                    inp.view = fwd;
-                } else {
-                    // Hold the right mouse button and drag (or use the right stick, or Z / C) to turn
-                    // the camera; the wheel pulls it in and out. Walking follows the camera.
-                    let i = &ctx.input;
-                    let (mut dyaw, mut dpitch) = (0.0, 0.0);
-                    if i.is_button_down(dust_engine::sdl2::mouse::MouseButton::Right) {
-                        let (dx, dy) = i.mouse_delta();
-                        dyaw += dx as f32 * 0.006;
-                        dpitch += dy as f32 * 0.004;
-                    }
-                    let (rx, ry) = i.right_stick();
-                    if rx.abs() > 0.2 {
-                        dyaw += rx * 2.6 * dt;
-                    }
-                    if ry.abs() > 0.2 {
-                        dpitch += ry * 1.4 * dt;
-                    }
-                    dyaw += (i.is_key_down(K::C) as i32 - i.is_key_down(K::Z) as i32) as f32 * 2.2 * dt;
-                    self.cam.orbit(dyaw, dpitch, 0.9f32.powi(i.mouse_wheel()));
-                    let y = self.cam.yaw;
-                    let fwd = Vec2::new(y.sin(), -y.cos());
-                    let right = Vec2::new(y.cos(), y.sin());
-                    let w = right * inp.mv.x + fwd * inp.mv.y;
-                    inp.mv = Vec2::new(w.x, -w.y);
-                    inp.view = fwd;
+                // Through your own eyes: the mouse (captured while you play), the right stick,
+                // the left and right arrows, or Z / C turn the head. WASD walks and strafes.
+                let i = &ctx.input;
+                let (mut dyaw, mut dpitch) = (0.0, 0.0);
+                let (dx, dy) = if self.mouse_skip > 0 { (0, 0) } else { i.mouse_delta() };
+                let sens = 0.0025 * (0.4 + 1.2 * self.flow.save.settings.look_speed);
+                let flip = if self.flow.save.settings.invert_look { -1.0 } else { 1.0 };
+                dyaw += dx as f32 * sens;
+                dpitch -= dy as f32 * sens * flip;
+                let (rx, ry) = i.right_stick();
+                let stick = 0.6 + 0.8 * self.flow.save.settings.look_speed;
+                if rx.abs() > 0.15 {
+                    dyaw += rx * 2.8 * dt * stick;
                 }
+                if ry.abs() > 0.15 {
+                    dpitch -= ry * 1.8 * dt * flip * stick;
+                }
+                let turn = (i.is_key_down(K::Right) || i.is_key_down(K::C)) as i32 - (i.is_key_down(K::Left) || i.is_key_down(K::Z)) as i32;
+                dyaw += turn as f32 * 2.2 * dt;
+                self.cam.look(dyaw, dpitch);
+                // The arrows turn rather than strafe.
+                let mx = i.is_key_down(K::D) as i32 - i.is_key_down(K::A) as i32;
+                if (i.is_key_down(K::Left) || i.is_key_down(K::Right)) && mx == 0 && i.left_stick().0.abs() <= 0.2 {
+                    inp.mv.x = 0.0;
+                }
+                let y = self.cam.yaw;
+                let fwd = Vec2::new(y.sin(), -y.cos());
+                let right = Vec2::new(y.cos(), y.sin());
+                let w = right * inp.mv.x + fwd * inp.mv.y;
+                let w = if w.length() > 1.0 { w.normalize() } else { w };
+                inp.mv = Vec2::new(w.x, -w.y);
+                inp.view = fwd;
                 inp
             };
             self.flow.update_play(&inp, dt);
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.cam.fp = sim.dream.theme.first_person();
-                if self.cam.fp {
-                    self.cam.eyes(sim.p.pos, self.fp_yaw);
-                } else {
-                    self.cam.follow(sim.p.pos, sim.mods.has_twist(Twist::Tiny), dt, self.snap_cam);
-                }
+                // The head bobs a little as you walk (not at all with reduced motion).
+                let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
+                let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
+                self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
+                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
                 self.snap_cam = false;
             }
         } else {
@@ -1659,8 +1683,10 @@ impl Game for Dreamscape {
         // Photo mode and flashbacks take the camera.
         match (self.flow.screen, self.flow.sim.as_ref()) {
             (Screen::Photo, Some(sim)) => {
-                let (pos, target) = self.flow.photo.camera(sim.p.pos + Vec3::Y * 1.4);
-                self.cam.fp = false;
+                let tiny = sim.mods.has_twist(Twist::Tiny);
+                let eye = sim.p.pos + Vec3::Y * if tiny { scene::EYE_HEIGHT_TINY } else { scene::EYE_HEIGHT };
+                let (pos, target) = self.flow.photo.camera(eye);
+                self.cam.fov = self.flow.photo.fov;
                 self.cam.shake = 0.0;
                 self.cam.pos = pos;
                 self.cam.target = target;
@@ -1668,7 +1694,7 @@ impl Game for Dreamscape {
             (Screen::Flashback, Some(_)) => {
                 if let Some(c) = &self.cine {
                     let (pos, target) = c.at(self.flow.screen_t);
-                    self.cam.fp = false;
+                    self.cam.fov = scene::FOV;
                     self.cam.shake = 0.0;
                     self.cam.pos = pos;
                     self.cam.target = target;

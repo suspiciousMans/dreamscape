@@ -1882,7 +1882,7 @@ impl Sim {
             let d = dir.normalize();
             self.p.dir = Vec2::new(d.x, -d.y);
         }
-        if self.dream.theme.first_person() && inp.view.length() > 0.1 {
+        if inp.view.length() > 0.1 {
             // You face where you look.
             self.p.dir = inp.view.normalize();
         }
@@ -3399,8 +3399,9 @@ mod foe_tests {
         }
     }
 
+    /// No look input: the tests turn the dreamer with `face`, and through your eyes you face where you look.
     fn idle() -> Input {
-        Input { mv: Vec2::ZERO, view: Vec2::new(0.0, -1.0), jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS], hands: false, calm: false }
+        Input { mv: Vec2::ZERO, view: Vec2::ZERO, jump: false, strike: false, shift: false, talk: false, ability: [false; SLOTS], hands: false, calm: false }
     }
 
     fn pin(sim: &mut Sim) {
