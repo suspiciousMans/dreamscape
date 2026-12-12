@@ -11,6 +11,7 @@ mod deck;
 mod dream;
 mod effects;
 mod gray;
+mod sightings;
 mod eye;
 mod tutorial;
 mod flow;
@@ -687,8 +688,8 @@ impl Dreamscape {
                 }
             }
             Screen::Memories => {
-                // The dreamers, then the journal's nights as one more page of the book.
-                let tabs = lore::DREAMERS + 1;
+                // The dreamers, then the journal's nights, then your finds (effects and sightings).
+                let tabs = lore::DREAMERS + 2;
                 if n.left {
                     f.memory_dreamer = (f.memory_dreamer + tabs - 1) % tabs;
                     f.sfx.push(Sfx::Select);
@@ -1317,6 +1318,10 @@ impl Dreamscape {
                 }
                 l.dreamers = vec![3];
                 f.memory_dreamer = if which == "memories" { 0 } else { 3 };
+                // Debug: DREAMSCAPE_FINDS=1 opens the FINDS tab.
+                if std::env::var("DREAMSCAPE_FINDS").is_ok() {
+                    f.memory_dreamer = lore::DREAMERS + 1;
+                }
                 if std::env::var("DREAMSCAPE_NIGHTS").is_ok() {
                     // Debug: three past nights in the journal, the NIGHTS tab open.
                     let mut rng = rng::Rng::new(9);

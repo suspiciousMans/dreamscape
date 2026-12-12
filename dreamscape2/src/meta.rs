@@ -424,6 +424,9 @@ pub struct SaveFile {
     pub effects: Vec<crate::effects::Effect>,
     #[serde(default)]
     pub worn: Option<crate::effects::Effect>,
+    /// Rare sightings seen at least once.
+    #[serde(default)]
+    pub sightings: Vec<crate::sightings::Sighting>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

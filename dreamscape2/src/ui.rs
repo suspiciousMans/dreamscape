@@ -1403,7 +1403,8 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     let l = &f.save.lore;
     frame_title(p, m, "MEMORIES", &format!("{} notes found", l.notes.len()), f);
-    let id = f.memory_dreamer.min(crate::lore::DREAMERS);
+    let id = f.memory_dreamer.min(crate::lore::DREAMERS + 1);
+    let finds = id == crate::lore::DREAMERS + 1;
     let journal = id == crate::lore::DREAMERS;
     let id = id.min(crate::lore::DREAMERS - 1);
     let d = crate::lore::dreamer(l.save_seed, id);
@@ -1418,7 +1419,11 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, &label, 24.0 * u, if i == id && !journal { ink(f) } else { a(DIM, 0.9) });
         x += r.width() + 28.0 * u;
     }
-    text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, "NIGHTS", 24.0 * u, if journal { GOLD } else { a(DIM, 0.9) });
+    let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, "NIGHTS", 24.0 * u, if journal { GOLD } else { a(DIM, 0.9) });
+    text(p, Pos2::new(r.right() + 28.0 * u, 100.0 * u), Align2::LEFT_TOP, "FINDS", 24.0 * u, if finds { GOLD } else { a(DIM, 0.9) });
+    if finds {
+        return draw_finds(p, m, f);
+    }
     if journal {
         crate::moments::draw_journal_tab(p, m, f);
         return;
@@ -1714,4 +1719,37 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     let d = Vec2::new(sim.p.dir.x, sim.p.dir.y).normalized();
     let side_v = Vec2::new(-d.y, d.x);
     p.add(Shape::convex_polygon(vec![mid + d * 5.0 * u, mid - d * 3.5 * u + side_v * 3.5 * u, mid - d * 3.5 * u - side_v * 3.5 * u], Color32::WHITE, Stroke::NONE));
+}
+
+/// MEMORIES > FINDS: the effects you have found and the rare sightings you have seen.
+/// The ones still missing show as question marks, so there is something to hunt for.
+fn draw_finds(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let have = &f.save.effects;
+    text(p, Pos2::new(60.0 * u, 150.0 * u), Align2::LEFT_TOP, &format!("EFFECTS   {} / {}", have.len(), crate::effects::ALL.len()), 26.0 * u, GOLD);
+    text(p, Pos2::new(60.0 * u, 180.0 * u), Align2::LEFT_TOP, "hidden in far corners, one to a kind of dream. G changes what you wear.", 17.0 * u, a(DIM, 0.85));
+    let mut y = 214.0 * u;
+    for e in crate::effects::ALL {
+        let got = have.contains(&e);
+        let worn = f.save.worn == Some(e);
+        diamond(p, Pos2::new(70.0 * u, y + 10.0 * u), 6.0 * u, if got { rgb(e.color()) } else { a(DIM, 0.25) }, None);
+        if got {
+            text(p, Pos2::new(88.0 * u, y), Align2::LEFT_TOP, &format!("{}{}", e.name(), if worn { "  (worn)" } else { "" }), 20.0 * u, a(PAPER, 0.92));
+            text(p, Pos2::new(300.0 * u, y + 2.0 * u), Align2::LEFT_TOP, e.line(), 17.0 * u, a(PAPER, 0.65));
+        } else {
+            text(p, Pos2::new(88.0 * u, y), Align2::LEFT_TOP, "?", 20.0 * u, a(DIM, 0.6));
+        }
+        y += 28.0 * u;
+    }
+    y += 20.0 * u;
+    let seen = &f.save.sightings;
+    text(p, Pos2::new(60.0 * u, y), Align2::LEFT_TOP, &format!("SIGHTINGS   {} / {}", seen.len(), crate::sightings::ALL.len()), 26.0 * u, GOLD);
+    text(p, Pos2::new(60.0 * u, y + 30.0 * u), Align2::LEFT_TOP, "they happen about once in forty dreams, and do not wait.", 17.0 * u, a(DIM, 0.85));
+    y += 64.0 * u;
+    for (i, s) in crate::sightings::ALL.iter().enumerate() {
+        let col = if i % 2 == 0 { 60.0 } else { m.w / u * 0.5 };
+        let yy = y + (i / 2) as f32 * 26.0 * u;
+        let label = if seen.contains(s) { s.name().to_string() } else { "?".to_string() };
+        text(p, Pos2::new(col * u, yy), Align2::LEFT_TOP, &label, 18.0 * u, if seen.contains(s) { a(CYAN, 0.9) } else { a(DIM, 0.6) });
+    }
 }

@@ -381,6 +381,7 @@ impl Flow {
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
         sim.effect = self.save.worn.filter(|e| self.save.effects.contains(e));
         sim.gray_due = crate::gray::plan(run.dream_seed(), depth, nightmare);
+        sim.sight_due = crate::sightings::plan(run.dream_seed(), nightmare);
         if let Some(d) = self.deck.as_mut() {
             d.draw_to_fill(crate::deck::HAND_SIZE);
             sim.mods.deck_mode = true;
@@ -855,6 +856,15 @@ impl Flow {
                     self.persist();
                     self.toast("YOU KNOW THE WAY NOW", "The eye will keep watching.", 3.0);
                 }
+            }
+            if let Ev::Sighted(s) = ev {
+                let first = !self.save.sightings.contains(&s);
+                if first {
+                    self.save.sightings.push(s);
+                }
+                let n = self.save.sightings.len();
+                self.toast("DID YOU SEE THAT?", format!("{}{}", s.name(), if first { format!(" · a rare sighting, {n} of {}", crate::sightings::ALL.len()) } else { String::new() }), 5.0);
+                continue;
             }
             if let Ev::Effect(e) = ev {
                 if !self.save.effects.contains(&e) {

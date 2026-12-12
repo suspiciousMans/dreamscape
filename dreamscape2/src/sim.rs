@@ -251,6 +251,8 @@ pub enum Ev {
     Meet(u32),
     /// The Gray Man came into view, reached you, or left.
     GrayCame,
+    /// Something rare showed itself (sightings.rs).
+    Sighted(crate::sightings::Sighting),
     GrayTouch,
     GrayGone,
     /// You found an effect hidden in this dream.
@@ -555,6 +557,9 @@ pub struct Sim {
     /// The Gray Man (gray.rs): when he is due, and where he is.
     pub gray_due: Option<f32>,
     pub gray: Option<crate::gray::GrayMan>,
+    /// A rare sighting due in this dream, and the one on show (with where and when it began).
+    pub sight_due: Option<(crate::sightings::Sighting, f32)>,
+    pub sighting: Option<(crate::sightings::Sighting, Vec3, f32)>,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -679,7 +684,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -3086,6 +3091,19 @@ impl Sim {
 
     fn gray_step(&mut self, dt: f32) {
         use crate::gray::*;
+        if let Some((s, at)) = self.sight_due {
+            if self.t >= at && self.level() == 0 {
+                self.sight_due = None;
+                // Ahead of you, far off, where you will look.
+                let f = if self.p.dir.length() > 0.1 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+                let pos = Vec3::new(self.p.pos.x + f.x * 30.0, 0.0, self.p.pos.z + f.y * 30.0);
+                self.sighting = Some((s, pos, self.t));
+                self.events.push(Ev::Sighted(s));
+            }
+        }
+        if self.sighting.map_or(false, |(_, _, t0)| self.t - t0 > crate::sightings::LASTS) {
+            self.sighting = None;
+        }
         if let Some(due) = self.gray_due {
             if self.t >= due && self.level() == 0 && !self.reached {
                 self.gray_due = None;
