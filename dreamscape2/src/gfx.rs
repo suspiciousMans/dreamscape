@@ -69,6 +69,8 @@ pub struct Prims {
     pub helix: GpuMesh,
     pub mobius: GpuMesh,
     pub frame: GpuMesh,
+    /// The Blender parts, in `blend::Part` order.
+    pub blend: Vec<GpuMesh>,
 }
 
 /// A cone of base radius 0.5 at y = -0.5 and apex at y = 0.5.
@@ -177,6 +179,8 @@ pub enum Mesh {
     Mobius,
     /// The wire edges of a unit cube.
     Frame,
+    /// A part sculpted in Blender (see `blend.rs`).
+    Blend(crate::blend::Part),
 }
 
 /// Per-draw options.
@@ -241,6 +245,7 @@ impl Gfx {
             helix: GpuMesh::upload(gl, &crate::shapes::helix_mesh())?,
             mobius: GpuMesh::upload(gl, &crate::shapes::mobius_mesh())?,
             frame: GpuMesh::upload(gl, &crate::shapes::frame_mesh())?,
+            blend: crate::blend::load_all().iter().map(|m| GpuMesh::upload(gl, m)).collect::<Result<_>>()?,
         };
         let sky_vao = unsafe { gl.create_vertex_array().map_err(anyhow::Error::msg)? };
         Ok(Self { mesh, sky, sky_vao, prims, loc, breathe: std::cell::Cell::new(0.0), ground: vec![] })
@@ -350,6 +355,7 @@ impl Gfx {
             Mesh::Helix => &self.prims.helix,
             Mesh::Mobius => &self.prims.mobius,
             Mesh::Frame => &self.prims.frame,
+            Mesh::Blend(p) => &self.prims.blend[p as usize],
         }
     }
 
@@ -385,7 +391,16 @@ impl Gfx {
             gl.uniform_1_f32(self.l("uPatternAmt"), look.pattern);
             gl.uniform_1_f32(self.l("uBreathe"), if look.breathe { self.breathe.get() } else { 0.0 });
         }
+        // The giants' frames (`models::Basis`) are mirrored; the primitives are closed
+        // and symmetric enough not to care, but a sculpted part would turn inside out.
+        let flip = matches!(m, Mesh::Blend(_)) && model.determinant() < 0.0;
+        if flip {
+            unsafe { gl.front_face(glow::CW) };
+        }
         self.mesh(m).draw(gl);
+        if flip {
+            unsafe { gl.front_face(glow::CCW) };
+        }
     }
 }
 

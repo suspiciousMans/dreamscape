@@ -265,6 +265,19 @@ impl<'a> Colossus<'a> {
         self.kit.g.draw(self.kit.gl, m, &b.mat(at, s), look);
     }
 
+    /// Like `bone`, with another mesh of the sphere's size (radius 0.5, along Y).
+    pub fn segment(&self, m: Mesh, a: Vec3, b: Vec3, r: f32, look: &Look) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1e-4 {
+            return;
+        }
+        self.cap((a.y + b.y) * 0.5, false);
+        let q = dust_engine::glam::Quat::from_rotation_arc(Vec3::Y, d / len);
+        let mat = dust_engine::glam::Mat4::from_scale_rotation_translation(Vec3::new(r * 2.0, len * 1.4, r * 2.0), q, (a + b) * 0.5);
+        self.kit.g.draw(self.kit.gl, m, &mat, look);
+    }
+
     /// A stretched blob from `a` to `b`, overlapping its neighbours so chains read as one limb.
     pub fn bone(&self, a: Vec3, b: Vec3, r: f32, look: &Look) {
         let d = b - a;
