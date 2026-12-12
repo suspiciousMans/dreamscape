@@ -1538,6 +1538,10 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            // Debug: DREAMSCAPE_LINK=0..1 holds the touch-to-link ring that full, for screenshots.
+            if let (Some(v), Some(sim)) = (std::env::var("DREAMSCAPE_LINK").ok().and_then(|v| v.parse::<f32>().ok()), self.flow.sim.as_mut()) {
+                sim.link_t = v.clamp(0.0, 0.99) * Sim::LINK_TIME;
+            }
             if let Some(sim) = self.flow.sim.as_ref() {
                 // The head bobs a little as you walk (not at all with reduced motion).
                 let still = self.flow.save.settings.reduced_motion || !self.flow.save.settings.head_bob || !sim.p.grounded || !sim.p.moving;
@@ -1602,6 +1606,7 @@ impl Game for Dreamscape {
                             self.cam.shake = self.flow.save.settings.shake;
                         }
                     }
+                    Ev::Linked => self.flash = 0.8,
                     Ev::BossLunge | Ev::BossDown => {
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = 0.7 * self.flow.save.settings.shake;

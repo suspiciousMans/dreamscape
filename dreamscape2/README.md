@@ -23,6 +23,12 @@ Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev lib
 WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
 Shift/E and X/Y abilities, mouse / arrows / right stick to look (always first person), Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
 
+## Comfort and touch to link
+Settings has FIELD OF VIEW (60 to 110), HEAD BOB, SCREEN SHAKE, CROSSHAIR (off, dot, cross) and COLOUR-SAFE MARKERS
+(exits in sky blue, orange and white). Touch to link, after LSD Dream Emulator: walk into any wall and keep leaning for
+a moment; a ring fills and the dream takes you somewhere far off in it, or, once you hold its shard, through a door you
+did not pick. Not in nightmares. Debug: `DREAMSCAPE_LINK=0..1` holds the ring.
+
 ## Lucidity, postcards, journal
 Lucidity replaces hearts: fear drains it (hits, nightmares, the dark), noticing raises it (notes, landmarks, H to look at
 your hands). Above 80% you can jump once more in mid-air; at zero you wake up and the night is written in the morning

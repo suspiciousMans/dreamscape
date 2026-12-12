@@ -236,6 +236,21 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
     let centre_x = m.w * 0.5;
+    // Touch to link: a ring fills while you lean into the scenery.
+    let lf = sim.link_fill();
+    if lf > 0.08 {
+        let c = Pos2::new(centre_x, m.h * 0.5);
+        let r = 26.0 * u;
+        let n = 40;
+        let end = (n as f32 * lf) as usize;
+        let pts: Vec<Pos2> = (0..=end).map(|i| {
+            let ang = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
+            c + Vec2::new(ang.cos(), ang.sin()) * r
+        }).collect();
+        p.circle_stroke(c, r, Stroke::new(1.0 * u, a(PAPER, 0.15 * lf)));
+        p.add(egui::Shape::line(pts, Stroke::new(3.5 * u, a(CYAN, 0.5 + 0.5 * lf))));
+        text(p, c + Vec2::new(0.0, r + 10.0 * u), Align2::CENTER_TOP, if sim.shard_taken { "the wall gives... somewhere new" } else { "the wall gives..." }, 14.0 * u, a(PAPER, 0.7 * lf));
+    }
     // Settings > CROSSHAIR: a dot or a small cross where you look, for players who feel unmoored without one.
     match f.save.settings.crosshair {
         1 => {
