@@ -29,6 +29,8 @@ pub struct Camera {
     pub fov: f32,
     /// The head's bob as you walk, so the eyes feel carried.
     pub bob: f32,
+    /// The field of view the player picked in settings (photo mode and flashbacks set `fov` themselves).
+    pub base_fov: f32,
 }
 
 /// The dreamer's eye height, and a small dreamer's.
@@ -40,7 +42,7 @@ pub const PITCH_LIMIT: f32 = 1.35;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0 }
+        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0, base_fov: FOV }
     }
 
     /// Turn and tilt the head, within limits.
@@ -60,7 +62,7 @@ impl Camera {
         let h = if tiny { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
         self.pos = p + Vec3::Y * (h + self.bob);
         self.target = self.pos + self.look_dir() * 6.0;
-        self.fov = FOV;
+        self.fov = self.base_fov;
     }
 
     /// Where the camera faces, flat on the ground.
@@ -82,6 +84,17 @@ impl Camera {
 /// Errand marks and the sign over someone with an errand.
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
+/// The same three exits for colour-blind eyes: sky blue, orange and white differ in brightness as well as hue.
+pub const EXIT_COLORS_SAFE: [[f32; 3]; 3] = [[0.35, 0.7, 1.0], [1.0, 0.55, 0.0], [0.97, 0.97, 0.97]];
+static COLOR_SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings > COLOUR-SAFE MARKERS turns this on.
+pub fn set_color_safe(on: bool) {
+    COLOR_SAFE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// The colour of exit `i`, honouring the colour-safe setting.
+pub fn exit_color(i: usize) -> [f32; 3] {
+    if COLOR_SAFE.load(std::sync::atomic::Ordering::Relaxed) { EXIT_COLORS_SAFE[i % 3] } else { EXIT_COLORS[i % 3] }
+}
 
 /// How far each kind of giant's face is above its root (in its own scale).
 const FACE: [f32; 5] = [-14.0, -22.0, -21.0, -19.5, -4.0];
@@ -2095,7 +2108,7 @@ impl Scene {
         let n_exits = sim.dream.exits.len().max(1);
         for ei in 0..if ground { n_exits } else { 0 } {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
-        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
         for k in 0..8 {

@@ -124,11 +124,18 @@ pub struct Settings {
     /// How fast the mouse and stick turn your head, 0..1, and whether up is down.
     pub look_speed: f32,
     pub invert_look: bool,
+    /// Comfort: field of view in degrees, the head's bob as you walk, how hard the screen shakes,
+    /// a dot (1) or cross (2) in the middle of the view, and exit and marker colours that stay apart for colour-blind eyes.
+    pub fov: f32,
+    pub head_bob: bool,
+    pub shake: f32,
+    pub crosshair: u8,
+    pub color_safe: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0, look_speed: 0.5, invert_look: false }
+        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0, look_speed: 0.5, invert_look: false, fov: 75.0, head_bob: true, shake: 1.0, crosshair: 0, color_safe: false }
     }
 }
 
@@ -459,6 +466,13 @@ pub fn save(path: &Path, f: &SaveFile) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_save_gets_the_default_comfort_settings() {
+        let s: Settings = ron::from_str("(music: 0.3, invert_look: true)").unwrap();
+        assert_eq!((s.music, s.invert_look), (0.3, true));
+        assert_eq!((s.fov, s.head_bob, s.shake, s.crosshair, s.color_safe), (75.0, true, 1.0, 0, false));
+    }
 
     fn finished_run() -> Run {
         let mut r = Run::new(3, false, 0, false, vec![]);

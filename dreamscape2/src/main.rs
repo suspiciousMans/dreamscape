@@ -151,6 +151,7 @@ impl Dreamscape {
             flow.save.settings.hints = false;
         }
         let settings = flow.save.settings.clone();
+        scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
             flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
@@ -752,6 +753,14 @@ impl Dreamscape {
                         }
                         10 => s.look_speed = (s.look_speed + step).clamp(0.0, 1.0),
                         11 => s.invert_look = !s.invert_look,
+                        12 => s.fov = (s.fov + 5.0 * dx).clamp(60.0, 110.0),
+                        13 => s.head_bob = !s.head_bob,
+                        14 => s.shake = (s.shake + step).clamp(0.0, 1.0),
+                        15 => s.crosshair = (s.crosshair as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(3) as u8,
+                        16 => {
+                            s.color_safe = !s.color_safe;
+                            scene::set_color_safe(s.color_safe);
+                        }
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -760,7 +769,7 @@ impl Dreamscape {
                             }
                         }
                     }
-                    if dx != 0.0 || f.cursor < 12 {
+                    if dx != 0.0 || f.cursor < rows - 1 {
                         f.sfx.push(Sfx::Select);
                     }
                 }
@@ -1344,6 +1353,7 @@ impl Dreamscape {
     fn apply_settings(&mut self, gl: &glow::Context) {
         let s = self.flow.save.settings.clone();
         self.audio.set_volumes(s.music, s.sfx);
+        scene::set_color_safe(s.color_safe);
         if let Some(r) = self.renderer.as_mut() {
             if (s.res_scale - self.res_applied).abs() > 1e-3 {
                 r.set_resolution_scale(s.res_scale);
@@ -1385,6 +1395,7 @@ impl Game for Dreamscape {
         let dt = if shot { 1.0 / 30.0 } else { real_dt.min(0.1) };
         self.wall += dt;
         self.frame += 1;
+        self.cam.base_fov = self.flow.save.settings.fov.clamp(60.0, 110.0);
         self.flash = (self.flash - dt * 2.5).max(0.0);
         if let Some(c) = Some(&mut self.cam) {
             c.shake = (c.shake - dt * 3.0).max(0.0);
@@ -1529,7 +1540,7 @@ impl Game for Dreamscape {
             self.flow.update_play(&inp, dt);
             if let Some(sim) = self.flow.sim.as_ref() {
                 // The head bobs a little as you walk (not at all with reduced motion).
-                let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
+                let still = self.flow.save.settings.reduced_motion || !self.flow.save.settings.head_bob || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
                 self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
@@ -1588,12 +1599,12 @@ impl Game for Dreamscape {
                     Ev::Hit | Ev::Woke => {
                         self.flash = 1.0;
                         if !self.flow.save.settings.reduced_motion {
-                            self.cam.shake = 1.0;
+                            self.cam.shake = self.flow.save.settings.shake;
                         }
                     }
                     Ev::BossLunge | Ev::BossDown => {
                         if !self.flow.save.settings.reduced_motion {
-                            self.cam.shake = 0.7;
+                            self.cam.shake = 0.7 * self.flow.save.settings.shake;
                         }
                     }
                     _ => {}

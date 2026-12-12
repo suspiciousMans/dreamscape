@@ -236,6 +236,22 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
     let centre_x = m.w * 0.5;
+    // Settings > CROSSHAIR: a dot or a small cross where you look, for players who feel unmoored without one.
+    match f.save.settings.crosshair {
+        1 => {
+            p.circle_filled(Pos2::new(centre_x, m.h * 0.5), 2.2 * u, a(PAPER, 0.85));
+            p.circle_stroke(Pos2::new(centre_x, m.h * 0.5), 2.2 * u, Stroke::new(1.0 * u, a(Color32::BLACK, 0.5)));
+        }
+        2 => {
+            let c = Pos2::new(centre_x, m.h * 0.5);
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let d = Vec2::new(dx, dy);
+                p.line_segment([c + d * 4.0 * u, c + d * 11.0 * u], Stroke::new(3.0 * u, a(Color32::BLACK, 0.45)));
+                p.line_segment([c + d * 4.0 * u, c + d * 11.0 * u], Stroke::new(1.5 * u, a(PAPER, 0.9)));
+            }
+        }
+        _ => {}
+    }
     let intro = ((4.0 - f.dream_clock) / 0.8).clamp(0.0, 1.0).min((f.dream_clock / 0.4).clamp(0.0, 1.0));
     if f.show_list {
         let rows = objective_rows(sim, ink);
@@ -293,7 +309,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         if d < 11.0 && !sim.dream.nightmare && !sim.final_room {
             let e = sim.dream.exits[i];
             let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
-            let col = crate::scene::EXIT_COLORS[i % 3];
+            let col = crate::scene::exit_color(i);
             let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 250.0 * u), Vec2::new(520.0 * u, 54.0 * u));
             p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.8));
             p.rect_stroke(r, 4.0, Stroke::new(2.0 * u, rgb(col)));
@@ -1269,6 +1285,11 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)]), enabled: true },
         Row { label: "LOOK SPEED".into(), value: pct(s.look_speed), enabled: true },
         Row { label: "INVERT LOOK".into(), value: onoff(s.invert_look), enabled: true },
+        Row { label: "FIELD OF VIEW".into(), value: format!("< {:.0}° >", s.fov), enabled: true },
+        Row { label: "HEAD BOB".into(), value: onoff(s.head_bob), enabled: true },
+        Row { label: "SCREEN SHAKE".into(), value: pct(s.shake), enabled: true },
+        Row { label: "CROSSHAIR".into(), value: format!("< {} >", ["OFF", "DOT", "CROSS"][(s.crosshair as usize).min(2)]), enabled: true },
+        Row { label: "COLOUR-SAFE MARKERS".into(), value: onoff(s.color_safe), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }
@@ -1276,7 +1297,10 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
 pub fn draw_settings(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     frame_title(p, m, "SETTINGS", "", f);
-    rows(p, Pos2::new(120.0 * u, 140.0 * u), m.w - 240.0 * u, &settings_rows(&f.save.settings), f.cursor, 32.0 * u, ink(f), t);
+    let r = settings_rows(&f.save.settings);
+    // Shrink the text so every row fits above the footer, however many settings there are.
+    let size = (32.0 * u).min((m.h - 140.0 * u - 56.0 * u) / (r.len() as f32 * 1.35));
+    rows(p, Pos2::new(120.0 * u, 130.0 * u), m.w - 240.0 * u, &r, f.cursor, size, ink(f), t);
 }
 
 pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
@@ -1638,7 +1662,7 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     for (i, e) in sim.dream.exits.iter().enumerate() {
         if seen(e.pos) || i == 0 && sim.shard_taken {
             if edge(pt(e.pos)) < 0.95 {
-                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::EXIT_COLORS[i % 3])));
+                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::exit_color(i))));
             }
         }
     }
