@@ -9,6 +9,7 @@ mod cine;
 mod cards;
 mod deck;
 mod dream;
+mod effects;
 mod eye;
 mod tutorial;
 mod flow;
@@ -1464,7 +1465,7 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
             // The dream stays behind the page and the talk.
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                self.cam.eyes(sim.p.pos, sim.tiny());
             }
         }
         if playing {
@@ -1476,6 +1477,9 @@ impl Game for Dreamscape {
             let photo_now = self.photo_at.map_or(false, |f| self.frame == f);
             if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
+            }
+            if ctx.input.just_pressed(K::G) || ctx.input.controller_just_pressed(Pad::DPadLeft) {
+                self.flow.cycle_effect();
             }
             self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();
             if self.snap_cam {
@@ -1557,7 +1561,7 @@ impl Game for Dreamscape {
                 let still = self.flow.save.settings.reduced_motion || !self.flow.save.settings.head_bob || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                self.cam.eyes(sim.p.pos, sim.tiny());
                 self.snap_cam = false;
             }
         } else {
@@ -1709,7 +1713,7 @@ impl Game for Dreamscape {
         // Photo mode and flashbacks take the camera.
         match (self.flow.screen, self.flow.sim.as_ref()) {
             (Screen::Photo, Some(sim)) => {
-                let tiny = sim.mods.has_twist(Twist::Tiny);
+                let tiny = sim.tiny();
                 let eye = sim.p.pos + Vec3::Y * if tiny { scene::EYE_HEIGHT_TINY } else { scene::EYE_HEIGHT };
                 let (pos, target) = self.flow.photo.camera(eye);
                 self.cam.fov = self.flow.photo.fov;

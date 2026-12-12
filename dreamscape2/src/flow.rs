@@ -379,6 +379,7 @@ impl Flow {
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        sim.effect = self.save.worn.filter(|e| self.save.effects.contains(e));
         if let Some(d) = self.deck.as_mut() {
             d.draw_to_fill(crate::deck::HAND_SIZE);
             sim.mods.deck_mode = true;
@@ -423,6 +424,16 @@ impl Flow {
             let avoid: Vec<crate::dream::Pos> = sim.note_at.into_iter().collect();
             sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, std::env::var("DREAMSCAPE_PACKET").is_ok());
             sim.packet_taken = false;
+            // An effect hidden in the far corner of its own dream, until you have it.
+            if let Some(e) = crate::effects::hidden_here(sim.dream.theme, &self.save.effects) {
+                let mut avoid = avoid.clone();
+                avoid.extend(sim.packet_at);
+                sim.effect_at = crate::effects::spot(&sim.dream, &avoid).map(|c| (e, c));
+                // Debug: DREAMSCAPE_EFFECT_NEAR=1 lays it a few steps from where you wake.
+                if std::env::var("DREAMSCAPE_EFFECT_NEAR").is_ok() {
+                    sim.effect_at = crate::packs::packet_spot(&sim.dream, &avoid, true).map(|c| (e, c));
+                }
+            }
             // Pieces of your place, and now and then the shadow, more as the acts go on.
             sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
             sim.place_coh = crate::place::coherence(act);
@@ -843,6 +854,14 @@ impl Flow {
                     self.persist();
                     self.toast("YOU KNOW THE WAY NOW", "The eye will keep watching.", 3.0);
                 }
+            }
+            if let Ev::Effect(e) = ev {
+                if !self.save.effects.contains(&e) {
+                    self.save.effects.push(e);
+                }
+                self.save.worn = Some(e);
+                self.toast(format!("AN EFFECT: {}", e.name()), format!("{} · G to change what you wear", e.line()), 5.0);
+                continue;
             }
             let run = self.run.as_mut().unwrap();
             if matches!(ev, Ev::Befriend | Ev::Gift(_) | Ev::Note) {
@@ -1810,6 +1829,22 @@ impl Flow {
             return 1.0e6;
         }
         self.debug_open_t.unwrap_or(self.screen_t)
+    }
+
+    /// G: wear the next effect you have found, or none.
+    pub fn cycle_effect(&mut self) {
+        if self.save.effects.is_empty() {
+            return;
+        }
+        let next = crate::effects::cycle(&self.save.effects, self.save.worn);
+        self.save.worn = next;
+        if let Some(sim) = self.sim.as_mut() {
+            sim.effect = next;
+        }
+        match next {
+            Some(e) => self.toast(e.name(), e.line(), 2.0),
+            None => self.toast("JUST YOU", "no effect", 1.5),
+        }
     }
 
     /// A packet picked up in a dream; past the carry limit it is left where it lay.

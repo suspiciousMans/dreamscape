@@ -419,6 +419,11 @@ pub struct SaveFile {
     /// Cards that are not dreams (keepsakes, beings, places...): kept apart from the
     /// deck and used from the Basement.
     pub collection: Vec<crate::packs::Extra>,
+    /// Effects found (in the order found) and the one worn (see effects.rs).
+    #[serde(default)]
+    pub effects: Vec<crate::effects::Effect>,
+    #[serde(default)]
+    pub worn: Option<crate::effects::Effect>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

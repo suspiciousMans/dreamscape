@@ -249,6 +249,8 @@ pub enum Ev {
     ShadowTalk,
     /// You spoke to another dreamer standing in this dream.
     Meet(u32),
+    /// You found an effect hidden in this dream.
+    Effect(crate::effects::Effect),
     /// You leaned into the scenery long enough and it took you somewhere else (the dream "links").
     Linked,
 }
@@ -542,6 +544,10 @@ pub struct Sim {
     pub packet_taken: bool,
     /// Seconds before a packet you could not carry can be touched again.
     pub packet_refused: f32,
+    /// The effect you are wearing, and one hidden in this dream (with whether you have it yet).
+    pub effect: Option<crate::effects::Effect>,
+    pub effect_at: Option<(crate::effects::Effect, Pos)>,
+    pub effect_taken: bool,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -666,7 +672,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -707,7 +713,7 @@ impl Sim {
         if self.turn_is(crate::turns::TurnKind::Blackout) {
             k *= 0.55;
         }
-        self.mods.sight * k * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+        self.mods.sight * k * self.effect.map_or(1.0, |e| e.sight()) * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
     }
     /// The shard stays sealed until every piece is found.
     pub fn shard_sealed(&self) -> bool {
@@ -1719,6 +1725,7 @@ impl Sim {
         let dread = if calmed { 0.0 } else { crate::lucid::dread_of(near, if nightmare { 9.0 } else { 6.0 }) };
         let dark = self.turn_is(crate::turns::TurnKind::Blackout) || (self.dream.theme.spec().feature == Feature::Lanterns && self.sight() < self.mods.sight * 0.8);
         let moving = self.p.moving;
+        let dark = dark && self.effect != Some(crate::effects::Effect::Lamp);
         self.p.lucid.tick(dt, moving, dread, dark, nightmare);
         self.check_zero();
         if self.p.lucid.tick_hands(dt, moving) {
@@ -1856,7 +1863,10 @@ impl Sim {
         }
         let mut speed = BASE_SPEED * self.mods.speed;
         let mut mul = if self.haste_t > 0.0 { 1.5 } else { 1.0 };
-        if self.mods.has_twist(Twist::Flooded) {
+        if self.p.grounded {
+            mul *= self.effect.map_or(1.0, |e| e.speed());
+        }
+        if self.mods.has_twist(Twist::Flooded) && self.effect != Some(crate::effects::Effect::Frog) {
             mul *= 0.7;
         }
         let ci = self.cell_idx(cur.0, cur.1);
@@ -1952,7 +1962,7 @@ impl Sim {
             let can_ground = was_grounded || self.p.coyote > 0.0;
             let air = self.p.float_t > 0.0 || self.p.jumps_left > 0;
             if can_ground {
-                self.p.vy = JUMP_V * self.mods.jump;
+                self.p.vy = JUMP_V * self.mods.jump * self.effect.map_or(1.0, |e| e.jump());
                 self.p.grounded = false;
                 self.p.coyote = 0.0;
                 self.events.push(Ev::Jump);
@@ -1974,6 +1984,10 @@ impl Sim {
             g *= 0.3;
         }
         self.p.vy -= g * dt;
+        // The umbrella: never fall faster than a drift.
+        if self.effect == Some(crate::effects::Effect::Umbrella) && !self.p.grounded {
+            self.p.vy = self.p.vy.max(-3.5);
+        }
         let prev_y = self.p.pos.y;
         self.p.pos.y += self.p.vy * dt;
         // Landing: at the floor, or crossing it this frame (a long fall is fast).
@@ -3062,6 +3076,11 @@ impl Sim {
         self.events.push(Ev::Teleported);
     }
 
+    /// Seen from a small dreamer's height (the Tiny twist, or the Small effect).
+    pub fn tiny(&self) -> bool {
+        self.mods.has_twist(Twist::Tiny) || self.effect == Some(crate::effects::Effect::Small)
+    }
+
     pub fn teleport_player(&mut self) {
         let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
         let mut options = vec![];
@@ -3243,6 +3262,13 @@ impl Sim {
                 self.note_taken = true;
                 self.p.lucid.notice(0.3);
                 self.events.push(Ev::Note);
+            }
+        }
+        if let (Some((e, c)), false) = (self.effect_at, self.effect_taken) {
+            if ground && self.plane == 0 && near(c, 1.3) {
+                self.effect_taken = true;
+                self.effect = Some(e);
+                self.events.push(Ev::Effect(e));
             }
         }
         self.packet_refused = (self.packet_refused - dt).max(0.0);

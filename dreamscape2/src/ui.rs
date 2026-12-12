@@ -236,6 +236,11 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
     let centre_x = m.w * 0.5;
+    // The effect you wear, small, bottom left above the action pills.
+    if let Some(e) = sim.effect {
+        diamond(p, Pos2::new(28.0 * u, m.h - 64.0 * u), 5.0 * u, rgb(e.color()), None);
+        text(p, Pos2::new(40.0 * u, m.h - 64.0 * u), Align2::LEFT_CENTER, &format!("{}  ·  G", e.name()), 13.0 * u, a(rgb(e.color()), 0.85));
+    }
     // Touch to link: a ring fills while you lean into the scenery.
     let lf = sim.link_fill();
     if lf > 0.08 {

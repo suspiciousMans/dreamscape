@@ -2251,6 +2251,16 @@ impl Scene {
                 g.set_fog_cap(gl, 1.0);
             }
         }
+        // A hidden effect: a small glowing egg in a corner, with a knot turning around it. No beam: it is meant to be found.
+        if let (Some((e, c)), false) = (sim.effect_at, sim.effect_taken) {
+            if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
+                let col = e.color();
+                let bob = 0.12 * (t * 1.4).sin();
+                let p = at(c, 0.8 + bob);
+                g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(0.42, 0.58, 0.42)), &Look::glow(col, 1.4));
+                g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(0.95), t * 0.7, 0.5, t * 0.3), &Look::glow(mix(col, [1.0, 1.0, 1.0], 0.4), 0.8));
+            }
+        }
         // A sealed card packet: a foil wrapper turning slowly, the dream's colour, with a thin beam.
         if let (Some(c), false) = (sim.packet_at, sim.packet_taken) {
             if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
