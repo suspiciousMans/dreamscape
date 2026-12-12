@@ -1414,6 +1414,7 @@ impl Scene {
     /// Characters, wildlife and the lost keepsake.
     fn draw_beings(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         use crate::beings::{CritterKind, NpcKind};
+        use crate::blend::Part;
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
         let me = sim.p.pos;
@@ -1433,19 +1434,19 @@ impl Scene {
             match n.kind {
                 NpcKind::Keeper => {
                     // Tall, robed, a lantern of rings held out before it.
-                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(1.4, 3.0 * breathe, 1.4), f, 0.0, 0.0), &Look::flat(robe));
-                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 3.25, Vec3::new(0.7, 0.9, 0.7), f, 0.0, 0.0), &Look::flat([0.85, 0.82, 0.75]));
+                    // A hooded robe and a long pale mask (sculpted in Blender).
+                    g.draw(gl, Mesh::Blend(Part::KeeperRobe), &xform_rot(p, Vec3::new(1.0, breathe, 1.0), f, 0.0, 0.0), &Look::flat(robe));
+                    g.draw(gl, Mesh::Blend(Part::KeeperMask), &xform_rot(p + Vec3::Y * 3.2 * breathe + fwd * 0.08, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.85, 0.82, 0.75]));
                     g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 3.9, Vec3::new(1.0, 1.0, 0.25), t * 0.4, half, 0.0), &Look::glow([1.0, 0.9, 0.6], 1.4));
                     kit.limb(Mesh::Cylinder, p + Vec3::Y * 2.3 + side * 0.4, p + Vec3::Y * 2.0 + fwd * 1.1 + side * 0.5, 0.08, &Look::flat(robe));
                     kit.orrery(p + Vec3::Y * 1.6 + fwd * 1.2 + side * 0.5, 0.35, t, [1.0, 0.85, 0.5], [1.0, 0.95, 0.8], 1.2);
                     kit.limb(Mesh::Cylinder, p + Vec3::Y * 3.6 - side * 0.6, p - side * 0.7, 0.06, &Look::flat([0.4, 0.3, 0.2]));
                 }
                 NpcKind::Cartographer => {
-                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.1, Vec3::new(1.2, 2.2 * breathe, 1.2), f, 0.0, 0.0), &Look::flat(mix(robe, [0.35, 0.28, 0.18], 0.6)));
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.45, Vec3::splat(0.6)), &Look::flat([0.85, 0.8, 0.7]));
-                    // A wide hat and a magnifying ring for an eye.
-                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 2.8, Vec3::new(1.6, 0.08, 1.6)), &Look::flat([0.3, 0.22, 0.15]));
-                    g.draw(gl, Mesh::Cone, &xform(p + Vec3::Y * 3.15, Vec3::new(0.7, 0.7, 0.7)), &Look::flat([0.3, 0.22, 0.15]));
+                    g.draw(gl, Mesh::Blend(Part::CartoCoat), &xform_rot(p, Vec3::new(1.0, breathe, 1.0), f, 0.0, 0.0), &Look::flat(mix(robe, [0.35, 0.28, 0.18], 0.6)));
+                    g.draw(gl, Mesh::Blend(Part::CartoHead), &xform_rot(p + Vec3::Y * 2.45, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.85, 0.8, 0.7]));
+                    // A wide floppy hat and a magnifying ring for an eye.
+                    g.draw(gl, Mesh::Blend(Part::CartoHat), &xform_rot(p + Vec3::Y * 2.72, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.3, 0.22, 0.15]));
                     g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 2.5 + fwd * 0.3, Vec3::new(0.45, 0.45, 0.3), f, 0.0, 0.0), &Look::glow([0.9, 0.95, 1.0], 1.0));
                     // Maps orbiting like moths.
                     for k in 0..5 {
@@ -1458,8 +1459,8 @@ impl Scene {
                     // Small, hunched, see-through; one hand reaching.
                     g.set_blend(gl, true);
                     let sob = 0.04 * (t * 7.0).sin().abs();
-                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * 0.7, Vec3::new(0.9, 1.3 + sob, 0.8), f, 0.25, 0.0), &Look::glow([0.75, 0.85, 1.0], 0.6).alpha(0.55));
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.45 + fwd * 0.2, Vec3::splat(0.6)), &Look::glow([0.8, 0.9, 1.0], 0.7).alpha(0.6));
+                    g.draw(gl, Mesh::Blend(Part::LostBody), &xform_rot(p, Vec3::new(1.0, 1.0 + sob, 1.0), f, 0.0, 0.0), &Look::glow([0.75, 0.85, 1.0], 0.6).alpha(0.55));
+                    g.draw(gl, Mesh::Blend(Part::LostHead), &xform_rot(p + Vec3::Y * 1.45 + fwd * 0.2, Vec3::ONE, f, 0.0, 0.0), &Look::glow([0.8, 0.9, 1.0], 0.7).alpha(0.6));
                     g.set_blend(gl, false);
                     for s in [-1.0f32, 1.0] {
                         g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.5 + fwd * 0.48 + side * 0.13 * s, Vec3::splat(0.08)), &Look::flat([0.05, 0.05, 0.1]));
@@ -1472,8 +1473,8 @@ impl Scene {
                     // Lying on the air, a blanket of rings, letters rising.
                     let bob = 0.15 * (t * 0.8).sin();
                     let body = p + Vec3::Y * (1.2 + bob);
-                    g.draw(gl, Mesh::Sphere, &xform_rot(body, Vec3::new(0.8, 0.6, 2.2), f, 0.0, 0.0), &Look::flat(mix(spec.accent, [0.9, 0.85, 0.95], 0.6)));
-                    g.draw(gl, Mesh::Sphere, &xform(body + fwd * 1.2 + Vec3::Y * 0.2, Vec3::splat(0.5)), &Look::flat([0.88, 0.8, 0.72]));
+                    g.draw(gl, Mesh::Blend(Part::SleeperBody), &xform_rot(body, Vec3::ONE, f, 0.0, 0.0), &Look::flat(mix(spec.accent, [0.9, 0.85, 0.95], 0.6)));
+                    g.draw(gl, Mesh::Blend(Part::SleeperHead), &xform_rot(body + fwd * 1.2 + Vec3::Y * 0.2, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.88, 0.8, 0.72]));
                     for k in 0..3 {
                         g.draw(gl, Mesh::Torus, &xform_rot(body - fwd * (0.5 * k as f32 - 0.4), Vec3::new(1.4, 1.1, 0.3), f, 0.0, 0.0), &Look::glow(spec.accent, 0.5));
                     }
@@ -1484,8 +1485,8 @@ impl Scene {
                 }
                 NpcKind::Ferryman => {
                     // Hooded, very tall, with a long pole and a ribbon of the other side.
-                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.8, Vec3::new(1.2, 3.6, 1.2), f, 0.0, 0.0), &Look::flat([0.12, 0.1, 0.16]));
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 3.4 + fwd * 0.1, Vec3::new(0.7, 0.8, 0.7)), &Look::flat([0.08, 0.06, 0.1]));
+                    g.draw(gl, Mesh::Blend(Part::FerryRobe), &xform_rot(p, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.12, 0.1, 0.16]));
+                    g.draw(gl, Mesh::Blend(Part::FerryHood), &xform_rot(p + Vec3::Y * 3.4 + fwd * 0.1, Vec3::ONE, f, 0.0, 0.0), &Look::flat([0.08, 0.06, 0.1]));
                     for s in [-1.0f32, 1.0] {
                         g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 3.45 + fwd * 0.42 + side * 0.15 * s, Vec3::splat(0.07)), &Look::glow([0.6, 1.0, 0.9], 2.0));
                     }
@@ -1538,7 +1539,7 @@ impl Scene {
                 CritterKind::Wisp => {
                     let at = p + Vec3::Y * (1.3 + 0.3 * (ph * 2.0).sin());
                     let col = mix(spec.accent, [1.0, 1.0, 0.9], 0.4 + warm);
-                    g.draw(gl, Mesh::Gem, &xform_rot(at, Vec3::splat(0.35), ph * 2.0, ph, 0.0), &Look::glow(col, 1.8));
+                    g.draw(gl, Mesh::Blend(Part::WispFlame), &xform_rot(at, Vec3::splat(0.6), f + 0.3 * (ph * 2.0).sin(), 0.0, 0.15 * (ph * 3.0).sin()), &Look::glow(col, 1.8));
                     for k in 1..4 {
                         let back = at - fwd * 0.3 * k as f32 + Vec3::Y * 0.1 * (ph * 3.0 - k as f32).sin();
                         g.draw(gl, Mesh::Sphere, &xform(back, Vec3::splat(0.16 / k as f32 + 0.04)), &Look::glow(col, 1.4));
@@ -1549,9 +1550,8 @@ impl Scene {
                     let sq = if c.moving { 1.0 + 0.15 * (ph * 18.0).cos() } else { 1.0 };
                     let at = p + Vec3::Y * (0.4 + hop);
                     let col = mix(spec.accent, [1.0, 0.95, 0.9], 0.5);
-                    g.draw(gl, Mesh::Sphere, &xform_rot(at, Vec3::new(0.75, 0.7 / sq, 0.8) * sq, f, 0.0, 0.0), &Look::glow(col, 0.3 + warm));
+                    g.draw(gl, Mesh::Blend(Part::HopperBody), &xform_rot(at, Vec3::new(sq, 1.0, sq), f, 0.0, 0.0), &Look::glow(col, 0.3 + warm));
                     for s in [-1.0f32, 1.0] {
-                        g.draw(gl, Mesh::Cone, &xform_rot(at + Vec3::Y * 0.45 + side * 0.18 * s, Vec3::new(0.14, 0.6, 0.14), f, -0.3, 0.3 * s), &Look::flat(col));
                         g.draw(gl, Mesh::Sphere, &xform(at + fwd * 0.33 + side * 0.13 * s + Vec3::Y * 0.1, Vec3::splat(0.06)), &Look::flat([0.05, 0.05, 0.08]));
                     }
                 }
@@ -1559,7 +1559,7 @@ impl Scene {
                     // Long-legged and slow, a neck like a question mark, a gem for a head.
                     let col = mix(scale3(spec.wall, 0.8), [0.85, 0.8, 0.7], 0.3);
                     let body = p + Vec3::Y * 2.2;
-                    g.draw(gl, Mesh::Sphere, &xform_rot(body, Vec3::new(1.2, 0.9, 2.0), f, 0.0, 0.0), &Look::flat(col));
+                    g.draw(gl, Mesh::Blend(Part::GrazerBody), &xform_rot(body, Vec3::ONE, f, 0.0, 0.0), &Look::flat(col));
                     for (k, (fx, sx)) in [(0.6f32, -1.0f32), (0.6, 1.0), (-0.6, -1.0), (-0.6, 1.0)].iter().enumerate() {
                         let swing = if c.moving { 0.35 * (ph * 3.0 + k as f32 * std::f32::consts::PI * 0.5).sin() } else { 0.0 };
                         let hip = body + fwd * *fx + side * 0.4 * sx - Vec3::Y * 0.3;
@@ -1569,7 +1569,7 @@ impl Scene {
                     let neck0 = body + fwd * 0.8 + Vec3::Y * 0.3;
                     let head = body + fwd * 1.6 + Vec3::Y * (1.5 + 0.1 * (ph * 0.7).sin());
                     kit.limb(Mesh::Cylinder, neck0, head, 0.12, &Look::flat(col));
-                    g.draw(gl, Mesh::Gem, &xform_rot(head + fwd * 0.2, Vec3::new(0.45, 0.4, 0.7), f, 0.3, 0.0), &Look::glow(spec.accent, 0.5 + warm));
+                    g.draw(gl, Mesh::Blend(Part::GrazerHead), &xform_rot(head + fwd * 0.2, Vec3::splat(1.3), f, 0.3, 0.0), &Look::glow(mix(col, spec.accent, 0.5), 0.3 + warm));
                     g.draw(gl, Mesh::Torus, &xform_rot(body + Vec3::Y * 0.9, Vec3::new(1.1, 1.1, 0.2), ph * 0.5, half, 0.0), &Look::glow(spec.accent, 0.6));
                 }
                 CritterKind::Flutter => {
@@ -1580,16 +1580,15 @@ impl Scene {
                         let o = Vec3::new(a.cos() * 0.6, 0.2 * (a * 2.0).sin(), a.sin() * 0.6);
                         let flap = (ph * 22.0 + k as f32).sin() * 0.7;
                         for s in [-1.0f32, 1.0] {
-                            g.draw(gl, Mesh::Cube, &xform_rot(at + o, Vec3::new(0.32, 0.02, 0.22), -a, 0.0, flap * s), &Look::glow([0.95, 0.93, 0.88], 0.3 + warm));
+                            g.draw(gl, Mesh::Blend(Part::FlutterWing), &xform_rot(at + o, Vec3::new(s, 1.0, 1.0), -a, 0.0, flap * s), &Look::glow([0.95, 0.93, 0.88], 0.3 + warm));
                         }
                     }
                 }
                 CritterKind::Crawler => {
                     let col = mix(spec.accent, spec.floor, 0.4);
                     let stretch = if c.moving { 1.0 + 0.15 * (ph * 4.0).sin() } else { 1.0 };
-                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * 0.2, Vec3::new(0.45, 0.3, 1.2 * stretch), f, 0.0, 0.0), &Look::flat(scale3(col, 0.8)));
-                    g.draw(gl, Mesh::Helix, &xform_rot(p + Vec3::Y * 0.75 - fwd * 0.1, Vec3::new(0.9, 0.8, 0.9), f + ph * 0.2, half, 0.0), &Look::glow(col, 0.5 + warm));
-                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 0.75 - fwd * 0.1, Vec3::splat(0.45), f, 0.0, 0.0), &Look::flat(scale3(col, 0.6)));
+                    g.draw(gl, Mesh::Blend(Part::CrawlerBody), &xform_rot(p + Vec3::Y * 0.2, Vec3::new(1.0, 1.0, stretch), f, 0.0, 0.0), &Look::flat(scale3(col, 0.8)));
+                    g.draw(gl, Mesh::Blend(Part::CrawlerShell), &xform_rot(p + Vec3::Y * 0.62 - fwd * 0.1, Vec3::splat(1.1), f, 0.0, 0.0), &Look::glow(col, 0.3 + warm));
                     for s in [-1.0f32, 1.0] {
                         kit.limb(Mesh::Cylinder, p + Vec3::Y * 0.3 + fwd * 0.5, p + Vec3::Y * 0.8 + fwd * 0.75 + side * 0.15 * s, 0.03, &Look::flat(scale3(col, 0.8)));
                         g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.82 + fwd * 0.77 + side * 0.15 * s, Vec3::splat(0.07)), &Look::glow([1.0, 1.0, 0.9], 1.4));
@@ -1605,6 +1604,7 @@ impl Scene {
     /// The giants: huge, slow shapes out past the edge of the dream, half sunk in the fog
     /// of the abyss. They never come closer, but their eyes follow you.
     fn draw_colossi(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, cam_pos: Vec3, cam_look: Vec3) {
+        use crate::blend::Part;
         use crate::models::{curl, twitch, wave, Basis, Colossus, Kit};
         use std::f32::consts::PI;
         let g = &self.gfx;
@@ -1744,7 +1744,7 @@ impl Scene {
                         s * (0.5 + 4.2 * (1.0 - u).powf(1.3) * if k == 0 { 0.8 } else { 1.0 })
                     };
                     for k in 0..segs - 1 {
-                        c.bone(pts[k], pts[k + 1], girth(k), &skin);
+                        c.segment(Mesh::Blend(Part::LevSegment), pts[k], pts[k + 1], girth(k), &skin);
                         // Bony spines down the back, raked backwards.
                         if k % 2 == 1 && k < segs - 4 {
                             let up = pts[k] + Vec3::Y * girth(k) * 0.8;
@@ -1773,29 +1773,23 @@ impl Scene {
                     let tw = twitch(t, 5.0, seed);
                     let hb = Basis::facing(look, 0.15 * (t * 0.2).sin() + 0.25 * tw);
                     let head = pts[0];
-                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 0.8 * hs, 2.0 * hs), Vec3::new(11.0, 9.0, 15.0) * hs, &skin);
-                    // The upper jaw: a long narrow snout ending in a hook.
+                    // The skull, sculpted in Blender: a long snout ending in a hook, sockets
+                    // for its eyes, a crest of spines and a row of needles for teeth.
+                    c.part(Mesh::Blend(Part::LevSkull), &hb, head, Vec3::splat(hs), &skin);
+                    c.part(Mesh::Blend(Part::LevTeeth), &hb, head, Vec3::splat(hs), &bones);
                     let snout0 = hb.p(head, 0.0, 0.2 * hs, 7.0 * hs);
-                    let snout1 = hb.p(head, 0.0, -2.2 * hs, 16.0 * hs);
-                    c.kit.limb(Mesh::Cone, snout0, snout1, 3.6 * hs, &skin);
                     // The jaw hangs open, and now and then snaps shut.
                     let snap = (twitch(t, 4.0, seed + 2.0)).abs();
                     let gape = (0.7 + 0.25 * (t * 0.25 + a0).sin()) * (1.0 - snap.min(1.0));
                     let hinge = hb.p(head, 0.0, -2.6 * hs, 3.0 * hs);
                     let jd = (hb.f * gape.cos() - hb.u * gape.sin()).normalize();
-                    let jaw_end = hinge + jd * 14.0 * hs;
-                    c.kit.limb(Mesh::Cone, hinge, jaw_end, 2.8 * hs, &skin);
+                    let ud = (hb.u * gape.cos() + hb.f * gape.sin()).normalize();
+                    let jb = Basis::aim(jd, ud);
+                    c.part(Mesh::Blend(Part::LevJaw), &jb, hinge, Vec3::splat(hs), &skin);
+                    c.part(Mesh::Blend(Part::LevJawTeeth), &jb, hinge, Vec3::splat(hs), &bones);
                     // A dim light deep in its throat.
                     let throat = hinge.lerp(snout0, 0.5) + hb.f * 2.5 * hs;
                     c.part(Mesh::Sphere, &hb, throat, Vec3::new(3.6, 3.0 * (0.4 + gape), 4.0) * hs, &Look::glow(mix(eye, [1.0, 0.3, 0.15], 0.5), 1.1 + 0.4 * (t * 0.8).sin()));
-                    for k in 0..6 {
-                        let u = 0.2 + k as f32 * 0.13;
-                        let up_t = snout0.lerp(snout1, u) - hb.u * 1.4 * hs;
-                        c.kit.limb(Mesh::Cone, up_t, up_t - hb.u * (2.4 - u) * hs * 1.4 + hb.f * 0.3 * hs, 0.35 * hs, &bones);
-                        let lo_t = hinge.lerp(jaw_end, u) + hb.u * 0.8 * hs;
-                        let ud = (hb.u * gape.cos() + hb.f * gape.sin()).normalize();
-                        c.kit.limb(Mesh::Cone, lo_t, lo_t + ud * (2.6 - u) * hs * 1.4, 0.35 * hs, &bones);
-                    }
                     // A row of small eyes down each side of the skull, all turned on you.
                     for sd in [-1.0f32, 1.0] {
                         for k in 0..2 {
@@ -1877,10 +1871,10 @@ impl Scene {
                     c.tube(&[shoulders, n1, n2, head], 2.2 * s, 1.5 * s, false, &skin);
                     let look = (cam_pos - head).normalize_or_zero();
                     let hb = Basis::facing(bb.f.lerp(look, 0.8), 0.5 * tw + 0.2 * (t * 0.13).sin());
-                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 0.0, 2.0 * s), Vec3::new(7.5, 6.5, 9.0) * s, &skin);
+                    c.part(Mesh::Blend(Part::HollowSkull), &hb, head, Vec3::splat(s), &skin);
                     // A long thin jaw hanging slack.
                     let jaw = hb.p(head, 0.0, -2.5 * s, 3.0 * s);
-                    c.kit.limb(Mesh::Cone, jaw, jaw - hb.u * 9.0 * s + hb.f * 3.0 * s, 1.4 * s, &bones);
+                    c.part(Mesh::Blend(Part::HollowJaw), &hb, jaw, Vec3::splat(s), &bones);
                     // Eyes clustered over the face like eggs, not quite in rows.
                     let spots: [(f32, f32, f32); 7] = [(0.0, 1.4, 1.5), (-2.3, 0.7, 1.0), (2.4, 0.9, 1.1), (-1.2, -1.0, 0.8), (1.3, -0.9, 0.75), (-0.6, 3.0, 0.65), (1.8, 2.8, 0.6)];
                     for (k, (x, y, er)) in spots.iter().enumerate() {
@@ -1907,8 +1901,8 @@ impl Scene {
                     c.tube(&[pelvis, waist, chest, sc], 1.5 * s, 1.9 * s, false, &skin);
                     // A narrow ribcage and a pelvis, the waist between them far too thin.
                     let tb = Basis::aim(b.f, (sc - waist).normalize());
-                    c.part(Mesh::Sphere, &tb, chest.lerp(sc, 0.3), Vec3::new(9.0, 19.0, 7.0) * s, &skin);
-                    c.part(Mesh::Sphere, &tb, pelvis, Vec3::new(8.0, 5.0, 5.0) * s, &skin);
+                    c.part(Mesh::Blend(Part::TallRibs), &tb, chest.lerp(sc, 0.3), Vec3::splat(s), &skin);
+                    c.part(Mesh::Blend(Part::TallPelvis), &tb, pelvis, Vec3::splat(s), &skin);
                     for sd in [-1.0f32, 1.0] {
                         let hip = b.p(pelvis, sd * 3.0 * s, -1.0 * s, 0.0);
                         let knee = b.p(hip, sd * 2.5 * s, -26.0 * s, 4.0 * s);
@@ -1924,7 +1918,7 @@ impl Scene {
                     let look = (cam_pos - head).normalize_or_zero();
                     let hb = Basis::facing(b.f.lerp(look, 0.9), 0.5 + 0.6 * tw + 0.1 * (t * 0.09 + a0).sin());
                     let hc = hb.p(head, 0.0, 2.2 * s, 0.5 * s);
-                    c.part(Mesh::Sphere, &hb, hc, Vec3::new(4.6, 9.5, 5.4) * s, &skin);
+                    c.part(Mesh::Blend(Part::TallHead), &hb, hc, Vec3::splat(s), &skin);
                     c.eye(hb.p(hc, 0.0, 1.0 * s, 2.25 * s), 0.95 * s, eye, 1.6, 0.18, t, seed);
                     for sd in [-1.0f32, 1.0] {
                         // One arm hangs to its knees; the other lifts, slowly, to reach for you.
@@ -1962,13 +1956,8 @@ impl Scene {
                     let look = (cam_pos - base).normalize_or_zero();
                     let hb = Basis::facing(b.f.lerp(look, 0.8), 0.15 * (t * 0.06 + a0).sin() + 0.45 * tw);
                     let head = hb.p(base, 0.0, -14.0 * s, 0.0);
-                    c.part(Mesh::Sphere, &hb, head, Vec3::new(30.0, 46.0, 30.0) * s, &skin);
                     // A heavy brow over sunken eyes, cheekbones, and a long crack of a nose.
-                    c.part(Mesh::Sphere, &hb, hb.p(head, 0.0, 13.0 * s, 10.5 * s), Vec3::new(26.0, 6.0, 9.0) * s, &skin);
-                    for sd in [-1.0f32, 1.0] {
-                        c.part(Mesh::Sphere, &hb, hb.p(head, sd * 9.0 * s, 1.5 * s, 10.0 * s), Vec3::new(9.0, 6.0, 9.0) * s, &skin);
-                    }
-                    c.kit.limb(Mesh::Cone, hb.p(head, 0.0, 10.0 * s, 13.0 * s), hb.p(head, 0.0, -2.0 * s, 16.0 * s), 1.6 * s, &skin);
+                    c.part(Mesh::Blend(Part::PeerFace), &hb, head, Vec3::splat(s), &skin);
                     // Two eyes, and a third, smaller, not where it should be.
                     for sd in [-1.0f32, 1.0] {
                         c.eye(hb.p(head, sd * 6.5 * s, 8.5 * s, 12.0 * s), 2.6 * s, eye, 1.4, 0.18, t, seed + sd);
@@ -1999,7 +1988,7 @@ impl Scene {
                     let bell = at + Vec3::Y * (-6.0 * s + 2.0 * s * (t * 0.17).sin());
                     let up = Basis::facing(Vec3::new(1.0, 0.0, 0.0), 0.0);
                     let (bw, bh) = (15.0 * s * pulse, 11.0 * s / pulse.sqrt());
-                    c.part(Mesh::Sphere, &up, bell, Vec3::new(bw * 2.0, bh * 2.0, bw * 2.0), &skin);
+                    c.part(Mesh::Blend(Part::WatchBell), &up, bell, Vec3::new(bw * 2.0, bh * 2.0, bw * 2.0), &skin);
                     let mut k = 0;
                     // Eyes over the dome, in two rings and one at the crown.
                     for ring in 0..3 {
@@ -2016,7 +2005,7 @@ impl Scene {
                     }
                     // The mass beneath, with more eyes.
                     let core = bell - Vec3::Y * 7.0 * s;
-                    c.part(Mesh::Sphere, &up, core, Vec3::new(13.0, 9.0, 13.0) * s, &skin);
+                    c.part(Mesh::Blend(Part::WatchMass), &up, core, Vec3::splat(s), &skin);
                     for j in 0..4 {
                         let a = j as f32 / 4.0 * TAU + a0 + 0.4;
                         let p = core + Vec3::new(a.cos() * 4.0 * s, -3.0 * s, a.sin() * 4.0 * s);
@@ -2789,13 +2778,13 @@ impl Scene {
         let top = p + Vec3::Y * h * 0.84;
         let lean = fwd * l.stoop * 0.55;
         // The robe, shoulders, head.
-        g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * h * 0.42 + lean * 0.3 * 0.0, Vec3::new(0.95 * w * breathe, h * 0.84, 0.95 * w * breathe), face, 0.0, 0.0), &Look::flat(cloth).alpha(alpha));
+        g.draw(gl, Mesh::Blend(crate::blend::Part::PersonRobe), &xform_rot(p, Vec3::new(w * breathe, h, w * breathe), face, 0.0, 0.0), &Look::flat(cloth).alpha(alpha));
         g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * h * 0.74 + lean * 0.6, Vec3::new(0.95 * w, 0.42, 0.62 * w), face, 0.0, 0.0), &Look::flat(light).alpha(alpha));
         let head = top + Vec3::Y * 0.28 + lean;
-        g.draw(gl, Mesh::Sphere, &xform(head, Vec3::splat(0.56)), &Look::flat(skin).alpha(alpha));
+        g.draw(gl, Mesh::Blend(crate::blend::Part::PersonHead), &xform_rot(head, Vec3::ONE, face, 0.0, 0.0), &Look::flat(skin).alpha(alpha));
         // Hair or a hood, so each has a silhouette of their own.
         let hair = mix(dark, l.glow, 0.15);
-        g.draw(gl, Mesh::Sphere, &xform(head + Vec3::Y * 0.1 - fwd * 0.07, Vec3::new(0.6, 0.42, 0.6)), &Look::flat(hair).alpha(alpha));
+        g.draw(gl, Mesh::Blend(crate::blend::Part::PersonHair), &xform_rot(head, Vec3::ONE, face, 0.0, 0.0), &Look::flat(hair).alpha(alpha));
         for s in [-1.0f32, 1.0] {
             let eye = head + fwd * 0.23 + side * 0.11 * s + Vec3::Y * 0.02;
             if l.glow[2] > 0.99 && cloth[2] < 0.6 && cloth[0] < 0.3 {

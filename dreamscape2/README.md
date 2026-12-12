@@ -42,6 +42,16 @@ nightmares with a boss, 11 ascension levels, daily dream, lucid store, 100-card 
 `dream.rs` generation, `run.rs` run rules, `sim.rs` deterministic simulation, `bot.rs` autopilot used by tests,
 `meta.rs` saves/cards/achievements, `flow.rs` screen state machine, `gfx/scene/ui/audio/main.rs` presentation.
 
+## Models made in Blender
+The giants, the NPCs, the other dreamers and the critters are sculpted in Blender by
+`../tools/blender/build_models.py` (metaballs, lathed profiles and swept tubes, decimated to low poly).
+It writes `assets/models/dreamscape.obj`, which `src/blend.rs` bakes into the binary; each part is drawn
+as `Mesh::Blend(Part::…)` in one colour. To change a model, edit its function in the script and run
+`pip install bpy && python3 ../tools/blender/build_models.py` (add `--preview dir/` for clay renders,
+`--blend file.blend` to open the parts in Blender). Close-ups: `DREAMSCAPE_GIANT=kind,dist DREAMSCAPE_GIANT_VIEW=40,0.1`,
+`DREAMSCAPE_NEAR_NPC=k DREAMSCAPE_CAM_YAW=-0.588`, `DREAMSCAPE_NEAR_CRITTER=Grazer` (Wisp, Hopper, Flutter, Crawler),
+`DREAMSCAPE_MEET=id DREAMSCAPE_MEET_NEAR=1 DREAMSCAPE_CAM_YAW=meet`.
+
 ## Testing
 `cargo test` runs headless tests, including a bot that finishes every theme at several depths and a
 nightmare, plus full-run flow and save round-trips. Visual checks under `xvfb-run` using
