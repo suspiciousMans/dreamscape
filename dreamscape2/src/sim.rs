@@ -443,6 +443,9 @@ pub struct DreamStats {
     pub time_bonus: bool,
 }
 
+/// How long SKYLOOK holds you up above the dream.
+pub const SKYLOOK_SECS: f32 = 5.0;
+
 /// Seconds behind you the ECHO ghost walks.
 pub const ECHO_DELAY: f32 = 5.0;
 
@@ -563,6 +566,17 @@ pub struct Sim {
     /// The stairway down in a Lobby dream, and the basement itself when you are in it.
     pub stairs: Option<Pos>,
     pub basement: Option<crate::basement::Basement>,
+    /// GLIDE, SKYLOOK and DOWSE, seconds left of each.
+    pub glide_t: f32,
+    pub sky_t: f32,
+    pub dowse_t: f32,
+    /// SKYLOOK has shown the whole dream on the map.
+    pub revealed: bool,
+    /// Seconds the dream holds before it frays (0: never).
+    pub par: f32,
+    /// The rift that opens where you take the shard, once it has.
+    pub rift: Option<usize>,
+    call_acc: f32,
 }
 
 /// A turn under way.
@@ -665,6 +679,8 @@ impl Sim {
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
+            glide_t: 0.0, sky_t: 0.0, dowse_t: 0.0, revealed: false,
+            par: if dream.nightmare { 0.0 } else { crate::route::par_secs(dream.size) }, rift: None, call_acc: 0.0,
             dream,
         };
         s.sort_foes();
@@ -702,7 +718,82 @@ impl Sim {
         if self.turn_is(crate::turns::TurnKind::Blackout) {
             k *= 0.55;
         }
-        self.mods.sight * k * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+        let up = if self.sky_t > 0.0 { 2.5 } else { 1.0 };
+        self.mods.sight * k * up * (1.0 - 0.4 * self.fray()) * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+    }
+    /// How far the dream has frayed for lingering, 0..1.
+    pub fn fray(&self) -> f32 {
+        if self.par <= 0.0 || self.final_room || self.basement.is_some() {
+            return 0.0;
+        }
+        crate::route::fray(self.t, self.par)
+    }
+    /// How high SKYLOOK lifts your eyes right now.
+    pub fn sky_rise(&self) -> f32 {
+        let k = (self.sky_t.min(1.0)).min((SKYLOOK_SECS - self.sky_t).max(0.0) / 0.8).clamp(0.0, 1.0);
+        k * k * (3.0 - 2.0 * k) * 14.0
+    }
+    /// Where HOMEWARD takes you: the beacon, or where you began.
+    pub fn home_cell(&self) -> Pos {
+        self.dream.hub.unwrap_or(self.dream.start)
+    }
+    /// Open the rift: a quick way on, a few steps from where you stand.
+    pub fn open_rift(&mut self) {
+        if self.rift.is_some() || self.dream.nightmare || self.final_room || self.basement.is_some() || self.dream.exits.is_empty() {
+            return;
+        }
+        let me = cell_of(self.p.pos.x, self.p.pos.z);
+        if me.0 < 0 || me.1 < 0 {
+            return;
+        }
+        let here = (me.0 as usize, me.1 as usize);
+        let g = &self.dream.grid;
+        if here.0 >= g.w || here.1 >= g.h {
+            return;
+        }
+        let dist = g.dists(here);
+        let busy: Vec<Pos> = self.dream.exits.iter().map(|e| e.pos).chain(self.dream.pieces.iter().copied()).chain([self.dream.start, self.dream.shard]).collect();
+        let mut best: Option<(i32, Pos)> = None;
+        for z in 0..g.h {
+            for x in 0..g.w {
+                let d = dist[g.idx(x, z)];
+                if g.cells[g.idx(x, z)] != Cell::Floor || !(2..=4).contains(&d) || busy.contains(&(x, z)) {
+                    continue;
+                }
+                let score = (d - 3).abs();
+                if best.map_or(true, |b| score < b.0) {
+                    best = Some((score, (x, z)));
+                }
+            }
+        }
+        if let Some((_, c)) = best {
+            let theme = crate::dream::exit_themes(self.dream.theme, 1, &mut self.rng)[0];
+            self.dream.exits.push(Exit { pos: c, theme, door: crate::route::Door::Rift });
+            self.rift = Some(self.dream.exits.len() - 1);
+        }
+    }
+    /// Guards on every shard piece: a fight, or a calming, at each. Elites in a hunt.
+    pub fn add_guardians(&mut self, elite: bool) {
+        if self.dream.nightmare || self.final_room || self.dream.depth < 2 {
+            return;
+        }
+        let g = &self.dream.grid;
+        let mut add = vec![];
+        for &c in &self.dream.pieces {
+            let mut to = c;
+            for (dx, dz) in [(2i32, 0i32), (-2, 0), (0, 2), (0, -2), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (x, z) = (c.0 as i32 + dx, c.1 as i32 + dz);
+                if x >= 0 && z >= 0 && g.at(x, z) == Cell::Floor {
+                    to = (x as usize, z as usize);
+                    break;
+                }
+            }
+            let kind = if elite || self.dream.depth >= 4 { FoeKind::Stalker } else { FoeKind::Pacer };
+            let sp = Spawn { kind, plane: 0, cell: to, to: c, phase: 0.0 };
+            add.extend(make_foes(sp, if elite { Elite::Big } else { Elite::None }));
+        }
+        self.foes.extend(add);
+        self.sort_foes();
     }
     /// The shard stays sealed until every piece is found.
     pub fn shard_sealed(&self) -> bool {
@@ -967,11 +1058,15 @@ impl Sim {
             }
         }
         if self.turn.is_none() && self.turn_i < self.turns.len() && !self.shard_taken && self.level() == 0 {
-            let fire = if self.dream.pieces.is_empty() {
+            // The first turn comes with the first piece (when there is more than one);
+            // in a dream of one piece or none, once you have looked around a little.
+            // A second turn comes with time, since the pieces are few and quick now.
+            let fire = if self.turn_i > 0 {
+                self.t >= self.par.max(60.0) * 0.45
+            } else if self.dream.pieces.len() <= 1 {
                 self.explored() >= 0.3 || self.t >= 30.0
             } else {
-                let need = if self.turn_i == 0 { 1 } else { 3.min(self.pieces_taken.len()) };
-                self.pieces_got() >= need && self.shard_sealed()
+                self.pieces_got() >= 1 && self.shard_sealed()
             };
             if fire {
                 self.start_turn();
@@ -1846,11 +1941,14 @@ impl Sim {
         if dir.length() > 1.0 {
             dir = dir.normalize();
         }
-        for t in [&mut self.slow_t, &mut self.veil_t, &mut self.haste_t, &mut self.echo_t, &mut self.decoy_t] {
+        for t in [&mut self.slow_t, &mut self.veil_t, &mut self.haste_t, &mut self.echo_t, &mut self.decoy_t, &mut self.glide_t, &mut self.sky_t, &mut self.dowse_t] {
             *t = (*t - dt).max(0.0);
         }
         let mut speed = BASE_SPEED * self.mods.speed;
         let mut mul = if self.haste_t > 0.0 { 1.5 } else { 1.0 };
+        if self.glide_t > 0.0 && !self.p.grounded {
+            mul *= 1.7;
+        }
         if self.mods.has_twist(Twist::Flooded) {
             mul *= 0.7;
         }
@@ -1963,6 +2061,9 @@ impl Sim {
             g *= 0.3;
         }
         self.p.vy -= g * dt;
+        if self.glide_t > 0.0 && self.p.vy < -1.6 {
+            self.p.vy = -1.6;
+        }
         let prev_y = self.p.pos.y;
         self.p.pos.y += self.p.vy * dt;
         // Landing: at the floor, or crossing it this frame (a long fall is fast).
@@ -2010,7 +2111,7 @@ impl Sim {
         }
     }
 
-    fn use_ability(&mut self, slot: usize) {
+    pub fn use_ability(&mut self, slot: usize) {
         let Some(a) = self.mods.abilities[slot] else { return };
         if self.p.cd[slot] > 0.0 {
             return;
@@ -2182,6 +2283,58 @@ impl Sim {
             Ability::Overload => {
                 self.p.cd = [0.0; SLOTS];
                 self.haste_t = 4.0;
+            }
+            Ability::Glide => {
+                self.glide_t = 6.0;
+                if self.p.grounded {
+                    self.p.vy = JUMP_V * 1.2 * self.mods.jump;
+                    self.p.grounded = false;
+                    self.events.push(Ev::Jump);
+                }
+            }
+            Ability::Grapple => {
+                let d = if self.p.dir.length() > 0.01 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+                let mut land = None;
+                let mut k = 0.5;
+                while k <= 15.0 {
+                    let n = self.p.pos + Vec3::new(d.x, 0.0, d.y) * k;
+                    let (cx, cz) = cell_of(n.x, n.z);
+                    if self.dream.grid.at(cx, cz) == Cell::Wall {
+                        break;
+                    }
+                    if k >= 3.0 && self.supported(n.x, n.z) {
+                        land = Some(n);
+                    }
+                    k += 0.5;
+                }
+                match land {
+                    Some(n) if self.level() == 0 => {
+                        self.p.pos.x = n.x;
+                        self.p.pos.z = n.z;
+                        self.p.vy = 0.0;
+                        self.p.iframes = self.p.iframes.max(0.4);
+                    }
+                    _ => {
+                        self.events.push(Ev::AbilityFail);
+                        return;
+                    }
+                }
+            }
+            Ability::Skylook => {
+                self.sky_t = SKYLOOK_SECS;
+                self.revealed = true;
+            }
+            Ability::Dowse => self.dowse_t = 12.0,
+            Ability::Homeward => {
+                if self.level() != 0 || self.dream.nightmare {
+                    self.events.push(Ev::AbilityFail);
+                    return;
+                }
+                let h = v3(Dream::center(self.home_cell()), 0.0);
+                self.p.pos = h;
+                self.p.vy = 0.0;
+                self.p.last_safe = h;
+                self.p.iframes = self.p.iframes.max(1.0);
             }
         }
         self.p.cd[slot] = if a == Ability::Overload { 0.0 } else { cd };
@@ -2486,7 +2639,7 @@ impl Sim {
 
     fn update_foes(&mut self, dt: f32) {
         let frozen_all = self.freeze > 0.0;
-        let diff = self.mods.foe_speed * if self.slow_t > 0.0 { 0.5 } else { 1.0 };
+        let diff = self.mods.foe_speed * (1.0 + 0.3 * self.fray()) * if self.slow_t > 0.0 { 0.5 } else { 1.0 };
         let ppos = self.p.pos;
         let view = self.last_view;
         let grid_w = self.dream.grid.w;
@@ -3043,7 +3196,7 @@ impl Sim {
     fn update_boss(&mut self, dt: f32) {
         let ppos = self.p.pos;
         let freeze = self.freeze > 0.0;
-        let diff = self.mods.foe_speed;
+        let diff = self.mods.foe_speed * (1.0 + 0.3 * self.fray());
         let Some(mut b) = self.boss.take() else { return };
         if b.dead {
             self.boss = Some(b);
@@ -3127,6 +3280,25 @@ impl Sim {
     // ------------------------------------------------------------ pickups
 
     fn update_pickups(&mut self, dt: f32) {
+        // Shard call hauls the nearest piece in, a cell at a time.
+        if self.call > 0.0 && self.shard_sealed() && self.level() == 0 {
+            self.call_acc += dt;
+            if self.call_acc >= 0.22 {
+                self.call_acc = 0.0;
+                let me = cell_of(self.p.pos.x, self.p.pos.z);
+                let mep = (me.0.max(0) as usize, me.1.max(0) as usize);
+                let near = self.pieces_taken.iter().zip(&self.dream.pieces).enumerate().filter(|(_, (t, _))| !**t).map(|(i, (_, c))| (i, *c)).min_by_key(|(_, c)| (c.0 as i32 - me.0).abs() + (c.1 as i32 - me.1).abs());
+                if let Some((i, c)) = near {
+                    if (c.0 as i32 - me.0).abs() + (c.1 as i32 - me.1).abs() <= 12 {
+                        if let Some(path) = self.dream.grid.path(c, mep) {
+                            if path.len() > 1 {
+                                self.dream.pieces[i] = path[1];
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Shard call drags the shard toward you.
         if self.call > 0.0 && !self.shard_taken && !self.shard_sealed() {
             let to = self.p.pos + Vec3::Y * 0.9 - self.shard_pos;
@@ -3162,8 +3334,17 @@ impl Sim {
                 self.events.push(Ev::Piece);
                 if !self.shard_sealed() {
                     self.events.push(Ev::Unsealed);
+                    // The pieces fuse in your hand: no walk back to the beacon.
+                    if !self.shard_taken && !self.dream.nightmare {
+                        self.shard_taken = true;
+                        self.shard_pos = here + Vec3::Y * 0.9;
+                        self.events.push(Ev::Shard);
+                    }
                 }
             }
+        }
+        if self.shard_taken && self.rift.is_none() && !self.dream.nightmare {
+            self.open_rift();
         }
         if let (Some(c), false) = (self.note_at, self.note_taken) {
             if ground && self.plane == 0 && near(c, 1.5) {
@@ -3860,7 +4041,7 @@ mod turn_tests {
 
     fn sim_for(t: Theme, seed: u64) -> Sim {
         let run = Run::new(1, true, 0, false, vec![]);
-        let d = generate(t, 4, seed, false, false);
+        let d = generate(t, 8, seed, false, false);
         let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
         s.foes.clear();
         s.parked.clear();
@@ -3870,7 +4051,7 @@ mod turn_tests {
         for t in ALL_THEMES {
             for seed in 0..8 {
                 let s = sim_for(t, seed);
-                if s.turns.first().map_or(false, |x| x.kind == kind) && !s.dream.pieces.is_empty() {
+                if s.turns.first().map_or(false, |x| x.kind == kind) && s.dream.pieces.len() >= 2 {
                     return s;
                 }
             }
@@ -3921,6 +4102,53 @@ mod turn_tests {
         }
         assert!(fled >= 2);
         assert_eq!(s.turn.as_ref().map_or(0, |t| t.hops), 0);
+    }
+
+    #[test]
+    fn the_last_piece_is_the_shard_and_a_rift_opens_beside_you() {
+        let mut s = (0..20).map(|k| sim_for(Theme::Garden, k)).find(|s| s.dream.pieces.len() >= 2).expect("a dream with pieces");
+        s.turns.clear();
+        let exits = s.dream.exits.len();
+        while s.shard_sealed() {
+            take_piece(&mut s);
+        }
+        assert!(s.shard_taken, "the pieces fuse into the shard");
+        assert_eq!(s.dream.exits.len(), exits + 1);
+        let r = s.rift.unwrap();
+        assert_eq!(s.dream.exits[r].door, crate::route::Door::Rift);
+        let d = (s.exit_pos(r) - s.p.pos).truncate_xz().length();
+        assert!(d < 5.0 * CELL, "the rift is close: {d}");
+    }
+
+    #[test]
+    fn new_abilities_find_the_way() {
+        let mut s = (0..20).map(|k| sim_for(Theme::Garden, k)).find(|s| s.dream.hub.is_some()).expect("an open dream");
+        s.turns.clear();
+        s.mods.abilities[0] = Some(Ability::Skylook);
+        s.mods.abilities[1] = Some(Ability::Homeward);
+        s.use_ability(0);
+        assert!(s.revealed && s.sky_t > 0.0);
+        s.step(&Input::default(), 0.5);
+        assert!(s.sky_rise() > 3.0);
+        s.use_ability(1);
+        let h = v3(Dream::center(s.dream.hub.unwrap()), 0.0);
+        assert!((s.p.pos - h).truncate_xz().length() < 0.1);
+        s.mods.abilities[0] = Some(Ability::Glide);
+        s.p.cd = [0.0; SLOTS];
+        s.use_ability(0);
+        for _ in 0..30 {
+            s.step(&Input::default(), 1.0 / 60.0);
+        }
+        assert!(s.p.vy >= -1.7, "glide holds the fall: {}", s.p.vy);
+    }
+
+    #[test]
+    fn lingering_frays_the_dream() {
+        let mut s = sim_for(Theme::Garden, 1);
+        let sight = s.sight();
+        s.t = s.par + 60.0;
+        assert_eq!(s.fray(), 1.0);
+        assert!(s.sight() < sight * 0.7);
     }
 
     #[test]

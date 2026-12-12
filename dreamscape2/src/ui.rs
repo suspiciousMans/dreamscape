@@ -225,13 +225,51 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let st = sim.sleep_stage();
         let mc = Pos2::new(cx + run.need as f32 * 12.0 * u + 14.0 * u, 26.0 * u);
         moon(p, mc, 6.5 * u, crate::sleep::moon(st), a(ink, 0.8));
-        text(p, Pos2::new(mc.x + 12.0 * u, mc.y), Align2::LEFT_CENTER, st.name(), 11.0 * u, a(ink, 0.45));
+        let r = text(p, Pos2::new(mc.x + 12.0 * u, mc.y), Align2::LEFT_CENTER, st.name(), 11.0 * u, a(ink, 0.45));
+        cx = r.right() + 18.0 * u;
     }
     if sim.p.ward {
         text(p, Pos2::new(20.0 * u, 56.0 * u), Align2::LEFT_TOP, "WARDED", 14.0 * u, GOLD);
     }
     if sim.p.float_t > 0.0 {
         text(p, Pos2::new(20.0 * u, if sim.p.ward { 70.0 } else { 56.0 } * u), Align2::LEFT_TOP, "FLOATING", 14.0 * u, CYAN);
+    }
+    // The route: where this dream sits in the act, and how long it holds.
+    {
+        let y = 26.0 * u;
+        let mut x = cx;
+        let (act, marks) = crate::route::act_strip(run.depth);
+        let r = text(p, Pos2::new(x, y), Align2::LEFT_CENTER, &format!("ACT {act}"), 12.0 * u, a(ink, 0.6));
+        x = r.right() + 8.0 * u;
+        for (done, here, nm) in marks {
+            let c = Pos2::new(x, y);
+            if nm {
+                diamond(p, c, 4.5 * u, if done || here { Color32::from_rgb(255, 90, 90) } else { a(Color32::from_rgb(255, 90, 90), 0.25) }, Some(a(Color32::from_rgb(255, 90, 90), 0.8)));
+            } else if here {
+                p.circle_filled(c, 4.0 * u, rgb(run.door.color()));
+            } else {
+                p.circle_stroke(c, 3.2 * u, Stroke::new(1.2 * u, a(ink, if done { 0.8 } else { 0.3 })));
+                if done {
+                    p.circle_filled(c, 2.0 * u, a(ink, 0.7));
+                }
+            }
+            x += 13.0 * u;
+        }
+        if sim.par > 0.0 && !sim.final_room && !sim.reached {
+            let left = sim.par - sim.t;
+            let fr = sim.fray();
+            let (label, col) = if fr > 0.0 { ("FRAYING".to_string(), Color32::from_rgb(255, 120, 110)) } else { (format!("holds {}:{:02}", (left as i32) / 60, (left as i32) % 60), a(ink, 0.55)) };
+            text(p, Pos2::new(x + 6.0 * u, y), Align2::LEFT_CENTER, &label, 12.0 * u, col);
+        }
+    }
+    {
+        let mut y = 186.0 * u;
+        for (on, label) in [(sim.glide_t > 0.0, "GLIDING"), (sim.dowse_t > 0.0, "DOWSING"), (sim.sky_t > 0.0, "SKYLOOK")] {
+            if on {
+                text(p, Pos2::new(m.w - 20.0 * u, y), Align2::RIGHT_TOP, label, 14.0 * u, CYAN);
+                y += 16.0 * u;
+            }
+        }
     }
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
@@ -293,13 +331,15 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         if d < 11.0 && !sim.dream.nightmare && !sim.final_room {
             let e = sim.dream.exits[i];
             let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
-            let col = crate::scene::EXIT_COLORS[i % 3];
-            let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 250.0 * u), Vec2::new(520.0 * u, 54.0 * u));
+            let col = crate::scene::exit_color(sim, i);
+            let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 262.0 * u), Vec2::new(560.0 * u, 78.0 * u));
             p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.8));
             p.rect_stroke(r, 4.0, Stroke::new(2.0 * u, rgb(col)));
-            text(p, r.center_top() + Vec2::new(0.0, 4.0 * u), Align2::CENTER_TOP, &format!("THIS WAY: {}", e.theme.spec().name.to_uppercase()), 22.0 * u, rgb(col));
+            text(p, r.center_top() + Vec2::new(0.0, 4.0 * u), Align2::CENTER_TOP, &format!("{}: {}", e.door.name(), e.theme.spec().name.to_uppercase()), 22.0 * u, rgb(col));
+            text(p, r.center() + Vec2::new(0.0, 2.0 * u), Align2::CENTER_CENTER, e.door.line(), 17.0 * u, a(rgb(col), 0.85));
             let seen = f.save.booklet.seen_dream(e.theme).is_some();
-            text(p, r.center_bottom() - Vec2::new(0.0, 4.0 * u), Align2::CENTER_BOTTOM, &format!("{} · {}", size.name().to_lowercase(), if seen { "you have been there" } else { "never dreamed before" }), 17.0 * u, a(PAPER, 0.8));
+            let nm = Run::is_nightmare_depth(run.depth + 1);
+            text(p, r.center_bottom() - Vec2::new(0.0, 4.0 * u), Align2::CENTER_BOTTOM, &format!("{} · {}", if nm { "the nightmare" } else { size.name() }.to_lowercase(), if seen { "you have been there" } else { "never dreamed before" }), 17.0 * u, a(PAPER, 0.8));
         }
     }
     // The eye watches from the top, and says something in the first moments.
@@ -877,6 +917,14 @@ pub fn draw_summary(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     line("dreams you forgot, as dust", format!("+{}", rep.card_dust), ink);
     line("TOTAL DUST", format!("+{}", rep.dust), GOLD);
     line("packs waiting", format!("{}", f.offers.len()), CYAN);
+    if let Some((score, best)) = f.last_score {
+        line(if best { "score  (DAILY BEST)" } else { "score" }, format!("{score}"), if best { GOLD } else { ink });
+    }
+    let ls = f.save.ladder_shards;
+    match crate::route::next_rung(ls) {
+        Some((n, r)) => line("lifetime shards", format!("{ls} / {n}: {}", r.name()), CYAN),
+        None => line("lifetime shards", format!("{ls} · every rung"), CYAN),
+    }
     y += 12.0 * u;
     for id in &rep.new_achievements {
         if let Some(ac) = ACHIEVEMENTS.iter().find(|a| a.id == *id) {
@@ -1559,7 +1607,7 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     for z in (mz - reach).max(0)..=(mz + reach).min(g.h as i32 - 1) {
         for x in (mx - reach).max(0)..=(mx + reach).min(g.w as i32 - 1) {
             let i = z as usize * g.w + x as usize;
-            if !sim.seen[i] {
+            if !sim.seen[i] && !sim.revealed {
                 continue;
             }
             let c = at(x as f32 + 0.5, z as f32 + 0.5);
@@ -1575,7 +1623,7 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(cs + 0.5)), 0.0, col);
         }
     }
-    let seen = |c: crate::dream::Pos| sim.seen[c.1 * g.w + c.0];
+    let seen = |c: crate::dream::Pos| sim.seen[c.1 * g.w + c.0] || sim.revealed || sim.dowse_t > 0.0;
     let blink = 0.6 + 0.4 * (t * 4.0).sin();
     let pt = |c: crate::dream::Pos| at(c.0 as f32 + 0.5, c.1 as f32 + 0.5);
     let dot = |c: crate::dream::Pos, r: f32, col: Color32| {
@@ -1636,9 +1684,9 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
         }
     }
     for (i, e) in sim.dream.exits.iter().enumerate() {
-        if seen(e.pos) || i == 0 && sim.shard_taken {
+        if seen(e.pos) || i == 0 && sim.shard_taken || sim.rift == Some(i) {
             if edge(pt(e.pos)) < 0.95 {
-                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::EXIT_COLORS[i % 3])));
+                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::exit_color(sim, i))));
             }
         }
     }

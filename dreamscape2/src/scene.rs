@@ -83,6 +83,14 @@ impl Camera {
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
 
+/// An exit's colour: the kind of dream behind it, or one of three when they are all ordinary.
+pub fn exit_color(sim: &Sim, i: usize) -> [f32; 3] {
+    match sim.dream.exits.get(i).map(|e| e.door) {
+        Some(crate::route::Door::Plain) | None => EXIT_COLORS[i % 3],
+        Some(d) => d.color(),
+    }
+}
+
 /// How far each kind of giant's face is above its root (in its own scale).
 const FACE: [f32; 5] = [-14.0, -22.0, -21.0, -19.5, -4.0];
 
@@ -2095,7 +2103,7 @@ impl Scene {
         let n_exits = sim.dream.exits.len().max(1);
         for ei in 0..if ground { n_exits } else { 0 } {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
-        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(sim, ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
         for k in 0..8 {
@@ -2340,6 +2348,41 @@ impl Scene {
             g.set_fog_cap(gl, if lit { 0.3 } else { 1.0 });
             g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 2.55, Vec3::new(0.55, 0.7, 0.55), t * 0.3, 0.0, 0.0), &if lit { Look::glow([1.0, 0.85, 0.45], 1.8) } else { Look::flat([0.3, 0.28, 0.25]) });
             g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * 2.55, Vec3::new(0.75, 0.9, 0.75), -t * 0.2, 0.0, 0.0), &Look::flat([0.22, 0.18, 0.15]));
+            g.set_fog_cap(gl, 1.0);
+        }
+        // DOWSE: what you are after shines through everything.
+        if sim.dowse_t > 0.0 && sim.level() == 0 {
+            let k = (sim.dowse_t / 1.0).min(1.0);
+            let mut marks: Vec<(Pos, [f32; 3])> = vec![];
+            for (i, c) in sim.dream.pieces.iter().enumerate() {
+                if !sim.pieces_taken[i] {
+                    marks.push((*c, [0.6, 1.0, 1.0]));
+                }
+            }
+            if !sim.shard_taken && !sim.dream.nightmare && sim.dream.pieces.is_empty() {
+                marks.push((sim.dream.shard, [0.6, 1.0, 1.0]));
+            }
+            for (i, c) in sim.dream.caches.iter().enumerate() {
+                if !sim.caches_open[i] {
+                    marks.push((*c, [1.0, 0.8, 0.35]));
+                }
+            }
+            for (i, e) in sim.dream.exits.iter().enumerate() {
+                marks.push((e.pos, exit_color(sim, i)));
+            }
+            if let (Some(c), false) = (sim.packet_at, sim.packet_taken) {
+                marks.push((c, mix(spec.accent, [1.0, 1.0, 1.0], 0.35)));
+            }
+            g.set_fog_cap(gl, 0.0);
+            g.set_blend(gl, true);
+            for (i, (c, col)) in marks.iter().enumerate() {
+                let p = at(*c, 0.0);
+                let pulse = 0.75 + 0.25 * (t * 4.0 + i as f32).sin();
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 30.0, Vec3::new(0.7, 60.0, 0.7)), &Look::glow(*col, 2.0).alpha(0.55 * k * pulse));
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 30.0, Vec3::new(2.2, 60.0, 2.2)), &Look::glow(*col, 1.2).alpha(0.14 * k));
+                g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * (1.0 + ((t * 3.0 + i as f32) % 6.0)), Vec3::new(1.6, 1.6, 0.18), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(*col, 1.6).alpha(0.7 * k));
+            }
+            g.set_blend(gl, false);
             g.set_fog_cap(gl, 1.0);
         }
         // Meteors: a shadow first, then fire from the sky.

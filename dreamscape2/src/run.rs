@@ -39,9 +39,17 @@ pub enum Ability {
     Mulligan,
     Wager,
     Overload,
+    Glide,
+    Grapple,
+    Skylook,
+    Dowse,
+    Homeward,
 }
 
-pub const ALL_ABILITIES: [Ability; 30] = [
+/// Abilities for finding your way: offered early, so the first dreams go quicker.
+pub const FINDERS: [Ability; 6] = [Ability::Dowse, Ability::Skylook, Ability::Pulse, Ability::ShardCall, Ability::Tether, Ability::Grapple];
+
+pub const ALL_ABILITIES: [Ability; 35] = [
     Ability::Dash,
     Ability::Blink,
     Ability::Stillness,
@@ -72,6 +80,11 @@ pub const ALL_ABILITIES: [Ability; 30] = [
     Ability::Mulligan,
     Ability::Wager,
     Ability::Overload,
+    Ability::Glide,
+    Ability::Grapple,
+    Ability::Skylook,
+    Ability::Dowse,
+    Ability::Homeward,
 ];
 
 impl Ability {
@@ -107,6 +120,11 @@ impl Ability {
             Ability::Mulligan => "MULLIGAN",
             Ability::Wager => "WAGER",
             Ability::Overload => "OVERLOAD",
+            Ability::Glide => "GLIDE",
+            Ability::Grapple => "GRAPPLE",
+            Ability::Skylook => "SKYLOOK",
+            Ability::Dowse => "DOWSE",
+            Ability::Homeward => "HOMEWARD",
         }
     }
     pub fn text(self) -> &'static str {
@@ -141,6 +159,11 @@ impl Ability {
             Ability::Mulligan => "The pattern deals itself again.",
             Ability::Wager => "Even odds: mend yourself, or shake.",
             Ability::Overload => "Every ability is ready again, and you are quick.",
+            Ability::Glide => "Fall slowly and run fast through the air for a while.",
+            Ability::Grapple => "Pull yourself to the far end of what you look at, over gaps.",
+            Ability::Skylook => "Rise high above the dream and see all of it on the map.",
+            Ability::Dowse => "Pieces, caches and doors shine through every wall.",
+            Ability::Homeward => "Back to the beacon (or where you began) in a blink.",
         }
     }
     pub fn cooldown(self) -> f32 {
@@ -175,6 +198,11 @@ impl Ability {
             Ability::Mulligan => 10.0,
             Ability::Wager => 14.0,
             Ability::Overload => 30.0,
+            Ability::Glide => 12.0,
+            Ability::Grapple => 7.0,
+            Ability::Skylook => 22.0,
+            Ability::Dowse => 16.0,
+            Ability::Homeward => 30.0,
         }
     }
 }
@@ -558,6 +586,15 @@ pub struct Run {
     /// Sealed packets picked up in this night's dreams, by the theme they were found in.
     #[serde(default)]
     pub packets: Vec<Theme>,
+    /// Lifetime shards when the run began (the ladder's gifts).
+    #[serde(default)]
+    pub ladder: u32,
+    /// What kind of dream this one is (the door you came through).
+    #[serde(default)]
+    pub door: crate::route::Door,
+    /// The shard's pick was already taken in this dream.
+    #[serde(default)]
+    pub picked_here: bool,
 }
 
 impl Run {
@@ -566,7 +603,7 @@ impl Run {
             seed, long, ascension: asc_level, daily, depth: 1, shards: 0, need: if long { 6 } else { 3 },
             boons: vec![], banes: vec![], abilities: [None, None], rerolls: 1, nerve_bonus: 0, nerve: 3,
             theme: Theme::Lobby, history: vec![], stats: RunStats::default(), dust_bonus: 0, salt: 0,
-            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(), packets: vec![],
+            perks, dream_no_pick: 0, relic_fx: Default::default(), relic_reach: 1.0, relic_dmg: 0, pacts: vec![], form: Default::default(), burden: None, log: Default::default(), packets: vec![], ladder: 0, door: Default::default(), picked_here: false,
         };
         if ascension(ascension_clamp(r.ascension)).no_reroll {
             r.rerolls = 0;
@@ -623,6 +660,7 @@ impl Run {
         if self.perks.iter().any(|p| p == "dust_magnet") {
             m *= 1.2;
         }
+        m *= crate::route::ladder_dust(self.ladder);
         m * self.asc().dust_mul * (1.0 + 0.35 * self.stats.deeper as f32) * (1.0 + self.relic_fx.dust_bonus_pct as f32 / 100.0) * (1.0 + crate::pacts::dust_bonus(&self.pacts)) * if self.burden == Some(crate::lore::Weight::Pressure) { 0.92 } else { 1.0 }
     }
     /// How hard foes press at this depth.
@@ -708,6 +746,16 @@ impl Run {
                 out.push(p);
             }
         }
+        // Early on, if you have nothing to find your way with, one card always is.
+        let finds = self.abilities.iter().flatten().any(|a| FINDERS.contains(a)) || self.has(Boon::ShardSense);
+        if self.depth <= 2 && !finds && !nightmare_reward {
+            let f = if rng.chance(0.5) { Pick::Ability(Ability::Dowse) } else { Pick::Ability(*rng.pick(&FINDERS)) };
+            if !out.contains(&f) {
+                if let Some(first) = out.first_mut() {
+                    *first = f;
+                }
+            }
+        }
         // From depth 3 a pact may replace the last card.
         if let Some(pact) = crate::pacts::roll_pact(self.dream_seed() ^ 0x9AC7, self.depth, &self.pacts) {
             if !nightmare_reward {
@@ -764,8 +812,9 @@ impl Run {
             }
         }
     }
+    /// Enough shards to wake. A long night also has to get through the act's nightmare first.
     pub fn can_wake(&self) -> bool {
-        self.shards >= self.need
+        self.shards >= self.need && (!self.long || self.stats.nightmares >= 1)
     }
     /// Dust paid for waking now.
     pub fn payout(&self) -> i32 {
@@ -846,6 +895,16 @@ mod tests {
         r.take(Pick::Ability(Ability::Blink));
         assert_eq!(r.abilities, [Some(Ability::Phase), Some(Ability::Blink)]);
         assert!(r.combos().is_empty());
+    }
+
+    #[test]
+    fn a_way_finder_is_offered_early() {
+        let r = run();
+        let mut rng = Rng::new(3);
+        for _ in 0..50 {
+            let p = r.roll_picks(&mut rng, false);
+            assert!(p.iter().any(|x| matches!(x, Pick::Ability(a) if FINDERS.contains(a))), "{p:?}");
+        }
     }
 
     #[test]
