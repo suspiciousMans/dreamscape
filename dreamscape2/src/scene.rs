@@ -29,6 +29,8 @@ pub struct Camera {
     pub fov: f32,
     /// The head's bob as you walk, so the eyes feel carried.
     pub bob: f32,
+    /// Degrees the view widens by while you dash.
+    pub kick: f32,
 }
 
 /// The dreamer's eye height, and a small dreamer's.
@@ -40,7 +42,7 @@ pub const PITCH_LIMIT: f32 = 1.35;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0 }
+        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0, kick: 0.0 }
     }
 
     /// Turn and tilt the head, within limits.
@@ -60,7 +62,7 @@ impl Camera {
         let h = if tiny { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
         self.pos = p + Vec3::Y * (h + self.bob);
         self.target = self.pos + self.look_dir() * 6.0;
-        self.fov = FOV;
+        self.fov = FOV + self.kick;
     }
 
     /// Where the camera faces, flat on the ground.
@@ -440,7 +442,7 @@ impl Scene {
         }
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
-        self.draw_cells(gl, sim, &spec, t, far, cam.ground_fwd());
+        self.draw_cells(gl, sim, &spec, t, far);
         self.draw_props(gl, sim, &spec, t, far);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
@@ -612,7 +614,7 @@ impl Scene {
         g.set_blend(gl, false);
     }
 
-    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32, cam_fwd: Vec3) {
+    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         let g = &self.gfx;
         let grid = &sim.dream.grid;
         let pc = cell_of(sim.p.pos.x, sim.p.pos.z);
@@ -697,18 +699,10 @@ impl Scene {
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Wall => {
-                        // Cut-away: walls between the camera and the dreamer sink low.
-                        // Measured along the way back toward the camera, wherever it has turned.
-                        let (bx, bz) = (-cam_fwd.x, -cam_fwd.z);
-                        let (ox, oz) = ((cx - pc.0) as f32, (cz - pc.1) as f32);
-                        let along = ox * bx + oz * bz;
-                        let side = (ox * bz - oz * bx).abs();
-                        let mut h = 3.2;
-                        if along > 0.5 && along < 7.0 && side <= 2.0 + along / 3.0 {
-                            h = 0.6;
-                        }
+                        // Through your own eyes nothing stands between you and the view:
+                        // walls keep their full height (no cut-away).
                         let col = spec.wall;
-                        if feature == Feature::Watchers && h > 1.0 && (cx * 31 + cz * 17) % 5 == 0 {
+                        if feature == Feature::Watchers && (cx * 31 + cz * 17) % 5 == 0 {
                             // An eye in the wall, turning toward the shard.
                             let to = Vec3::new(sim.shard_pos.x - wx, 0.0, sim.shard_pos.z - wz).normalize_or_zero();
                             let blink = ((t * 0.7 + (cx * 3 + cz) as f32).sin() > 0.93) as i32 as f32;
@@ -716,16 +710,13 @@ impl Scene {
                             g.draw(gl, Mesh::Sphere, &xform(e, Vec3::new(0.8, 0.8 * (1.0 - blink * 0.85), 0.3)), &Look::glow([1.0, 0.97, 0.9], 0.7));
                             g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
                         }
-                        let low = h < 1.0;
                         if sim.final_room || sim.basement.is_some() {
                             // The real place: plain, square walls, a skirting board in the accent.
-                            let hh = if low { h } else if sim.basement.is_some() { 4.6 } else { 3.4 };
+                            let hh = if sim.basement.is_some() { 4.6 } else { 3.4 };
                             g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, hh * 0.5, wz), Vec3::new(CELL, hh, CELL)), &Look::flat(col));
-                            if !low {
-                                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
-                            }
+                            g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
                         } else {
-                            self.draw_wall(gl, style, cx, cz, wx, wz, if low { h } else { h * 0.0 + wall_h(style, cx, cz) }, col, spec, t, breathing);
+                            self.draw_wall(gl, style, cx, cz, wx, wz, wall_h(style, cx, cz), col, spec, t, breathing);
                         }
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
@@ -790,15 +781,6 @@ impl Scene {
         let yaw = (hash2(cx + 17, cz + 29) - 0.5) * std::f32::consts::PI;
         let look = |c: [f32; 3], e: f32| Look { color: [c[0], c[1], c[2], 1.0], emissive: e, pattern: style.pattern(), breathe: breathing };
         let base_e = 0.05 + spec.mood.glow * 0.1;
-        if h < 1.0 {
-            // Cut away near the camera: a low stump, whatever the style.
-            if style == Style::Trippy {
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &look(col, base_e));
-            } else {
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, 0.1, wz), Vec3::new(CELL * 1.0, h * 1.2, CELL * 1.0)), &look(col, base_e));
-            }
-            return;
-        }
         match style {
             Style::Uncanny => {
                 // Slabs of slightly wrong height; now and then one hangs off the floor.
@@ -1695,13 +1677,13 @@ impl Scene {
             let mut s = r.range(1.0, 1.25) * if d.nightmare { 1.2 } else { 1.0 };
             let mut at = at;
             if !portrait {
-                // Sink or raise it so its face sits a little below the level of your eyes,
-                // just under the top of the usual view: it watches from out of the abyss,
-                // its body lost below. Further ones are bigger, so they all loom alike.
+                // Sink or raise it so its face sits just over the horizon of your eyes, where a
+                // level look finds it over the walls and islands: it watches from out of the
+                // abyss, its body lost below. Further ones are bigger, so they all loom alike.
                 let far = Vec3::new(at.x - cam_pos.x, 0.0, at.z - cam_pos.z).length();
                 s *= (far / 150.0).clamp(0.85, 1.5);
                 // In a nightmare it stands taller, peering in over the walls.
-                let dip = if d.nightmare { 0.14 } else { 0.22 };
+                let dip = if d.nightmare { -0.09 } else { -0.04 };
                 at.y = cam_pos.y - far * dip - FACE[kind.min(4) as usize] * s;
             }
             // Does it see you? Standing still (or reading) it stops drifting and turns to face

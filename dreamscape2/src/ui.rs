@@ -497,7 +497,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // shard is yours) circling the middle of your view toward the next thing to do
     // (pointing up means straight ahead), with a dotted trail and how far it is.
     if let Some((dir, dist)) = goal_dir(sim) {
-        if dist > 6.0 {
+        // Not over a conversation: you are looking at who you speak with.
+        if dist > 6.0 && sim.talk.is_none() {
             use crate::eye::{arrow_cells, hue, snap8};
             let px = (4.0 * u).round().max(2.0);
             let fs = snap8(dir);

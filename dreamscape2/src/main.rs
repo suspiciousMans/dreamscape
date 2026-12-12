@@ -1132,7 +1132,9 @@ impl Dreamscape {
                     if let Some(sim) = f.sim.as_mut() {
                         let k: usize = v.parse().unwrap_or(0);
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
-                            sim.p.pos = n.pos + dust_engine::glam::Vec3::new(2.0, 0.0, 3.0);
+                            // With DREAMSCAPE_NPC_TALK, close enough to speak (and the shot starts the talk).
+                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
+                            sim.p.pos = n.pos + off;
                         }
                     }
                 }
@@ -1491,8 +1493,16 @@ impl Game for Dreamscape {
             self.flow.meet_step(dt, (n.ok || click) && self.flow.screen_t > 0.3, nav);
         }
         if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
-            // The dream stays behind the page and the talk.
+            // The dream stays behind the page and the talk; you turn to whoever you speak with.
             if let Some(sim) = self.flow.sim.as_ref() {
+                let who = match self.flow.screen {
+                    Screen::Meet => sim.meeting.as_ref().map(|f| f.pos + Vec3::Y * 1.5),
+                    Screen::Shadow => sim.shadow.as_ref().map(|s| s.pos + Vec3::Y * 1.1),
+                    _ => None,
+                };
+                if let Some(at) = who {
+                    turn_to(&mut self.cam, sim.p.pos, at, dt);
+                }
                 self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
             }
         }
@@ -1539,7 +1549,8 @@ impl Game for Dreamscape {
                 }
                 // Debug: DREAMSCAPE_STRIKE=1 swings just before the shot, to see the flash.
                 let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
-                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk: false, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
+                let talk = std::env::var("DREAMSCAPE_NPC_TALK").is_ok() && self.frame == 10;
+                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
             } else {
                 let mut inp = self.game_input(ctx);
                 // Through your own eyes: the mouse (captured while you play), the right stick,
@@ -1577,11 +1588,20 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            // Talking to someone, you turn to look at them.
+            if let Some(at) = self.flow.sim.as_ref().and_then(|s| s.talk.as_ref().map(|tk| (s.p.pos, s.npcs[tk.npc].pos + Vec3::Y * 1.5))) {
+                if !bot {
+                    turn_to(&mut self.cam, at.0, at.1, dt);
+                }
+            }
             if let Some(sim) = self.flow.sim.as_ref() {
                 // The head bobs a little as you walk (not at all with reduced motion).
                 let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
+                // A dash or haste widens the view a touch, so speed reads without seeing yourself.
+                let kick = if self.flow.save.settings.reduced_motion { 0.0 } else if sim.p.dash > 0.0 { 12.0 } else if sim.haste_t > 0.0 { 5.0 } else { 0.0 };
+                self.cam.kick += (kick - self.cam.kick) * (1.0 - (-dt * 8.0).exp());
                 // SKYLOOK lifts your eyes high over the dream for a few seconds.
                 self.cam.eyes(sim.p.pos + Vec3::Y * sim.sky_rise(), sim.mods.has_twist(Twist::Tiny));
                 let rise = sim.sky_rise();
@@ -1654,6 +1674,10 @@ impl Game for Dreamscape {
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = 0.7;
                         }
+                    }
+                    // Landing: the knees take it, and so do the eyes.
+                    Ev::Land if !self.flow.save.settings.reduced_motion => {
+                        self.cam.bob = -0.14;
                     }
                     _ => {}
                 }
@@ -1942,4 +1966,19 @@ fn save_png(gl: &glow::Context, size: (u32, u32), path: &str) -> Result<()> {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     App::run("Dreamscape", 1280, 720, Dreamscape::new())
+}
+
+/// Ease the head round to look at `at` from a dreamer standing at `me`.
+fn turn_to(cam: &mut Camera, me: Vec3, at: Vec3, dt: f32) {
+    let eye = me + Vec3::Y * scene::EYE_HEIGHT;
+    let d = at - eye;
+    let flat = Vec2::new(d.x, d.z);
+    if flat.length() < 0.2 {
+        return;
+    }
+    let yaw = flat.x.atan2(-flat.y);
+    let pitch = d.y.atan2(flat.length()).clamp(-scene::PITCH_LIMIT, scene::PITCH_LIMIT);
+    let k = 1.0 - (-dt * 5.0).exp();
+    let dy = (yaw - cam.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    cam.look(dy * k, (pitch - cam.pitch) * k);
 }

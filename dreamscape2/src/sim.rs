@@ -13,6 +13,8 @@ pub const RADIUS: f32 = 0.32;
 /// How long a strike's flash lasts: the fan's sweep plus its last sparks.
 pub const SWING_LIFE: f32 = 0.36;
 pub const BASE_SPEED: f32 = 6.0;
+/// A fear counts as seen when it is inside your view: cos of about 60 degrees off where you look.
+pub const SEEN_COS: f32 = 0.5;
 /// Seconds of listening to hear a fear out, how far a fear can be, and how
 /// calm it must be to stop attacking.
 pub const CALM_SECS: f32 = 2.0;
@@ -1232,7 +1234,14 @@ impl Sim {
     /// The character close enough to talk to.
     pub fn npc_near(&self) -> Option<usize> {
         let me = self.p.pos;
-        self.npcs.iter().enumerate().filter(|(_, n)| n.plane as usize == self.plane).map(|(i, n)| (i, (n.pos - me).truncate_xz().length())).filter(|(_, d)| *d < 2.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+        let look = self.last_view.normalize_or_zero();
+        // Within reach, the one you are looking at wins over the one merely nearest.
+        let score = |n: &Npc| {
+            let to = (n.pos - me).truncate_xz();
+            let d = to.length();
+            (d, d + (1.0 - look.dot(to.normalize_or_zero())) * 1.5)
+        };
+        self.npcs.iter().enumerate().filter(|(_, n)| n.plane as usize == self.plane).map(|(i, n)| (i, score(n))).filter(|(_, (d, _))| *d < 2.6).min_by(|a, b| a.1 .1.total_cmp(&b.1 .1)).map(|x| x.0)
     }
 
     /// The dreamer close enough to speak to.
@@ -2634,7 +2643,8 @@ impl Sim {
         if d < 1.2 {
             return true;
         }
-        view.normalize_or_zero().dot(to / d) > -0.1
+        // Seen means on screen: inside the eyes' view (about 60 degrees either side).
+        view.normalize_or_zero().dot(to / d) > SEEN_COS
     }
 
     fn update_foes(&mut self, dt: f32) {
