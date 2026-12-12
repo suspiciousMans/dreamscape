@@ -141,6 +141,8 @@ fn wall_h(style: Style, cx: i32, cz: i32) -> f32 {
 }
 
 pub struct Scene {
+    /// The basement's music box is playing (main sets it each frame).
+    pub music_box_on: bool,
     pub gfx: Gfx,
     pub fx: Vec<Fx>,
     rise: f32,
@@ -176,7 +178,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 
 impl Scene {
     pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
-        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, mood: Default::default(), last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
+        Ok(Scene { music_box_on: false, gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, mood: Default::default(), last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
     }
 
     pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
@@ -2847,6 +2849,17 @@ impl Scene {
             }
         }
         let Some(b) = sim.basement.as_ref() else { return };
+        {
+            // The music box: a small lacquered box on a stand, its lid open, a dancer turning while it plays.
+            let at = b.music_box();
+            let playing = self.music_box_on;
+            g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 0.4, Vec3::new(0.25, 0.8, 0.25)), &Look::glow([0.3, 0.2, 0.15], 0.2));
+            g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.95, Vec3::new(0.8, 0.3, 0.55)), &Look::glow([0.55, 0.18, 0.2], 0.45));
+            g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 1.25, -0.27), Vec3::new(0.8, 0.5, 0.04), 0.0, -0.35, 0.0), &Look::glow([0.6, 0.22, 0.25], 0.45));
+            let spin = if playing { t * 2.2 } else { 0.0 };
+            g.draw(gl, Mesh::Cone, &xform_rot(at + Vec3::Y * 1.25, Vec3::new(0.14, 0.25, 0.14), spin, 0.0, 0.0), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
+            g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 1.42, Vec3::splat(0.07)), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
+        }
         let info = &crate::place::INFOS[sim.place_idx.min(crate::place::INFOS.len() - 1)];
         let dark = scale3(info.col, 0.3);
         for f in b.furn.iter().flatten() {

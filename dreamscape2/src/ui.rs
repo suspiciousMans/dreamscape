@@ -188,6 +188,14 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         diamond(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(GOLD, k * (0.7 + 0.3 * (t * 3.0).sin())), None);
         p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
     }
+    if f.box_near {
+        let pw = 460.0 * u;
+        let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
+        p.rect_filled(r, 10.0 * u, a(Color32::from_rgb(18, 10, 8), 0.7));
+        let now = f.music_box.map_or("silent".to_string(), |t| t.spec().name.to_lowercase());
+        text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &format!("a music box  ·  {now}"), 19.0 * u, a(PAPER, 0.95));
+        text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, "[T] wind it: the songs of the dreams you have been to", 15.0 * u, a(GOLD, 0.9));
+    }
     if let Some(pin) = &f.base_hint {
         let pw = 460.0 * u;
         let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));

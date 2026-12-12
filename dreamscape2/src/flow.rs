@@ -149,6 +149,9 @@ pub struct Flow {
     pub stairs_armed: bool,
     /// What you can touch in the basement right now.
     pub base_hint: Option<crate::basement::Pin>,
+    /// The basement's music box: standing at it, and the dream whose music it plays (None: silent).
+    pub box_near: bool,
+    pub music_box: Option<Theme>,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
@@ -209,7 +212,7 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None, box_near: false, music_box: None,
             chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
             offers: vec![], opened: vec![], waking_run: None, opening_skip: false, debug_open_t: None,
         }
@@ -595,6 +598,8 @@ impl Flow {
             self.save.lore.basement_known = b.plan.rooms();
         }
         self.base_hint = None;
+        self.box_near = false;
+        self.music_box = None;
         self.persist();
         match self.stash.take() {
             Some(mut s) => {
@@ -617,6 +622,32 @@ impl Flow {
     }
 
     /// One frame in the basement: walk, wander into rooms, touch what is pinned.
+    /// The dreams whose music the box can play: every kind of dream you have been to, in atlas order.
+    pub fn music_box_tracks(&self) -> Vec<Theme> {
+        crate::dream::ALL_THEMES.iter().copied().filter(|t| self.save.booklet.visits.contains_key(&format!("{t:?}")) || self.save.booklet.atlas.contains_key(&format!("{t:?}"))).collect()
+    }
+
+    /// Wind the music box: the next dream's music, and after the last one, silence.
+    pub fn wind_music_box(&mut self) {
+        let tracks = self.music_box_tracks();
+        if tracks.is_empty() {
+            self.toast("THE MUSIC BOX", "it has no songs yet. dream, and it will learn them.", 2.5);
+            return;
+        }
+        let next = match self.music_box.and_then(|t| tracks.iter().position(|x| *x == t)) {
+            None => Some(tracks[0]),
+            Some(i) => tracks.get(i + 1).copied(),
+        };
+        self.music_box = next;
+        match next {
+            Some(t) => {
+                let k = tracks.iter().position(|x| *x == t).unwrap_or(0) + 1;
+                self.toast(t.spec().name.to_uppercase(), format!("song {k} of {}", tracks.len()), 2.5);
+            }
+            None => self.toast("THE MUSIC BOX", "it winds down", 1.5),
+        }
+    }
+
     fn update_basement(&mut self, input: &Input, dt: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
@@ -651,9 +682,13 @@ impl Flow {
             self.persist();
         }
         self.base_hint = hint.clone();
+        let box_at = self.sim.as_ref().and_then(|s| s.basement.as_ref().map(|b| (b.music_box() - s.p.pos).length()));
+        self.box_near = hint.is_none() && box_at.map_or(false, |d| d < crate::basement::REACH);
         if input.talk {
             if let Some(pin) = hint {
                 self.touch_pin(pin);
+            } else if self.box_near {
+                self.wind_music_box();
             }
         }
     }

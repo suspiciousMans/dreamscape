@@ -1571,6 +1571,11 @@ impl Game for Dreamscape {
                 let still = self.flow.save.settings.reduced_motion || !self.flow.save.settings.head_bob || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
+                // Debug: DREAMSCAPE_YAW=radians turns the head, for screenshots of what is beside you.
+                if let Some(y) = std::env::var("DREAMSCAPE_YAW").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    self.cam.yaw = y;
+                    self.cam.pitch = -0.25;
+                }
                 self.cam.eyes(sim.p.pos, sim.tiny());
                 self.snap_cam = false;
             }
@@ -1631,6 +1636,8 @@ impl Game for Dreamscape {
                         }
                     }
                     Ev::Linked => self.flash = 0.8,
+                    // The music drops out right before something frightening (and for the strange and rare).
+                    Ev::GrayCame | Ev::Sighted(_) | Ev::BossWindup | Ev::ShadowSeen | Ev::Turn(_) => self.audio.hush(2.5),
                     Ev::GrayTouch => self.flash = 1.0,
                     Ev::BossLunge | Ev::BossDown => {
                         if !self.flow.save.settings.reduced_motion {
@@ -1642,21 +1649,26 @@ impl Game for Dreamscape {
             }
         }
         // Music follows the dream.
+        let boxed = self.flow.sim.as_ref().map_or(false, |s| s.basement.is_some()) && self.flow.music_box.is_some();
         let theme = match (self.flow.screen, self.flow.sim.as_ref()) {
+            _ if boxed => self.flow.music_box,
             (Screen::Title | Screen::Store | Screen::Booklet | Screen::Codex | Screen::Achievements | Screen::Cards | Screen::Packs | Screen::Summary, _) => Some(self.menu_background(self.wall).dream.theme),
             (_, Some(s)) => Some(s.dream.theme),
             _ => None,
         };
         // ...and, in an open dream, the plane you stand on.
         let plane = match (theme, self.flow.sim.as_ref()) {
-            (Some(t), Some(s)) if s.dream.theme == t => audio::plane_sound(s),
+            (Some(t), Some(s)) if s.dream.theme == t && !boxed => audio::plane_sound(s),
             _ => None,
         };
         let stage = match (theme, self.flow.sim.as_ref()) {
-            (Some(t), Some(s)) if s.dream.theme == t && self.flow.run.is_some() => Some(s.sleep_stage()),
+            (Some(t), Some(s)) if s.dream.theme == t && self.flow.run.is_some() && !boxed => Some(s.sleep_stage()),
             _ => None,
         };
         self.audio.set_place(theme, plane, stage);
+        if let Some(sc) = self.scene.as_mut() {
+            sc.music_box_on = boxed;
+        }
         // The hum that leads to the goal: panned by where it lies from the camera.
         let hum = match self.flow.sim.as_ref() {
             Some(s) if self.flow.screen == Screen::Playing && self.flow.save.settings.hum => s.next_step().map(|(_, goal)| {
