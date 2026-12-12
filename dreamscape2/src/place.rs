@@ -351,7 +351,7 @@ pub fn make_final(d: &mut Dream, info: &PlaceInfo) -> FinalRoom {
     d.pieces.clear();
     d.caches.clear();
     d.tokens.clear();
-    d.exits = vec![Exit { pos: portal, theme: Theme::Lobby }];
+    d.exits = vec![Exit { pos: portal, theme: Theme::Lobby, door: Default::default() }];
     d.springs.clear();
     d.lanterns.clear();
     d.planes.clear();

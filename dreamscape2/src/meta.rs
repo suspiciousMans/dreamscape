@@ -412,6 +412,10 @@ pub struct SaveFile {
     /// Cards that are not dreams (keepsakes, beings, places...): kept apart from the
     /// deck and used from the Basement.
     pub collection: Vec<crate::packs::Extra>,
+    /// Shards taken across every run: the ladder of lifetime unlocks.
+    pub ladder_shards: u32,
+    /// The best daily score, and the day it was set.
+    pub daily_best: Option<(String, u32)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

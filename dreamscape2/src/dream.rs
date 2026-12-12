@@ -1255,9 +1255,8 @@ impl Size {
     pub fn pieces(self) -> usize {
         match self {
             Size::Small => 0,
-            Size::Medium => 2,
-            Size::Large => 3,
-            Size::Vast => 4,
+            Size::Medium => 1,
+            Size::Large | Size::Vast => 2,
         }
     }
     pub fn exits(self) -> usize {
@@ -1330,13 +1329,14 @@ impl Theme {
         if self.spec().feature == Feature::Loop || self.is_special() || self.home_size() == Size::Small {
             return Size::Small;
         }
-        if depth <= 2 && s > Size::Medium {
+        // The first act stays quick: nothing past medium until depth four, nothing vast until seven.
+        if depth <= 3 && s > Size::Medium {
             s = Size::Medium;
-        } else if depth <= 4 && s == Size::Vast {
+        } else if depth <= 6 && s == Size::Vast {
             s = s.down();
         }
         let mut r = Rng::new(seed ^ 0x51_2E);
-        if depth >= 6 && r.chance(0.25) {
+        if depth >= 8 && r.chance(0.25) {
             s = s.up();
         }
         s
@@ -1478,6 +1478,8 @@ impl District {
 pub struct Exit {
     pub pos: Pos,
     pub theme: Theme,
+    /// What kind of dream waits behind it.
+    pub door: crate::route::Door,
 }
 
 /// Next dreams for a dream's exits: mostly its own neighbours, now and then anywhere.
@@ -2485,7 +2487,7 @@ fn build(theme: Theme, depth: u32, seed: u64, swarm: bool, rng: &mut Rng) -> Opt
     let route = grid.path(start, portal)?;
     let _ = grid.path(start, shard)?;
     let themes = exit_themes(theme, exits_at.len(), rng);
-    let exits: Vec<Exit> = exits_at.iter().zip(themes).map(|(p, t)| Exit { pos: *p, theme: t }).collect();
+    let exits: Vec<Exit> = exits_at.iter().zip(themes).map(|(p, t)| Exit { pos: *p, theme: t, door: Default::default() }).collect();
 
     // Veins follow the route, and spurs to the shard and every piece.
     let mut veins = vec![false; grid.w * grid.h];
@@ -2764,7 +2766,7 @@ fn build_nightmare(theme: Theme, depth: u32, seed: u64, rng: &mut Rng) -> Option
         veins, fog: vec![false; n * n], gates: vec![], pads: vec![], route: vec![start, portal], nightmare: true,
         name: "THE HUNTER'S ROOM".into(), line: "something that knows your name is waiting.".into(),
         size: Size::Small, districts: vec![], hub: None, pieces: vec![], caches: vec![], tokens: vec![],
-        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng) }], springs: vec![], belts: vec![0; n * n], lanterns: vec![], planes: vec![], cache_plane: vec![], token_plane: vec![], npcs: vec![], critters: vec![], keepsake: None,
+        exits: vec![Exit { pos: portal, theme: next_theme(theme, rng), door: Default::default() }], springs: vec![], belts: vec![0; n * n], lanterns: vec![], planes: vec![], cache_plane: vec![], token_plane: vec![], npcs: vec![], critters: vec![], keepsake: None,
     })
 }
 

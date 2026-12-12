@@ -29,6 +29,8 @@ pub struct Camera {
     pub fov: f32,
     /// The head's bob as you walk, so the eyes feel carried.
     pub bob: f32,
+    /// Degrees the view widens by while you dash.
+    pub kick: f32,
 }
 
 /// The dreamer's eye height, and a small dreamer's.
@@ -40,7 +42,7 @@ pub const PITCH_LIMIT: f32 = 1.35;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0 }
+        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0, kick: 0.0 }
     }
 
     /// Turn and tilt the head, within limits.
@@ -60,7 +62,7 @@ impl Camera {
         let h = if tiny { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
         self.pos = p + Vec3::Y * (h + self.bob);
         self.target = self.pos + self.look_dir() * 6.0;
-        self.fov = FOV;
+        self.fov = FOV + self.kick;
     }
 
     /// Where the camera faces, flat on the ground.
@@ -82,6 +84,21 @@ impl Camera {
 /// Errand marks and the sign over someone with an errand.
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
+
+/// An exit's colour: the kind of dream behind it, or one of three when they are all ordinary.
+/// A floor paler than this burns to flat white under a bright sky and your own light
+/// (ice, snow, cloud): keep its hue, cap how light it is.
+pub fn tame_floor(c: [f32; 3]) -> [f32; 3] {
+    let lum = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    if lum > 0.6 { scale3(c, 0.6 / lum) } else { c }
+}
+
+pub fn exit_color(sim: &Sim, i: usize) -> [f32; 3] {
+    match sim.dream.exits.get(i).map(|e| e.door) {
+        Some(crate::route::Door::Plain) | None => EXIT_COLORS[i % 3],
+        Some(d) => d.color(),
+    }
+}
 
 /// How far each kind of giant's face is above its root (in its own scale).
 const FACE: [f32; 5] = [-14.0, -22.0, -21.0, -19.5, -4.0];
@@ -316,9 +333,15 @@ impl Scene {
         let fog = scale3(fog, 1.0 - 0.9 * spot_k);
 
         let mut lights = vec![];
-        lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], 0.9)));
+        // Your own small light. Nightmare floors are pale and their grade is hard, so it burns low there.
+        let fl = spec.floor;
+        let lum = fl[0] * 0.3 + fl[1] * 0.55 + fl[2] * 0.15;
+        // A pale floor (ice, snow, cloud) under your own light glares: dim it on bright floors.
+        let glare = (1.25 - lum).clamp(0.45, 1.0);
+        let own = if sim.dream.nightmare { 0.5 } else { 0.9 * glare };
+        lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], own)));
         if !sim.shard_taken {
-            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, if sim.shard_sealed() { [0.8, 0.6, 1.0] } else { [0.3, 0.9, 1.0] }));
+            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, scale3(if sim.shard_sealed() { [0.8, 0.6, 1.0] } else { [0.3, 0.9, 1.0] }, glare)));
         }
         for (i, c) in sim.dream.lanterns.iter().enumerate() {
             if sim.lit[i] {
@@ -334,7 +357,7 @@ impl Scene {
         for (i, s) in sim.dream.sigils.iter().enumerate() {
             if !sim.sigils_taken[i] {
                 let c = Dream::center(*s);
-                lights.push((Vec3::new(c.0, 1.5, c.1), 7.0, [1.0, 0.2, 0.2]));
+                lights.push((Vec3::new(c.0, 1.5, c.1), 7.0, [0.8, 0.12, 0.12]));
             }
         }
         for m in &sim.motes {
@@ -392,7 +415,7 @@ impl Scene {
                 [f(5.0), f(3.0), f(1.0)]
             };
             let mut p = [[0.0f32; 3]; 5];
-            p[0] = spec.floor; p[1] = accent;
+            p[0] = tame_floor(spec.floor); p[1] = accent;
             let n = 3 + r.below(3);
             let h0 = r.f();
             for i in 2..5 {
@@ -432,7 +455,7 @@ impl Scene {
         }
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
-        self.draw_cells(gl, sim, &spec, t, far, cam.ground_fwd());
+        self.draw_cells(gl, sim, &spec, t, far);
         self.draw_props(gl, sim, &spec, t, far);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
@@ -500,9 +523,14 @@ impl Scene {
                 self.fx.swap_remove(i);
                 continue;
             }
-            let a = (f.life / f.max).clamp(0.0, 1.0);
+            // Bursts happen where you stand, which in first person is inside your head:
+            // fade a spark out as it nears the eye instead of filling the view with it.
+            let near = ((f.pos.distance(cam.pos) - 0.9) / 1.8).clamp(0.0, 1.0);
+            let a = (f.life / f.max).clamp(0.0, 1.0) * near;
             let s = f.size * (0.4 + a);
-            g.draw(gl, Mesh::Cube, &xform_rot(f.pos, Vec3::splat(s), t * 3.0 + i as f32, 0.6, 0.0), &Look::glow(f.color, 1.5).alpha(a));
+            if a > 0.01 {
+                g.draw(gl, Mesh::Cube, &xform_rot(f.pos, Vec3::splat(s), t * 3.0 + i as f32, 0.6, 0.0), &Look::glow(f.color, 1.5).alpha(a));
+            }
             i += 1;
         }
         // Drifting motes of the dream's own colour.
@@ -604,7 +632,7 @@ impl Scene {
         g.set_blend(gl, false);
     }
 
-    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32, cam_fwd: Vec3) {
+    fn draw_cells(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         let g = &self.gfx;
         let grid = &sim.dream.grid;
         let pc = cell_of(sim.p.pos.x, sim.p.pos.z);
@@ -620,6 +648,7 @@ impl Scene {
             if feature == Feature::Ice {
                 col = mix(col, [0.9, 0.97, 1.0], 0.35);
             }
+            let col = tame_floor(col);
             let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
             g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
             self.draw_other_levels(gl, sim, t);
@@ -670,6 +699,7 @@ impl Scene {
                             col = mix(col, [0.9, 0.97, 1.0], 0.35);
                             emis += 0.08;
                         }
+                        col = tame_floor(col);
                         if feature == Feature::Beat || spec.mood.bpm > 0.0 {
                             let ph = (t * spec.mood.bpm.max(1.0) / 60.0 + (cx + cz) as f32 * 0.1).fract();
                             emis += (1.0 - ph * 3.0).max(0.0) * 0.25;
@@ -689,18 +719,10 @@ impl Scene {
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Wall => {
-                        // Cut-away: walls between the camera and the dreamer sink low.
-                        // Measured along the way back toward the camera, wherever it has turned.
-                        let (bx, bz) = (-cam_fwd.x, -cam_fwd.z);
-                        let (ox, oz) = ((cx - pc.0) as f32, (cz - pc.1) as f32);
-                        let along = ox * bx + oz * bz;
-                        let side = (ox * bz - oz * bx).abs();
-                        let mut h = 3.2;
-                        if along > 0.5 && along < 7.0 && side <= 2.0 + along / 3.0 {
-                            h = 0.6;
-                        }
+                        // Through your own eyes nothing stands between you and the view:
+                        // walls keep their full height (no cut-away).
                         let col = spec.wall;
-                        if feature == Feature::Watchers && h > 1.0 && (cx * 31 + cz * 17) % 5 == 0 {
+                        if feature == Feature::Watchers && (cx * 31 + cz * 17) % 5 == 0 {
                             // An eye in the wall, turning toward the shard.
                             let to = Vec3::new(sim.shard_pos.x - wx, 0.0, sim.shard_pos.z - wz).normalize_or_zero();
                             let blink = ((t * 0.7 + (cx * 3 + cz) as f32).sin() > 0.93) as i32 as f32;
@@ -708,16 +730,13 @@ impl Scene {
                             g.draw(gl, Mesh::Sphere, &xform(e, Vec3::new(0.8, 0.8 * (1.0 - blink * 0.85), 0.3)), &Look::glow([1.0, 0.97, 0.9], 0.7));
                             g.draw(gl, Mesh::Sphere, &xform(e + to * 0.14, Vec3::splat(0.32)), &Look::glow(spec.accent, 1.0));
                         }
-                        let low = h < 1.0;
                         if sim.final_room || sim.basement.is_some() {
                             // The real place: plain, square walls, a skirting board in the accent.
-                            let hh = if low { h } else if sim.basement.is_some() { 4.6 } else { 3.4 };
+                            let hh = if sim.basement.is_some() { 4.6 } else { 3.4 };
                             g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, hh * 0.5, wz), Vec3::new(CELL, hh, CELL)), &Look::flat(col));
-                            if !low {
-                                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
-                            }
+                            g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 0.18, wz), Vec3::new(CELL * 1.02, 0.36, CELL * 1.02)), &Look::flat(scale3(spec.accent, 0.5)));
                         } else {
-                            self.draw_wall(gl, style, cx, cz, wx, wz, if low { h } else { h * 0.0 + wall_h(style, cx, cz) }, col, spec, t, breathing);
+                            self.draw_wall(gl, style, cx, cz, wx, wz, wall_h(style, cx, cz), col, spec, t, breathing);
                         }
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
@@ -782,15 +801,6 @@ impl Scene {
         let yaw = (hash2(cx + 17, cz + 29) - 0.5) * std::f32::consts::PI;
         let look = |c: [f32; 3], e: f32| Look { color: [c[0], c[1], c[2], 1.0], emissive: e, pattern: style.pattern(), breathe: breathing };
         let base_e = 0.05 + spec.mood.glow * 0.1;
-        if h < 1.0 {
-            // Cut away near the camera: a low stump, whatever the style.
-            if style == Style::Trippy {
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.99, h, CELL * 0.99)), &look(col, base_e));
-            } else {
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, 0.1, wz), Vec3::new(CELL * 1.0, h * 1.2, CELL * 1.0)), &look(col, base_e));
-            }
-            return;
-        }
         match style {
             Style::Uncanny => {
                 // Slabs of slightly wrong height; now and then one hangs off the floor.
@@ -1388,7 +1398,7 @@ impl Scene {
             let base = Vec3::new(x, 0.0, z);
             let dir = up as f32;
             g.set_fog_cap(gl, 0.3);
-            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.05, Vec3::new(2.4, 0.1, 2.4)), &Look::glow(col, 1.3));
+            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.05, Vec3::new(2.4, 0.1, 2.4)), &Look::glow(col, 0.8));
             g.draw(gl, Mesh::Spiky, &xform_rot(base + Vec3::Y * (1.2 + 0.2 * (t * 2.0).sin()), Vec3::splat(0.6), t, 0.0, 0.0), &Look::glow(col, 1.5));
             if me.level < 0 {
                 // Roots: spiral up out of the dark.
@@ -1687,13 +1697,13 @@ impl Scene {
             let mut s = r.range(1.0, 1.25) * if d.nightmare { 1.2 } else { 1.0 };
             let mut at = at;
             if !portrait {
-                // Sink or raise it so its face sits a little below the level of your eyes,
-                // just under the top of the usual view: it watches from out of the abyss,
-                // its body lost below. Further ones are bigger, so they all loom alike.
+                // Sink or raise it so its face sits just over the horizon of your eyes, where a
+                // level look finds it over the walls and islands: it watches from out of the
+                // abyss, its body lost below. Further ones are bigger, so they all loom alike.
                 let far = Vec3::new(at.x - cam_pos.x, 0.0, at.z - cam_pos.z).length();
                 s *= (far / 150.0).clamp(0.85, 1.5);
                 // In a nightmare it stands taller, peering in over the walls.
-                let dip = if d.nightmare { 0.14 } else { 0.22 };
+                let dip = if d.nightmare { -0.09 } else { -0.04 };
                 at.y = cam_pos.y - far * dip - FACE[kind.min(4) as usize] * s;
             }
             // Does it see you? Standing still (or reading) it stops drifting and turns to face
@@ -2061,7 +2071,7 @@ impl Scene {
             g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.78, 0.0), &Look::glow([0.55, 0.45, 0.8], 0.6));
             for k in 0..3 {
                 let a = t * (0.6 + k as f32 * 0.3);
-                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.8, 0.6, 1.0], 1.0));
+                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
             }
             g.set_fog_cap(gl, 1.0);
         } else if !sim.shard_taken && !sim.dream.nightmare {
@@ -2086,7 +2096,7 @@ impl Scene {
             let c = Dream::center(*s);
             let p = Vec3::new(c.0, 1.2 + 0.2 * (t * 2.0 + i as f32).sin(), c.1);
             g.set_fog_cap(gl, 0.4);
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([1.0, 0.25, 0.25], 1.5));
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([0.95, 0.12, 0.16], 0.95));
             g.set_fog_cap(gl, 1.0);
         }
         self.draw_open_world(gl, sim, spec, t, far);
@@ -2095,13 +2105,13 @@ impl Scene {
         let n_exits = sim.dream.exits.len().max(1);
         for ei in 0..if ground { n_exits } else { 0 } {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
-        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(sim, ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
-        g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
+        g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 0.8 } else { 0.2 }));
         for k in 0..8 {
             let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
             let r = 1.3;
-            g.draw(gl, Mesh::Sphere, &xform(pp + Vec3::new(a.cos() * r, 1.0 + (t * 2.0 + k as f32).sin() * 0.4, a.sin() * r), Vec3::splat(0.22)), &Look::glow(col, if open { 1.6 } else { 0.2 }));
+            g.draw(gl, Mesh::Sphere, &xform(pp + Vec3::new(a.cos() * r, 1.0 + (t * 2.0 + k as f32).sin() * 0.4, a.sin() * r), Vec3::splat(0.22)), &Look::glow(col, if open { 1.1 } else { 0.2 }));
         }
         // Ornaments float overhead, and step aside when you are standing in the portal.
         let close = (Vec3::new(pp.x, 0.0, pp.z) - Vec3::new(sim.p.pos.x, 0.0, sim.p.pos.z)).length() < 3.0;
@@ -2146,11 +2156,13 @@ impl Scene {
             for k in 0..4 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.785;
                 let o = Vec3::new(a.cos() * 4.2, 0.0, a.sin() * 4.2);
-                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(spec.wall, 1.1), 0.2 + spec.mood.glow * 0.3));
+                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
                 g.draw(gl, Mesh::Sphere, &xform(c + o + Vec3::Y * (6.4 + 0.2 * (t * 2.0 + k as f32).sin()), Vec3::splat(0.5)), &Look::glow(col, 1.6));
             }
             g.set_blend(gl, true);
-            g.draw(gl, Mesh::Cylinder, &xform(c + Vec3::Y * 20.0, Vec3::new(0.9, 40.0, 0.9)), &Look::glow(col, 1.5).alpha(0.32));
+            // Standing in the beam would wash the whole view white: it thins as you come close.
+            let near_k = ((Vec2::new(c.x - pp.x, c.z - pp.z).length() - 2.0) / 10.0).clamp(0.15, 1.0);
+            g.draw(gl, Mesh::Cylinder, &xform(c + Vec3::Y * 20.0, Vec3::new(0.9, 40.0, 0.9)), &Look::glow(col, 1.5).alpha(0.32 * near_k));
             g.draw(gl, Mesh::Torus, &xform_rot(c + Vec3::Y * 0.1, Vec3::new(7.0, 7.0, 0.3), t * 0.2, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 1.2).alpha(0.6));
             g.set_blend(gl, false);
             for k in 0..4 {
@@ -2324,7 +2336,7 @@ impl Scene {
                     for k in 0..2 {
                         let f = ((t * 1.2 + k as f32 * 0.5) % 1.0) - 0.5;
                         let p = Vec3::new(wx, 0.08, wz) + d * f * CELL;
-                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(0.7, 0.5, 0.25), -yaw, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(spec.accent, 1.3));
+                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(0.7, 0.5, 0.25), -yaw, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(spec.accent, 0.7));
                     }
                 }
             }
@@ -2340,6 +2352,41 @@ impl Scene {
             g.set_fog_cap(gl, if lit { 0.3 } else { 1.0 });
             g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 2.55, Vec3::new(0.55, 0.7, 0.55), t * 0.3, 0.0, 0.0), &if lit { Look::glow([1.0, 0.85, 0.45], 1.8) } else { Look::flat([0.3, 0.28, 0.25]) });
             g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * 2.55, Vec3::new(0.75, 0.9, 0.75), -t * 0.2, 0.0, 0.0), &Look::flat([0.22, 0.18, 0.15]));
+            g.set_fog_cap(gl, 1.0);
+        }
+        // DOWSE: what you are after shines through everything.
+        if sim.dowse_t > 0.0 && sim.level() == 0 {
+            let k = (sim.dowse_t / 1.0).min(1.0);
+            let mut marks: Vec<(Pos, [f32; 3])> = vec![];
+            for (i, c) in sim.dream.pieces.iter().enumerate() {
+                if !sim.pieces_taken[i] {
+                    marks.push((*c, [0.6, 1.0, 1.0]));
+                }
+            }
+            if !sim.shard_taken && !sim.dream.nightmare && sim.dream.pieces.is_empty() {
+                marks.push((sim.dream.shard, [0.6, 1.0, 1.0]));
+            }
+            for (i, c) in sim.dream.caches.iter().enumerate() {
+                if !sim.caches_open[i] {
+                    marks.push((*c, [1.0, 0.8, 0.35]));
+                }
+            }
+            for (i, e) in sim.dream.exits.iter().enumerate() {
+                marks.push((e.pos, exit_color(sim, i)));
+            }
+            if let (Some(c), false) = (sim.packet_at, sim.packet_taken) {
+                marks.push((c, mix(spec.accent, [1.0, 1.0, 1.0], 0.35)));
+            }
+            g.set_fog_cap(gl, 0.0);
+            g.set_blend(gl, true);
+            for (i, (c, col)) in marks.iter().enumerate() {
+                let p = at(*c, 0.0);
+                let pulse = 0.75 + 0.25 * (t * 4.0 + i as f32).sin();
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 30.0, Vec3::new(0.7, 60.0, 0.7)), &Look::glow(*col, 2.0).alpha(0.55 * k * pulse));
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 30.0, Vec3::new(2.2, 60.0, 2.2)), &Look::glow(*col, 1.2).alpha(0.14 * k));
+                g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * (1.0 + ((t * 3.0 + i as f32) % 6.0)), Vec3::new(1.6, 1.6, 0.18), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(*col, 1.6).alpha(0.7 * k));
+            }
+            g.set_blend(gl, false);
             g.set_fog_cap(gl, 1.0);
         }
         // Meteors: a shadow first, then fire from the sky.

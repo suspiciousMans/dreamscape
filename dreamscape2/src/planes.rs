@@ -431,7 +431,7 @@ mod tests {
     fn open_dreams_get_planes_and_everything_is_reachable() {
         let mut with = 0;
         for (i, theme) in ALL_THEMES.iter().enumerate() {
-            for depth in [3u32, 4, 7] {
+            for depth in [4u32, 7, 9] {
                 let d = generate(*theme, depth, 11 + i as u64 * 7, false, false);
                 if d.planes.is_empty() {
                     continue;
