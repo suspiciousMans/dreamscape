@@ -77,7 +77,8 @@ void main() {
         vec3 cam = -transpose(mat3(uView)) * uView[3].xyz;
         vec3 hv = normalize(L + normalize(cam - world.xyz));
         float spec = pow(max(dot(n, hv), 0.0), 24.0);
-        lit = mix(lit, lit * 1.12 + 0.05 + uSunColor * spec * 0.7, uStyleK);
+        // Kept faint: on a big flat floor a Gouraud highlight smears into a white band.
+        lit = mix(lit, lit * 1.1 + 0.04 + uSunColor * spec * 0.16, uStyleK);
     }
     vLit = lit * (1.0 + uPulse * 0.25);
     vNormal = n;

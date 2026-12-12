@@ -134,7 +134,8 @@ void main() {
     } else if (uStyle == 3) {
         // Noir: no colour but red, shadows that are shadows.
         float lum = max(lum3(vLit), 0.001);
-        float hard = mix(0.12, 1.25, smoothstep(0.30, 0.46, lum));
+        // Lit side tops out under white: pale nightmare floors and walls burned out at 1.25.
+        float hard = mix(0.12, 0.92, smoothstep(0.30, 0.46, lum));
         lit = mix(vLit, vLit * (hard / lum), uStyleK);
         base = mix(base, vec3(lum3(base)), uStyleK);
         glow = mix(glow, vec3(1.0, 0.06, 0.08) * (lum3(glow) * 1.6 + uEmissive * 0.3), uStyleK);

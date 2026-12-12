@@ -152,7 +152,7 @@ pub fn draw_chapter(p: &Painter, m: &Metrics, c: &Chapter) {
     }
     let age = CHAPTER_SECS - c.left;
     let k = (age / 1.2).min(1.0).min(c.left / 1.4).clamp(0.0, 1.0);
-    let band = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.42), Vec2::new(m.w, 170.0 * u));
+    let band = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.47), Vec2::new(m.w, 170.0 * u));
     p.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(4, 2, 12, (150.0 * k) as u8));
     let gold = Color32::from_rgb(255, 215, 110);
     text(p, Pos2::new(m.w * 0.5, band.top() + 22.0 * u), Align2::CENTER_TOP, &format!("ACT {}", c.num), 22.0 * u, a(gold, k * 0.9));

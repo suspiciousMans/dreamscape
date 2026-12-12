@@ -477,13 +477,13 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
         Kind::Foyer => {
             let (_, _, light, _) = wing_palette(0.0);
             // A round rug, a lamp, a bench of your place, and the stairs up.
-                        f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.02, c.z), Vec3::new(9.6, 0.05, 9.6), WARM, 0.5));
+            f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.02, c.z), Vec3::new(9.6, 0.05, 9.6), [WARM[0] * 0.7, WARM[1] * 0.7, WARM[2] * 0.7], 0.12));
             f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.07, c.z), Vec3::new(8.4, 0.08, 8.4), [0.45, 0.2, 0.16], 0.05));
             f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.1, c.z), Vec3::new(4.6, 0.08, 4.6), [0.6, 0.3, 0.22], 0.15));
             for z in [c.z - 7.5, c.z + 7.5] {
                 let at = Vec3::new(c.x + 1.0, 0.0, z);
                 f.items.push(item(Mesh::Cylinder, at + Vec3::Y * 1.3, Vec3::new(0.1, 2.6, 0.1), [0.18, 0.14, 0.14], 0.0));
-                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.7, 0.6, 0.7), light, 1.6));
+                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.7, 0.6, 0.7), light, 0.9));
                 f.lights.push((at + Vec3::Y * 2.8, 11.0, light));
             }
             // The stairs up: a doorway of light in the west wall.
@@ -541,7 +541,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             for (sx, sz) in [(-1.0, -1.0), (1.0, 1.0)] {
                 let at = c + Vec3::new(sx * (w * 0.5 - 1.6), 0.0, sz * (d * 0.5 - 1.6));
                 f.items.push(item(Mesh::Cylinder, at + Vec3::Y * 1.3, Vec3::new(0.1, 2.6, 0.1), [0.18, 0.14, 0.14], 0.0));
-                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.65, 0.55, 0.65), light, 1.5));
+                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.65, 0.55, 0.65), light, 0.9));
                 f.lights.push((at + Vec3::Y * 2.8, 9.0, light));
             }
             f.place.push((PlaceProp { cell: (r.x0 + 4, r.z0 + 1), motif: info.motifs[(a as usize) % 3], yaw: 0.0 }, place::coherence(a as usize)));
@@ -626,7 +626,7 @@ f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.04, Vec3::new((w.min(d)) * 0.6
             // A lamp in the corner by the door.
             let lamp = Vec3::new(r.x0 as f32 * CELL + 1.4, 0.0, r.z1 as f32 * CELL + 0.2);
             f.items.push(item(Mesh::Cylinder, lamp + Vec3::Y * 1.2, Vec3::new(0.09, 2.4, 0.09), [0.18, 0.14, 0.14], 0.0));
-            f.items.push(item(Mesh::Sphere, lamp + Vec3::Y * 2.5, Vec3::new(0.6, 0.5, 0.6), light, 1.5));
+            f.items.push(item(Mesh::Sphere, lamp + Vec3::Y * 2.5, Vec3::new(0.6, 0.5, 0.6), light, 0.9));
             f.lights.push((lamp + Vec3::Y * 2.5, 8.0, light));
             // The note, pinned to the far wall, readable again.
             let (pos, size, face, stand) = match r.pin_side {

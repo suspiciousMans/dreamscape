@@ -33,6 +33,7 @@ mod quests;
 mod rng;
 mod relics;
 mod retention;
+mod route;
 mod run;
 mod seedcode;
 mod meet;
@@ -298,8 +299,14 @@ impl Dreamscape {
                     f.set_screen(Screen::Code);
                 }
                 "LUCID STORE" => f.set_screen(Screen::Store),
-                "BOOKLET" => f.set_screen(Screen::Booklet),
-                "CODEX" => f.set_screen(Screen::Codex),
+                "BOOKLET" => {
+                    f.page = 0;
+                    f.set_screen(Screen::Booklet)
+                }
+                "CODEX" => {
+                    f.page = 0;
+                    f.set_screen(Screen::Codex)
+                }
                 "ACHIEVEMENTS" => f.set_screen(Screen::Achievements),
                 "SETTINGS" => f.set_screen(Screen::Settings),
                 "QUIT" => ctx.should_quit = true,
@@ -655,7 +662,22 @@ impl Dreamscape {
                     f.set_screen(Screen::Title);
                 }
             }
-            Screen::Codex | Screen::Achievements => {
+            Screen::Codex => {
+                let pages = ui::codex_pages();
+                if n.right {
+                    f.page = (f.page + 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left {
+                    f.page = (f.page + pages - 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.back || n.ok {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Achievements => {
                 if n.back || n.ok {
                     f.sfx.push(Sfx::Back);
                     f.set_screen(Screen::Title);
@@ -973,6 +995,55 @@ impl Dreamscape {
                         }
                     }
                 }
+                // Debug: use an ability at once (DREAMSCAPE_USE=Skylook); stand by an exit and face it
+                // (DREAMSCAPE_EXIT_NEAR=i); take the shard now, to see its pick (DREAMSCAPE_SHARD_NOW=1).
+                if let Ok(v) = std::env::var("DREAMSCAPE_USE") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        if let Some(a) = crate::run::ALL_ABILITIES.iter().copied().find(|a| format!("{a:?}").eq_ignore_ascii_case(&v)) {
+                            sim.mods.abilities[0] = Some(a);
+                            if let Some(r) = f.run.as_mut() {
+                                r.abilities[0] = Some(a);
+                            }
+                            sim.turns.clear();
+                            sim.use_ability(0);
+                        }
+                    }
+                }
+                if let Some(i) = std::env::var("DREAMSCAPE_EXIT_NEAR").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        if let Some(e) = sim.dream.exits.get(i.min(sim.dream.exits.len().saturating_sub(1))).copied() {
+                            let g = &sim.dream.grid;
+                            let dist = g.dists(e.pos);
+                            let mut best = e.pos;
+                            for z in 0..g.h {
+                                for x in 0..g.w {
+                                    if dist[g.idx(x, z)] == 2 {
+                                        best = (x, z);
+                                    }
+                                }
+                            }
+                            let (x, z) = Dream::center(best);
+                            let (ex, ez) = Dream::center(e.pos);
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                            sim.p.dir = dust_engine::glam::Vec2::new(ex - x, ez - z).normalize_or_zero();
+                        }
+                    }
+                }
+                if std::env::var("DREAMSCAPE_SHARD_NOW").is_ok() {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.turns.clear();
+                        let n = sim.pieces_taken.len();
+                        if n > 0 {
+                            for k in 0..n - 1 {
+                                sim.pieces_taken[k] = true;
+                            }
+                            let (x, z) = Dream::center(sim.dream.pieces[n - 1]);
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                        } else {
+                            sim.p.pos = sim.shard_pos - dust_engine::glam::Vec3::Y * 0.9;
+                        }
+                    }
+                }
                 if std::env::var("DREAMSCAPE_PLACE_NEAR").is_ok() {
                     if let Some(sim) = f.sim.as_mut() {
                         if let Some(pp) = sim.place_props.first().copied() {
@@ -1082,7 +1153,9 @@ impl Dreamscape {
                     if let Some(sim) = f.sim.as_mut() {
                         let k: usize = v.parse().unwrap_or(0);
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
-                            sim.p.pos = n.pos + dust_engine::glam::Vec3::new(2.0, 0.0, 3.0);
+                            // With DREAMSCAPE_NPC_TALK, close enough to speak (and the shot starts the talk).
+                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
+                            sim.p.pos = n.pos + off;
                         }
                     }
                 }
@@ -1441,8 +1514,16 @@ impl Game for Dreamscape {
             self.flow.meet_step(dt, (n.ok || click) && self.flow.screen_t > 0.3, nav);
         }
         if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
-            // The dream stays behind the page and the talk.
+            // The dream stays behind the page and the talk; you turn to whoever you speak with.
             if let Some(sim) = self.flow.sim.as_ref() {
+                let who = match self.flow.screen {
+                    Screen::Meet => sim.meeting.as_ref().map(|f| f.pos + Vec3::Y * 1.5),
+                    Screen::Shadow => sim.shadow.as_ref().map(|s| s.pos + Vec3::Y * 1.1),
+                    _ => None,
+                };
+                if let Some(at) = who {
+                    turn_to(&mut self.cam, sim.p.pos, at, dt);
+                }
                 self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
             }
         }
@@ -1489,7 +1570,8 @@ impl Game for Dreamscape {
                 }
                 // Debug: DREAMSCAPE_STRIKE=1 swings just before the shot, to see the flash.
                 let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
-                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk: false, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
+                let talk = std::env::var("DREAMSCAPE_NPC_TALK").is_ok() && self.frame == 10;
+                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
             } else {
                 let mut inp = self.game_input(ctx);
                 // Through your own eyes: the mouse (captured while you play), the right stick,
@@ -1527,16 +1609,36 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            // Talking to someone, you turn to look at them.
+            if let Some(at) = self.flow.sim.as_ref().and_then(|s| s.talk.as_ref().map(|tk| (s.p.pos, s.npcs[tk.npc].pos + Vec3::Y * 1.5))) {
+                if !bot {
+                    turn_to(&mut self.cam, at.0, at.1, dt);
+                }
+            }
             if let Some(sim) = self.flow.sim.as_ref() {
                 // The head bobs a little as you walk (not at all with reduced motion).
                 let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                // A dash or haste widens the view a touch, so speed reads without seeing yourself.
+                let kick = if self.flow.save.settings.reduced_motion { 0.0 } else if sim.p.dash > 0.0 { 12.0 } else if sim.haste_t > 0.0 { 5.0 } else { 0.0 };
+                self.cam.kick += (kick - self.cam.kick) * (1.0 - (-dt * 8.0).exp());
+                // SKYLOOK lifts your eyes high over the dream for a few seconds.
+                self.cam.eyes(sim.p.pos + Vec3::Y * sim.sky_rise(), sim.mods.has_twist(Twist::Tiny));
+                let rise = sim.sky_rise();
+                if rise > 0.0 {
+                    // ...and tips your head down to look over it.
+                    let k = (rise / 14.0).clamp(0.0, 1.0);
+                    let down = (self.cam.ground_fwd() * 0.9 - Vec3::Y).normalize();
+                    let dir = self.cam.look_dir().lerp(down, k).normalize();
+                    self.cam.target = self.cam.pos + dir * 6.0;
+                }
                 self.snap_cam = false;
             }
         } else {
-            for t in self.flow.toasts.iter_mut() {
+            // A pick hides the toasts; they wait and show once it is made.
+            let hold = matches!(self.flow.screen, Screen::Pick | Screen::Pause);
+            for t in self.flow.toasts.iter_mut().filter(|_| !hold) {
                 t.left -= dt;
             }
             self.flow.toasts.retain(|t| t.left > 0.0);
@@ -1595,6 +1697,10 @@ impl Game for Dreamscape {
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = 0.7;
                         }
+                    }
+                    // Landing: the knees take it, and so do the eyes.
+                    Ev::Land if !self.flow.save.settings.reduced_motion => {
+                        self.cam.bob = -0.14;
                     }
                     _ => {}
                 }
@@ -1883,4 +1989,19 @@ fn save_png(gl: &glow::Context, size: (u32, u32), path: &str) -> Result<()> {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     App::run("Dreamscape", 1280, 720, Dreamscape::new())
+}
+
+/// Ease the head round to look at `at` from a dreamer standing at `me`.
+fn turn_to(cam: &mut Camera, me: Vec3, at: Vec3, dt: f32) {
+    let eye = me + Vec3::Y * scene::EYE_HEIGHT;
+    let d = at - eye;
+    let flat = Vec2::new(d.x, d.z);
+    if flat.length() < 0.2 {
+        return;
+    }
+    let yaw = flat.x.atan2(-flat.y);
+    let pitch = d.y.atan2(flat.length()).clamp(-scene::PITCH_LIMIT, scene::PITCH_LIMIT);
+    let k = 1.0 - (-dt * 5.0).exp();
+    let dy = (yaw - cam.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    cam.look(dy * k, (pitch - cam.pitch) * k);
 }
