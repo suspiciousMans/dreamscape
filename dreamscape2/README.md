@@ -29,6 +29,27 @@ Settings has FIELD OF VIEW (60 to 110), HEAD BOB, SCREEN SHAKE, CROSSHAIR (off, 
 a moment; a ring fills and the dream takes you somewhere far off in it, or, once you hold its shard, through a door you
 did not pick. Not in nightmares. Debug: `DREAMSCAPE_LINK=0..1` holds the ring.
 
+## Things players asked for (after LSD Dream Emulator and Yume Nikki)
+- **Dream chart**: each night is plotted UPPER/DOWNER (calm against frightened moments) and STATIC/DYNAMIC (moving against
+  standing). It shows beside the morning journal, and the last five nights lean one door of each dream toward a mood
+  (`chart.rs`).
+- **Effects**: six hidden in far corners, one to a kind of dream (umbrella in Rainy Rooftops, lamp in the Clocktower,
+  bicycle in Paper Town, cat in the Garden, small in the Dollhouse, frog in the Sunken City). G cycles what you wear
+  (`effects.rs`). Debug: `DREAMSCAPE_EFFECT_NEAR=1`.
+- **The Gray Man**: in about one dream in eight from depth 2, a gray figure in a hat walks slowly toward you through anything.
+  If he reaches you, the rest of the night is not remembered: no flashbacks, no photos, a blank journal page (`gray.rs`).
+  Debug: `DREAMSCAPE_GRAY=1` (or `front`).
+- **Rare sightings**: ten things that happen about once in forty dreams (a whale in the sky, a train on no tracks, a second
+  moon...), listed in MEMORIES > FINDS with the effects (`sightings.rs`). Debug: `DREAMSCAPE_SIGHTING=0..9`.
+- **Dreams that age**: from the third visit to a kind of dream its colours fade toward sepia, dust hangs in the air, and a
+  shrine near where you wake keeps a candle per visit (`aging.rs`).
+- **Music**: it drops out for a moment before frightening things (the Gray Man, a turn, the shadow, a boss winding up). The
+  Basement has a music box beside the stairs that plays the songs of dreams you have been to.
+- **Secret rooms**: some dead ends are closed by a wall that is not there; walk through for dust (`secret.rs`). Debug:
+  `DREAMSCAPE_SECRET=1`.
+- **Soft hints**: once a dream, after a minute, the eye says one quiet line about what this dream is hiding (`hints.rs`).
+- Other debug: `DREAMSCAPE_YAW=radians` turns the head for screenshots; `DREAMSCAPE_FINDS=1` with `DREAMSCAPE_SCREEN=memories`.
+
 ## Lucidity, postcards, journal
 Lucidity replaces hearts: fear drains it (hits, nightmares, the dark), noticing raises it (notes, landmarks, H to look at
 your hands). Above 80% you can jump once more in mid-air; at zero you wake up and the night is written in the morning

@@ -14,6 +14,7 @@ mod gray;
 mod sightings;
 mod aging;
 mod secret;
+mod hints;
 mod eye;
 mod tutorial;
 mod flow;

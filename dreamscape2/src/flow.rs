@@ -158,6 +158,8 @@ pub struct Flow {
     pub last_rating: Option<(&'static str, i32)>,
     /// The eye's one-off hint (the calm key, the shadow...) and how long it stays up.
     pub eye_hint: Option<(String, f32)>,
+    /// A soft hint was given in this dream (hints.rs).
+    pub hinted: bool,
     /// The talk with the shadow, when it is on.
     pub shadow_talk: Option<ShadowTalk>,
     /// The talk with another dreamer, when it is on.
@@ -213,7 +215,7 @@ impl Flow {
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None, box_near: false, music_box: None,
-            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
+            chosen_next: None, last_rating: None, eye_hint: None, hinted: false, shadow_talk: None, meet_talk: None, debug_place: None,
             offers: vec![], opened: vec![], waking_run: None, opening_skip: false, debug_open_t: None,
         }
     }
@@ -513,6 +515,7 @@ impl Flow {
         }
         self.sync_hand();
         self.dream_clock = 0.0;
+        self.hinted = false;
         self.set_screen(Screen::Playing);
         self.sfx.push(Sfx::Descend);
         let sub = if twists.is_empty() { line } else { format!("{} — {}", twists.iter().map(|t| t.name()).collect::<Vec<_>>().join(" + "), twists[0].blurb()) };
@@ -952,7 +955,10 @@ impl Flow {
                     run.stats.hits += 1;
                     run.log.mark(crate::chart::Mark::Down(1.0));
                 }
-                Ev::Linked => run.log.mark(crate::chart::Mark::Moving(3.0)),
+                Ev::Linked => {
+                    run.log.mark(crate::chart::Mark::Moving(3.0));
+                    self.save.booklet.links += 1;
+                }
                 Ev::Secret => {
                     let pay = self.sim.as_ref().unwrap().dream.size.pay();
                     run.dust_bonus += 12 * pay;
@@ -1183,6 +1189,26 @@ impl Flow {
             if near {
                 self.save.lore.seen_once("calm_hint_shown");
                 self.eye_hint = Some(("That one is a fear. Don't strike it: face it, stand still, and HOLD [L] to listen.".to_string(), 9.0));
+            }
+        }
+        // Soft hints: one quiet line a dream, once you have been here a while.
+        if self.save.settings.hints && !self.hinted && self.eye_hint.is_none() && self.tutorial.is_none() {
+            let have = &self.save.effects;
+            let beyond = sim.dream.exits.iter().map(|e| e.theme).find(|t| crate::effects::hidden_here(*t, have).is_some()).map(|t| t.spec().name.to_lowercase());
+            let c = crate::hints::Ctx {
+                clock: self.dream_clock,
+                depth: self.run.as_ref().map_or(1, |r| r.depth),
+                secret_waiting: sim.secret_at.is_some() && !sim.secret_found,
+                links: self.save.booklet.links,
+                effect_beyond: beyond.as_deref(),
+                effect_here: sim.effect_at.is_some() && !sim.effect_taken,
+                have_effects: !have.is_empty(),
+                wearing: sim.effect.is_some(),
+            };
+            if let Some(h) = crate::hints::pick(&c) {
+                self.hinted = true;
+                self.eye_hint = Some((h, 8.0));
+                return;
             }
         }
         // The first time a piece of your place is in sight, each act.

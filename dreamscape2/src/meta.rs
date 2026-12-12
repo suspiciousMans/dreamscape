@@ -97,9 +97,11 @@ pub struct Booklet {
     /// Visits to each kind of dream, for dreams that age (aging.rs).
     #[serde(default)]
     pub visits: BTreeMap<String, u32>,
-    /// Secret rooms walked into.
+    /// Secret rooms walked into, and times a dream linked you elsewhere.
     #[serde(default)]
     pub secrets: u32,
+    #[serde(default)]
+    pub links: u32,
 }
 
 impl Booklet {
