@@ -86,6 +86,13 @@ pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
 
 /// An exit's colour: the kind of dream behind it, or one of three when they are all ordinary.
+/// A floor paler than this burns to flat white under a bright sky and your own light
+/// (ice, snow, cloud): keep its hue, cap how light it is.
+pub fn tame_floor(c: [f32; 3]) -> [f32; 3] {
+    let lum = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    if lum > 0.6 { scale3(c, 0.6 / lum) } else { c }
+}
+
 pub fn exit_color(sim: &Sim, i: usize) -> [f32; 3] {
     match sim.dream.exits.get(i).map(|e| e.door) {
         Some(crate::route::Door::Plain) | None => EXIT_COLORS[i % 3],
@@ -326,9 +333,15 @@ impl Scene {
         let fog = scale3(fog, 1.0 - 0.9 * spot_k);
 
         let mut lights = vec![];
-        lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], 0.9)));
+        // Your own small light. Nightmare floors are pale and their grade is hard, so it burns low there.
+        let fl = spec.floor;
+        let lum = fl[0] * 0.3 + fl[1] * 0.55 + fl[2] * 0.15;
+        // A pale floor (ice, snow, cloud) under your own light glares: dim it on bright floors.
+        let glare = (1.25 - lum).clamp(0.45, 1.0);
+        let own = if sim.dream.nightmare { 0.5 } else { 0.9 * glare };
+        lights.push((sim.p.pos + Vec3::new(0.0, 2.4, 0.0), 11.0, scale3([1.0, 0.85, 0.6], own)));
         if !sim.shard_taken {
-            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, if sim.shard_sealed() { [0.8, 0.6, 1.0] } else { [0.3, 0.9, 1.0] }));
+            lights.push((sim.shard_pos, if blackout { 24.0 } else { 9.0 }, scale3(if sim.shard_sealed() { [0.8, 0.6, 1.0] } else { [0.3, 0.9, 1.0] }, glare)));
         }
         for (i, c) in sim.dream.lanterns.iter().enumerate() {
             if sim.lit[i] {
@@ -344,7 +357,7 @@ impl Scene {
         for (i, s) in sim.dream.sigils.iter().enumerate() {
             if !sim.sigils_taken[i] {
                 let c = Dream::center(*s);
-                lights.push((Vec3::new(c.0, 1.5, c.1), 7.0, [1.0, 0.2, 0.2]));
+                lights.push((Vec3::new(c.0, 1.5, c.1), 7.0, [0.8, 0.12, 0.12]));
             }
         }
         for m in &sim.motes {
@@ -402,7 +415,7 @@ impl Scene {
                 [f(5.0), f(3.0), f(1.0)]
             };
             let mut p = [[0.0f32; 3]; 5];
-            p[0] = spec.floor; p[1] = accent;
+            p[0] = tame_floor(spec.floor); p[1] = accent;
             let n = 3 + r.below(3);
             let h0 = r.f();
             for i in 2..5 {
@@ -635,6 +648,7 @@ impl Scene {
             if feature == Feature::Ice {
                 col = mix(col, [0.9, 0.97, 1.0], 0.35);
             }
+            let col = tame_floor(col);
             let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
             g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
             self.draw_other_levels(gl, sim, t);
@@ -685,6 +699,7 @@ impl Scene {
                             col = mix(col, [0.9, 0.97, 1.0], 0.35);
                             emis += 0.08;
                         }
+                        col = tame_floor(col);
                         if feature == Feature::Beat || spec.mood.bpm > 0.0 {
                             let ph = (t * spec.mood.bpm.max(1.0) / 60.0 + (cx + cz) as f32 * 0.1).fract();
                             emis += (1.0 - ph * 3.0).max(0.0) * 0.25;
@@ -2081,7 +2096,7 @@ impl Scene {
             let c = Dream::center(*s);
             let p = Vec3::new(c.0, 1.2 + 0.2 * (t * 2.0 + i as f32).sin(), c.1);
             g.set_fog_cap(gl, 0.4);
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([1.0, 0.25, 0.25], 1.5));
+            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.7, 1.1, 0.7), t * 1.2, 0.78, 0.0), &Look::glow([0.95, 0.12, 0.16], 0.95));
             g.set_fog_cap(gl, 1.0);
         }
         self.draw_open_world(gl, sim, spec, t, far);
@@ -2096,7 +2111,7 @@ impl Scene {
         for k in 0..8 {
             let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
             let r = 1.3;
-            g.draw(gl, Mesh::Sphere, &xform(pp + Vec3::new(a.cos() * r, 1.0 + (t * 2.0 + k as f32).sin() * 0.4, a.sin() * r), Vec3::splat(0.22)), &Look::glow(col, if open { 1.6 } else { 0.2 }));
+            g.draw(gl, Mesh::Sphere, &xform(pp + Vec3::new(a.cos() * r, 1.0 + (t * 2.0 + k as f32).sin() * 0.4, a.sin() * r), Vec3::splat(0.22)), &Look::glow(col, if open { 1.1 } else { 0.2 }));
         }
         // Ornaments float overhead, and step aside when you are standing in the portal.
         let close = (Vec3::new(pp.x, 0.0, pp.z) - Vec3::new(sim.p.pos.x, 0.0, sim.p.pos.z)).length() < 3.0;
@@ -2141,11 +2156,13 @@ impl Scene {
             for k in 0..4 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.785;
                 let o = Vec3::new(a.cos() * 4.2, 0.0, a.sin() * 4.2);
-                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(spec.wall, 1.1), 0.2 + spec.mood.glow * 0.3));
+                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
                 g.draw(gl, Mesh::Sphere, &xform(c + o + Vec3::Y * (6.4 + 0.2 * (t * 2.0 + k as f32).sin()), Vec3::splat(0.5)), &Look::glow(col, 1.6));
             }
             g.set_blend(gl, true);
-            g.draw(gl, Mesh::Cylinder, &xform(c + Vec3::Y * 20.0, Vec3::new(0.9, 40.0, 0.9)), &Look::glow(col, 1.5).alpha(0.32));
+            // Standing in the beam would wash the whole view white: it thins as you come close.
+            let near_k = ((Vec2::new(c.x - pp.x, c.z - pp.z).length() - 2.0) / 10.0).clamp(0.15, 1.0);
+            g.draw(gl, Mesh::Cylinder, &xform(c + Vec3::Y * 20.0, Vec3::new(0.9, 40.0, 0.9)), &Look::glow(col, 1.5).alpha(0.32 * near_k));
             g.draw(gl, Mesh::Torus, &xform_rot(c + Vec3::Y * 0.1, Vec3::new(7.0, 7.0, 0.3), t * 0.2, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(col, 1.2).alpha(0.6));
             g.set_blend(gl, false);
             for k in 0..4 {
@@ -2319,7 +2336,7 @@ impl Scene {
                     for k in 0..2 {
                         let f = ((t * 1.2 + k as f32 * 0.5) % 1.0) - 0.5;
                         let p = Vec3::new(wx, 0.08, wz) + d * f * CELL;
-                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(0.7, 0.5, 0.25), -yaw, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(spec.accent, 1.3));
+                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(0.7, 0.5, 0.25), -yaw, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(spec.accent, 0.7));
                     }
                 }
             }

@@ -2013,6 +2013,8 @@ mod tests {
     /// Plays whole runs with the bot. Returns the number of dreams finished.
     fn full_run(long: bool, asc: u8, seed: u64) -> (Flow, u32) {
         let mut f = Flow::new(Some(tmp()));
+        // A new save takes its seed from the clock; pin it so a run plays the same every time.
+        f.save.lore.save_seed = seed.wrapping_mul(0x9E37_79B9) | 1;
         f.save.booklet.ascension_unlocked = 10;
         f.start_run(long, asc, false, Some(seed));
         let mut bot = Bot::new(true);

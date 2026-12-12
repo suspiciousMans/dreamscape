@@ -562,13 +562,20 @@ pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {
     for t in f.toasts.iter().rev().take(2) {
         let k = ((t.total - t.left) / 0.2).min(1.0).min(t.left / 0.25).clamp(0.0, 1.0);
         let big = 22.0 * u;
-        text(p, Pos2::new(m.w * 0.5, y), Align2::CENTER_TOP, &t.text, big, a(PAPER, k));
-        if !t.sub.is_empty() {
-            let h = wrap_center(p, Pos2::new(m.w * 0.5, y + big), m.w * 0.5, &t.sub, 15.0 * u, a(GOLD, k * 0.9));
-            y += big + h + 8.0 * u;
-        } else {
-            y += big + 8.0 * u;
+        // A soft dark pill behind it, so a toast reads over a bright burst or a pale floor.
+        let head = p.layout_no_wrap(t.text.clone(), FontId::proportional(big), a(PAPER, k));
+        let sub = (!t.sub.is_empty()).then(|| p.layout(t.sub.clone(), FontId::proportional(15.0 * u), a(GOLD, k * 0.9), m.w * 0.5));
+        let w = head.size().x.max(sub.as_ref().map_or(0.0, |g| g.size().x));
+        let h = head.size().y + sub.as_ref().map_or(0.0, |g| g.size().y);
+        let back = Rect::from_center_size(Pos2::new(m.w * 0.5, y + h * 0.5), Vec2::new(w + 36.0 * u, h + 10.0 * u));
+        p.rect_filled(back, 8.0 * u, a(Color32::from_rgb(8, 6, 18), 0.42 * k));
+        let hs = head.size();
+        p.galley(Pos2::new(m.w * 0.5 - hs.x * 0.5, y), head, a(PAPER, k));
+        if let Some(g) = sub {
+            let gs = g.size();
+            p.galley(Pos2::new(m.w * 0.5 - gs.x * 0.5, y + hs.y), g, a(GOLD, k * 0.9));
         }
+        y += h + 14.0 * u;
     }
 }
 
