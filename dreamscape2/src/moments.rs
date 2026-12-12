@@ -325,6 +325,7 @@ pub fn draw_journal(p: &Painter, m: &Metrics, f: &Flow) {
     let w = (m.w * 0.62).min(900.0 * m.u).max(440.0 * m.u);
     let sheet = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.5), Vec2::new(w, m.h * 0.84));
     draw_journal_page(p, m, sheet, page, f.screen_t, heading);
+    draw_chart_beside(p, m, sheet, &f.save.journal, f.journal_page, f.screen_t);
     let total = crate::journal::total_secs(page);
     let done = f.screen_t >= total;
     let hint = if done { "ENTER: close the journal" } else { "ENTER: finish the page" };
@@ -344,5 +345,55 @@ pub fn draw_journal_tab(p: &Painter, m: &Metrics, f: &Flow) {
     let w = (m.w * 0.62).min(900.0 * u).max(440.0 * u);
     let sheet = Rect::from_min_max(Pos2::new((m.w - w) * 0.5, 138.0 * u), Pos2::new((m.w + w) * 0.5, m.h - 52.0 * u));
     draw_journal_page(p, m, sheet, &f.save.journal[i], 1.0e6, &format!("page {} of {}", i + 1, n));
+    draw_chart_beside(p, m, sheet, &f.save.journal, i, f.screen_t);
     text(p, Pos2::new(m.w - 60.0 * u, m.h - 28.0 * u), Align2::RIGHT_BOTTOM, "up/down: leaf through the nights   left/right: dreamers", 22.0 * u, a(Color32::from_rgb(150, 146, 160), 0.8));
+}
+
+/// The dream chart in the margin right of a journal sheet, when there is room for it.
+fn draw_chart_beside(p: &Painter, m: &Metrics, sheet: Rect, pages: &[crate::journal::Page], at: usize, t: f32) {
+    let u = m.u;
+    let room = m.w - sheet.right() - 36.0 * u;
+    let side = room.min(230.0 * u);
+    if side < 140.0 * u || !pages.iter().any(|p| p.chart.is_some()) {
+        return;
+    }
+    let r = Rect::from_min_size(Pos2::new(sheet.right() + 18.0 * u + (room - side) * 0.5, sheet.top() + 30.0 * u), Vec2::splat(side));
+    draw_chart(p, m, r, pages, at, t);
+}
+
+/// The dream chart: every charted night as a dot, the one on view blinking red.
+pub fn draw_chart(p: &Painter, m: &Metrics, r: Rect, pages: &[crate::journal::Page], at: usize, t: f32) {
+    let u = m.u;
+    let paper = Color32::from_rgb(230, 222, 200);
+    p.rect_filled(r, 3.0 * u, Color32::from_rgba_unmultiplied(12, 10, 24, 220));
+    p.rect_stroke(r, 3.0 * u, Stroke::new(1.0 * u, a(paper, 0.35)));
+    let c = r.center();
+    let half = r.width() * 0.5 - 22.0 * u;
+    p.line_segment([Pos2::new(c.x - half, c.y), Pos2::new(c.x + half, c.y)], Stroke::new(1.0 * u, a(paper, 0.3)));
+    p.line_segment([Pos2::new(c.x, c.y - half), Pos2::new(c.x, c.y + half)], Stroke::new(1.0 * u, a(paper, 0.3)));
+    let small = 11.0 * u;
+    text(p, Pos2::new(c.x, r.top() + 5.0 * u), Align2::CENTER_TOP, "UPPER", small, a(paper, 0.7));
+    text(p, Pos2::new(c.x, r.bottom() - 5.0 * u), Align2::CENTER_BOTTOM, "DOWNER", small, a(paper, 0.7));
+    text(p, Pos2::new(r.left() + 4.0 * u, c.y - 3.0 * u), Align2::LEFT_BOTTOM, "STATIC", small, a(paper, 0.7));
+    text(p, Pos2::new(r.right() - 4.0 * u, c.y - 3.0 * u), Align2::RIGHT_BOTTOM, "DYNAMIC", small, a(paper, 0.7));
+    let place = |q: [f32; 2]| Pos2::new(c.x + q[0] * half, c.y - q[1] * half);
+    let n = pages.len();
+    for (i, pg) in pages.iter().enumerate() {
+        let Some(q) = pg.chart else { continue };
+        if i == at {
+            continue;
+        }
+        // Older nights fade toward the paper.
+        let age = (n - i) as f32 / n.max(1) as f32;
+        let col = Color32::from_rgb(110 + (100.0 * age) as u8, 170, 230 - (60.0 * age) as u8);
+        p.circle_filled(place(q), 3.0 * u, a(col, 0.85 - 0.5 * age));
+    }
+    if let Some(q) = pages.get(at).and_then(|p| p.chart) {
+        let blink = 0.55 + 0.45 * (t * 4.0).sin().abs();
+        p.circle_filled(place(q), 5.0 * u, a(Color32::from_rgb(235, 60, 60), blink));
+    }
+    if let Some(avg) = crate::chart::recent(&pages[..(at + 1).min(n)]) {
+        let line = format!("your dreams lean {}", crate::chart::lean_name(crate::chart::lean(avg)));
+        text(p, Pos2::new(c.x, r.bottom() + 8.0 * u), Align2::CENTER_TOP, &line, 13.0 * u, a(paper, 0.75));
+    }
 }

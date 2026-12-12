@@ -367,6 +367,12 @@ impl Flow {
         }
         let swarm = twists.contains(&Twist::Swarm);
         let mut dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        // The dream chart leans the doors toward the mood of your last few nights (not in the shared daily dream).
+        if !run.daily && !nightmare {
+            if let Some(at) = crate::chart::recent(&self.save.journal) {
+                crate::chart::steer(&mut dream.exits, run.theme, crate::chart::lean(at), run.dream_seed());
+            }
+        }
         let place_idx = self.debug_place.unwrap_or_else(|| crate::place::index_of_save(self.save.lore.save_seed));
         let your_place = &crate::place::INFOS[place_idx];
         let room = final_dream.then(|| crate::place::make_final(&mut dream, your_place));
@@ -790,6 +796,13 @@ impl Flow {
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
         let was = sim.p.pos;
+        if let Some(run) = self.run.as_mut() {
+            use crate::chart::Mark;
+            run.log.mark(if sim.p.speed_now > 0.5 || !sim.p.grounded { Mark::Moving(dt) } else { Mark::Still(dt) });
+            if sim.dream.nightmare {
+                run.log.mark(Mark::Down(dt * 0.05));
+            }
+        }
         // The stairway down in a Lobby dream.
         if let Some(st) = sim.stairs {
             let d = (crate::place::world(st) - sim.p.pos).length();
@@ -832,6 +845,9 @@ impl Flow {
                 }
             }
             let run = self.run.as_mut().unwrap();
+            if matches!(ev, Ev::Befriend | Ev::Gift(_) | Ev::Note) {
+                run.log.mark(crate::chart::Mark::Up(1.0));
+            }
             match ev {
                 Ev::Shard => {
                     run.shards += 1;
@@ -845,13 +861,19 @@ impl Flow {
                 Ev::Woke => woke = true,
                 Ev::Hands => {
                     run.log.hands += 1;
+                    run.log.mark(crate::chart::Mark::Up(1.0));
                     self.toast("YOUR HANDS ARE YOUR OWN", "you are dreaming, and you know it", 3.0);
                 }
                 Ev::AirStep => {}
-                Ev::Hit => run.stats.hits += 1,
+                Ev::Hit => {
+                    run.stats.hits += 1;
+                    run.log.mark(crate::chart::Mark::Down(1.0));
+                }
+                Ev::Linked => run.log.mark(crate::chart::Mark::Moving(3.0)),
                 Ev::Fell => run.stats.falls += 1,
                 Ev::Kill => {
                     run.stats.kills += 1;
+                    run.log.mark(crate::chart::Mark::Down(1.5));
                     self.save.lore.struck += 1;
                 }
                 Ev::Listen => {
@@ -860,6 +882,7 @@ impl Flow {
                     self.save.lore.seen_once("calm_hint");
                 }
                 Ev::Calmed(_) => {
+                    run.log.mark(crate::chart::Mark::Up(2.0));
                     let heard = self.sim.as_mut().and_then(|s| s.heard.take());
                     run.dust_bonus += 4;
                     let nudged = self.save.lore.calmed_one();

@@ -22,6 +22,15 @@ pub struct NightLog {
     pub landmarks: u32,
     /// Lucidity ran out and the dream let go.
     pub early: bool,
+    /// For the dream chart (chart.rs): calm against frightened moments, seconds moving against standing.
+    #[serde(default)]
+    pub up: f32,
+    #[serde(default)]
+    pub down: f32,
+    #[serde(default)]
+    pub moved: f32,
+    #[serde(default)]
+    pub still: f32,
 }
 
 impl NightLog {
@@ -42,6 +51,9 @@ pub struct Page {
     /// The last line, in the voice of whoever keeps the dreams.
     pub closing: String,
     pub early: bool,
+    /// Where the night landed on the dream chart (see chart.rs).
+    #[serde(default)]
+    pub chart: Option<[f32; 2]>,
 }
 
 const CLOSE_EARLY: [&str; 3] = [
@@ -147,7 +159,8 @@ pub fn compose(run: &Run, date: &str, night: u32) -> Page {
     } else {
         pick(&CLOSE_PLAIN, seed)
     };
-    Page { date: date.to_string(), night, lines, closing: closing.to_string(), early: log.early }
+    let chart = (log.moved + log.still > 1.0).then(|| crate::chart::point(log));
+    Page { date: date.to_string(), night, lines, closing: closing.to_string(), early: log.early, chart }
 }
 
 /// Seconds to type one line out.
@@ -259,7 +272,7 @@ mod tests {
 
     #[test]
     fn the_page_writes_itself_line_by_line() {
-        let p = Page { date: "d".into(), night: 1, lines: vec!["abcdef".into(), "ghij".into()], closing: "xy".into(), early: false };
+        let p = Page { date: "d".into(), night: 1, lines: vec!["abcdef".into(), "ghij".into()], closing: "xy".into(), early: false, chart: None };
         assert_eq!(written(&p, 0.0), vec![0, 0, 0]);
         let mid = written(&p, GAP + 3.0 / CPS);
         assert_eq!(mid[0], 3);

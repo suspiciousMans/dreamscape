@@ -3,6 +3,7 @@
 mod audio;
 mod basement;
 mod beings;
+mod chart;
 mod bot;
 mod cine;
 mod cards;
@@ -1183,6 +1184,15 @@ impl Dreamscape {
                             r.log.met("ANOTHER SLEEPER");
                             r.log.turns = vec!["THE ELEVATOR CHIMES".into()];
                             r.log.hands = 2;
+                            // A calm, wandering night, and some older ones on the chart.
+                            r.log.up = 6.0;
+                            r.log.moved = 80.0;
+                            r.log.still = 30.0;
+                            if f.save.journal.is_empty() {
+                                for (k, q) in [[-0.6, -0.4], [-0.3, -0.7], [0.2, 0.1], [0.5, 0.3], [-0.1, 0.5], [0.7, -0.2]].iter().enumerate() {
+                                    f.save.journal.push(crate::journal::Page { night: k as u32 + 1, chart: Some(*q), ..Default::default() });
+                                }
+                            }
                             r.log.early = std::env::var("DREAMSCAPE_EARLY").is_ok();
                         }
                         let mut rng = rng::Rng::new(3);
