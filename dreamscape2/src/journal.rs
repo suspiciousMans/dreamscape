@@ -31,6 +31,9 @@ pub struct NightLog {
     pub moved: f32,
     #[serde(default)]
     pub still: f32,
+    /// The Gray Man reached you: the rest of the night is not remembered.
+    #[serde(default)]
+    pub gray: bool,
 }
 
 impl NightLog {
@@ -151,6 +154,12 @@ pub fn compose(run: &Run, date: &str, night: u32) -> Page {
     } else {
         "I woke on my own.".to_string()
     });
+    if log.gray {
+        // He took the rest: keep only the first line, then the blank.
+        lines.truncate(1);
+        lines.push("A gray man walked toward me. I let him come too close.".to_string());
+        lines.push("I can't remember the rest.".to_string());
+    }
     let seed = run.seed ^ (night as u64).wrapping_mul(0xA24B_AED4_963E_E407);
     let closing = if log.early {
         pick(&CLOSE_EARLY, seed)

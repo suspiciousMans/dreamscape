@@ -1432,6 +1432,32 @@ impl Scene {
         let me = sim.p.pos;
         let half = std::f32::consts::FRAC_PI_2;
         let plane = sim.plane as u8;
+        // The Gray Man: tall, thin, flat gray, arms hanging, no face. He fades in and out.
+        if let Some(gm) = sim.gray.as_ref() {
+            let al = gm.alpha();
+            if al > 0.02 {
+                let to = Vec3::new(me.x - gm.pos.x, 0.0, me.z - gm.pos.z).normalize_or_zero();
+                let side = Vec3::new(to.z, 0.0, -to.x);
+                let sway = 0.04 * (t * 1.1).sin();
+                let p = gm.pos + side * sway;
+                let grey = [0.46, 0.46, 0.48];
+                g.set_fog_cap(gl, 0.6);
+                g.set_blend(gl, al < 0.98);
+                let lk = Look::glow(grey, 0.12).alpha(al);
+                // A long coat, shoulders, a head and a hat with a brim.
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.15, Vec3::new(0.75, 2.3, 0.55)), &lk);
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.3, Vec3::new(0.95, 0.35, 0.6)), &lk);
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.72, Vec3::new(0.4, 0.48, 0.4)), &lk);
+                let hat = Look::glow([0.3, 0.3, 0.32], 0.1).alpha(al);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 2.98, Vec3::new(0.85, 0.05, 0.85)), &hat);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 3.15, Vec3::new(0.48, 0.32, 0.48)), &hat);
+                for k in [-1.0f32, 1.0] {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + side * (0.48 * k) + Vec3::Y * 1.45, Vec3::new(0.16, 1.6, 0.16)), &lk);
+                }
+                g.set_blend(gl, false);
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
         for (i, n) in sim.npcs.iter().enumerate() {
             if n.plane != plane || (n.pos - me).length() > far + 10.0 {
                 continue;

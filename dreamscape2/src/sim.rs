@@ -249,6 +249,10 @@ pub enum Ev {
     ShadowTalk,
     /// You spoke to another dreamer standing in this dream.
     Meet(u32),
+    /// The Gray Man came into view, reached you, or left.
+    GrayCame,
+    GrayTouch,
+    GrayGone,
     /// You found an effect hidden in this dream.
     Effect(crate::effects::Effect),
     /// You leaned into the scenery long enough and it took you somewhere else (the dream "links").
@@ -548,6 +552,9 @@ pub struct Sim {
     pub effect: Option<crate::effects::Effect>,
     pub effect_at: Option<(crate::effects::Effect, Pos)>,
     pub effect_taken: bool,
+    /// The Gray Man (gray.rs): when he is due, and where he is.
+    pub gray_due: Option<f32>,
+    pub gray: Option<crate::gray::GrayMan>,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -672,7 +679,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -1658,6 +1665,7 @@ impl Sim {
         // ---- foes, boss
         self.update_foes(dt);
         self.update_extras(dt);
+        self.gray_step(dt);
         self.update_boss(dt);
 
         // ---- pickups
@@ -3074,6 +3082,28 @@ impl Sim {
         self.p.iframes = 1.0;
         self.slide = Vec2::ZERO;
         self.events.push(Ev::Teleported);
+    }
+
+    fn gray_step(&mut self, dt: f32) {
+        use crate::gray::*;
+        if let Some(due) = self.gray_due {
+            if self.t >= due && self.level() == 0 && !self.reached {
+                self.gray_due = None;
+                self.gray = Some(GrayMan::new(arrive(self.p.pos, self.p.dir)));
+                self.events.push(Ev::GrayCame);
+            }
+        }
+        let me = self.p.pos;
+        if let Some(g) = self.gray.as_mut() {
+            match g.step(me, dt) {
+                Step::Touched => self.events.push(Ev::GrayTouch),
+                Step::Gone => {
+                    self.gray = None;
+                    self.events.push(Ev::GrayGone);
+                }
+                Step::Walking => {}
+            }
+        }
     }
 
     /// Seen from a small dreamer's height (the Tiny twist, or the Small effect).

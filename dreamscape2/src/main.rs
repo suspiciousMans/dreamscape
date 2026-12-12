@@ -10,6 +10,7 @@ mod cards;
 mod deck;
 mod dream;
 mod effects;
+mod gray;
 mod eye;
 mod tutorial;
 mod flow;
@@ -1475,7 +1476,10 @@ impl Game for Dreamscape {
                 }
             }
             let photo_now = self.photo_at.map_or(false, |f| self.frame == f);
-            if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
+            let blank = self.flow.run.as_ref().map_or(false, |r| r.log.gray);
+            if blank && ctx.input.just_pressed(K::P) {
+                self.flow.toast("NO PICTURES", "since the gray man, nothing sticks tonight", 2.0);
+            } else if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
             }
             if ctx.input.just_pressed(K::G) || ctx.input.controller_just_pressed(Pad::DPadLeft) {
@@ -1621,6 +1625,7 @@ impl Game for Dreamscape {
                         }
                     }
                     Ev::Linked => self.flash = 0.8,
+                    Ev::GrayTouch => self.flash = 1.0,
                     Ev::BossLunge | Ev::BossDown => {
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = 0.7 * self.flow.save.settings.shake;

@@ -380,6 +380,7 @@ impl Flow {
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
         sim.effect = self.save.worn.filter(|e| self.save.effects.contains(e));
+        sim.gray_due = crate::gray::plan(run.dream_seed(), depth, nightmare);
         if let Some(d) = self.deck.as_mut() {
             d.draw_to_fill(crate::deck::HAND_SIZE);
             sim.mods.deck_mode = true;
@@ -749,7 +750,7 @@ impl Flow {
         self.sfx.push(Sfx::Confirm);
         self.persist();
         // A memory of the place first, unless the player would rather not have the camera move.
-        if self.save.settings.reduced_motion {
+        if self.save.settings.reduced_motion || self.run.as_ref().map_or(false, |r| r.log.gray) {
             self.set_screen(Screen::Note);
         } else {
             self.set_screen(Screen::Flashback);
@@ -889,6 +890,11 @@ impl Flow {
                     run.log.mark(crate::chart::Mark::Down(1.0));
                 }
                 Ev::Linked => run.log.mark(crate::chart::Mark::Moving(3.0)),
+                Ev::GrayTouch => {
+                    run.log.gray = true;
+                    run.log.mark(crate::chart::Mark::Down(2.0));
+                    self.toast("THE GRAY MAN", "he touched you. you will not remember the rest of tonight.", 5.0);
+                }
                 Ev::Fell => run.stats.falls += 1,
                 Ev::Kill => {
                     run.stats.kills += 1;
