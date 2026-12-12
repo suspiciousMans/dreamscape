@@ -559,6 +559,8 @@ pub struct Sim {
     pub gray: Option<crate::gray::GrayMan>,
     /// A rare sighting due in this dream, and the one on show (with where and when it began).
     pub sight_due: Option<(crate::sightings::Sighting, f32)>,
+    /// Visits to this kind of dream, this one included (aging.rs).
+    pub visits: u32,
     pub sighting: Option<(crate::sightings::Sighting, Vec3, f32)>,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
@@ -684,7 +686,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, visits: 1, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,

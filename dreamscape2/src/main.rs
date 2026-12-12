@@ -12,6 +12,7 @@ mod dream;
 mod effects;
 mod gray;
 mod sightings;
+mod aging;
 mod eye;
 mod tutorial;
 mod flow;
@@ -1747,6 +1748,11 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
                 grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
+                // Dreams that age fade toward old paper.
+                let fade = crate::aging::fade(crate::aging::stage(sim.visits));
+                if fade > 0.0 {
+                    grade = look::Grade::sepia(fade).over(grade);
+                }
             }
         }
         match self.flow.screen {

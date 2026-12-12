@@ -94,6 +94,9 @@ pub struct Booklet {
     /// The atlas: the most of each dream you have seen, in percent.
     #[serde(default)]
     pub atlas: BTreeMap<String, u32>,
+    /// Visits to each kind of dream, for dreams that age (aging.rs).
+    #[serde(default)]
+    pub visits: BTreeMap<String, u32>,
 }
 
 impl Booklet {

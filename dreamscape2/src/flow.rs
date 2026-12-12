@@ -396,6 +396,18 @@ impl Flow {
         }
         let discovered = self.save.booklet.seen_dream(theme).is_none() && !final_dream;
         self.save.booklet.note_dream(theme, depth);
+        if !final_dream && !nightmare {
+            let v = self.save.booklet.visits.entry(format!("{theme:?}")).or_insert(0);
+            *v += 1;
+            sim.visits = *v;
+            let st = crate::aging::stage(*v);
+            if crate::aging::stage(v.saturating_sub(1)) < st {
+                if let Some(l) = crate::aging::line(st) {
+                    let secs = 4.0 * 0.65;
+                    self.toasts.push(Toast { text: "THIS DREAM HAS AGED".into(), sub: l.into(), left: secs, total: secs });
+                }
+            }
+        }
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
         // A note waits in this dream, if one is due.

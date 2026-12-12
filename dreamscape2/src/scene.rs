@@ -1425,6 +1425,41 @@ impl Scene {
     }
 
     /// Characters, wildlife and the lost keepsake.
+    /// Dreams that age (aging.rs): a shrine of candles near where you woke, and dust in the air.
+    fn draw_aging(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        let st = crate::aging::stage(sim.visits);
+        if st == 0 || sim.plane != 0 {
+            return;
+        }
+        let g = &self.gfx;
+        let n = crate::aging::candles(sim.visits);
+        if n > 0 {
+            let c = Dream::center(sim.dream.start);
+            let base = Vec3::new(c.0 + 1.4, 0.0, c.1 + 1.4);
+            g.draw(gl, Mesh::Cube, &xform(base + Vec3::Y * 0.3, Vec3::new(1.1, 0.6, 0.7)), &Look::glow([0.35, 0.28, 0.22], 0.15));
+            for i in 0..n {
+                let (row, col) = (i / 6, i % 6);
+                let p = base + Vec3::new(-0.42 + col as f32 * 0.17, 0.6, -0.18 + row as f32 * 0.3);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.09, Vec3::new(0.07, 0.18, 0.07)), &Look::glow([0.95, 0.92, 0.85], 0.5));
+                let flick = 0.8 + 0.2 * (t * 9.0 + i as f32 * 1.7).sin();
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.23, Vec3::new(0.045, 0.08 * flick, 0.045)), &Look::glow([1.0, 0.75, 0.35], 2.5));
+            }
+        }
+        if st >= 2 {
+            // Dust motes drifting slowly around you, catching the light.
+            let me = sim.p.pos;
+            g.set_blend(gl, true);
+            for i in 0..(st as usize * 18) {
+                let a = i as f32 * 2.399;
+                let r = 1.5 + (i % 9) as f32 * 0.9;
+                let h = 0.4 + ((i as f32 * 0.31 + t * 0.03) % 1.0) * 3.0;
+                let drift = Vec3::new((t * 0.2 + a).sin(), 0.0, (t * 0.17 + a).cos()) * 0.4;
+                g.draw(gl, Mesh::Sphere, &xform(me + Vec3::new(a.cos() * r, h, a.sin() * r) + drift, Vec3::splat(0.035)), &Look::glow([1.0, 0.95, 0.8], 1.2).alpha(0.6));
+            }
+            g.set_blend(gl, false);
+        }
+    }
+
     /// A rare sighting (sightings.rs), faded in and out over its few seconds.
     fn draw_sighting(&self, gl: &glow::Context, sim: &Sim, t: f32) {
         use crate::sightings::{Sighting, LASTS};
@@ -1522,6 +1557,7 @@ impl Scene {
         let half = std::f32::consts::FRAC_PI_2;
         let plane = sim.plane as u8;
         self.draw_sighting(gl, sim, t);
+        self.draw_aging(gl, sim, t);
         // The Gray Man: tall, thin, flat gray, arms hanging, no face. He fades in and out.
         if let Some(gm) = sim.gray.as_ref() {
             let al = gm.alpha();
