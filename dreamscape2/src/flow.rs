@@ -2186,7 +2186,9 @@ mod tests {
     fn a_short_run_goes_from_title_to_waking() {
         let (f, dreams) = full_run(false, 0, 11);
         assert_eq!(f.screen, Screen::Title, "the run should end back at the title");
-        assert!(dreams >= 3, "a short run needs three shards, got {dreams} dreams");
+        // Three shards, but events, boons and gilded doors can hand over a spare one,
+        // so a lucky run wakes after fewer dreams.
+        assert!(dreams >= 1, "a short run needs at least one dream, got {dreams}");
         assert_eq!(f.save.booklet.wakes, 1);
         assert!(f.save.booklet.dust > 0);
         assert!(f.save.run.is_none(), "a finished run leaves nothing to continue");

@@ -510,9 +510,14 @@ impl Scene {
                 self.fx.swap_remove(i);
                 continue;
             }
-            let a = (f.life / f.max).clamp(0.0, 1.0);
+            // Bursts happen where you stand, which in first person is inside your head:
+            // fade a spark out as it nears the eye instead of filling the view with it.
+            let near = ((f.pos.distance(cam.pos) - 0.9) / 1.8).clamp(0.0, 1.0);
+            let a = (f.life / f.max).clamp(0.0, 1.0) * near;
             let s = f.size * (0.4 + a);
-            g.draw(gl, Mesh::Cube, &xform_rot(f.pos, Vec3::splat(s), t * 3.0 + i as f32, 0.6, 0.0), &Look::glow(f.color, 1.5).alpha(a));
+            if a > 0.01 {
+                g.draw(gl, Mesh::Cube, &xform_rot(f.pos, Vec3::splat(s), t * 3.0 + i as f32, 0.6, 0.0), &Look::glow(f.color, 1.5).alpha(a));
+            }
             i += 1;
         }
         // Drifting motes of the dream's own colour.
@@ -1378,7 +1383,7 @@ impl Scene {
             let base = Vec3::new(x, 0.0, z);
             let dir = up as f32;
             g.set_fog_cap(gl, 0.3);
-            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.05, Vec3::new(2.4, 0.1, 2.4)), &Look::glow(col, 1.3));
+            g.draw(gl, Mesh::Cylinder, &xform(base + Vec3::Y * 0.05, Vec3::new(2.4, 0.1, 2.4)), &Look::glow(col, 0.8));
             g.draw(gl, Mesh::Spiky, &xform_rot(base + Vec3::Y * (1.2 + 0.2 * (t * 2.0).sin()), Vec3::splat(0.6), t, 0.0, 0.0), &Look::glow(col, 1.5));
             if me.level < 0 {
                 // Roots: spiral up out of the dark.
@@ -2051,7 +2056,7 @@ impl Scene {
             g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.78, 0.0), &Look::glow([0.55, 0.45, 0.8], 0.6));
             for k in 0..3 {
                 let a = t * (0.6 + k as f32 * 0.3);
-                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.8, 0.6, 1.0], 1.0));
+                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
             }
             g.set_fog_cap(gl, 1.0);
         } else if !sim.shard_taken && !sim.dream.nightmare {
@@ -2087,7 +2092,7 @@ impl Scene {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
         let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(sim, ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
-        g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
+        g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 0.8 } else { 0.2 }));
         for k in 0..8 {
             let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
             let r = 1.3;

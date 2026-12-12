@@ -299,8 +299,14 @@ impl Dreamscape {
                     f.set_screen(Screen::Code);
                 }
                 "LUCID STORE" => f.set_screen(Screen::Store),
-                "BOOKLET" => f.set_screen(Screen::Booklet),
-                "CODEX" => f.set_screen(Screen::Codex),
+                "BOOKLET" => {
+                    f.page = 0;
+                    f.set_screen(Screen::Booklet)
+                }
+                "CODEX" => {
+                    f.page = 0;
+                    f.set_screen(Screen::Codex)
+                }
                 "ACHIEVEMENTS" => f.set_screen(Screen::Achievements),
                 "SETTINGS" => f.set_screen(Screen::Settings),
                 "QUIT" => ctx.should_quit = true,
@@ -656,7 +662,22 @@ impl Dreamscape {
                     f.set_screen(Screen::Title);
                 }
             }
-            Screen::Codex | Screen::Achievements => {
+            Screen::Codex => {
+                let pages = ui::codex_pages();
+                if n.right {
+                    f.page = (f.page + 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.left {
+                    f.page = (f.page + pages - 1) % pages;
+                    f.sfx.push(Sfx::Select);
+                }
+                if n.back || n.ok {
+                    f.sfx.push(Sfx::Back);
+                    f.set_screen(Screen::Title);
+                }
+            }
+            Screen::Achievements => {
                 if n.back || n.ok {
                     f.sfx.push(Sfx::Back);
                     f.set_screen(Screen::Title);
@@ -1615,7 +1636,9 @@ impl Game for Dreamscape {
                 self.snap_cam = false;
             }
         } else {
-            for t in self.flow.toasts.iter_mut() {
+            // A pick hides the toasts; they wait and show once it is made.
+            let hold = matches!(self.flow.screen, Screen::Pick | Screen::Pause);
+            for t in self.flow.toasts.iter_mut().filter(|_| !hold) {
                 t.left -= dt;
             }
             self.flow.toasts.retain(|t| t.left > 0.0);

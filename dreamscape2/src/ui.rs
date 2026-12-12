@@ -262,6 +262,12 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             text(p, Pos2::new(x + 6.0 * u, y), Align2::LEFT_CENTER, &label, 12.0 * u, col);
         }
     }
+    // Behind a menu (a pick, the pause, a note) only that strip and the dust stay:
+    // markers, door panels and banners would print through the menu.
+    if f.screen != Screen::Playing {
+        text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 15.0 * u, a(ink, 0.8));
+        return;
+    }
     {
         let mut y = 186.0 * u;
         for (on, label) in [(sim.glide_t > 0.0, "GLIDING"), (sim.dowse_t > 0.0, "DOWSING"), (sim.sky_t > 0.0, "SKYLOOK")] {
@@ -381,10 +387,12 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     } else if sim.foes.iter().any(|fo| !fo.dead && fo.calm > 0.0 && fo.calm < 1.0) {
         // Half-heard: the ring ebbs.
     }
+    // The sleep-stage band sits low in the middle; a hint steps down under it while it shows.
+    let hint_y = if f.stage_card.as_ref().map_or(false, |c| c.left > 0.0) { m.h - 78.0 * u } else { m.h - 150.0 * u };
     if let Some(tut) = f.tutorial.as_ref() {
         // The tutorial's step stays up until it is done.
         let line = crate::tutorial::prompt(tut.step, sim.mods.abilities.iter().any(|a| a.is_some()));
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
         p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, PAPER);
     } else if let Some((line, left)) = f.eye_hint.as_ref() {
@@ -392,13 +400,13 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let w = (m.w * 0.7).min(900.0 * u);
         let galley = p.layout(line.clone(), FontId::proportional(20.0 * u), a(PAPER, k), w);
         let sz = galley.size();
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), sz + Vec2::new(40.0 * u, 18.0 * u));
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), sz + Vec2::new(40.0 * u, 18.0 * u));
         p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
         p.galley(r.min + Vec2::new(20.0 * u, 9.0 * u), galley, a(PAPER, k));
     } else if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
         let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
         let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 150.0 * u), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
+        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
         p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
     }
@@ -588,10 +596,13 @@ fn rows(p: &Painter, origin: Pos2, width: f32, rows: &[Row], cursor: usize, size
             p.rect_filled(Rect::from_min_size(Pos2::new(origin.x - 14.0, y - 2.0), Vec2::new(width + 28.0, line)), 2.0, a(color, 0.12 + 0.04 * (t * 6.0).sin()));
             text(p, Pos2::new(origin.x - 6.0, y), Align2::RIGHT_TOP, ">", size, color);
         }
-        let c = if !r.enabled { a(DIM, 0.5) } else if sel { color } else { a(PAPER, 0.85) };
+        // Dark ink means a light page (the wake door): unselected rows stay dark too.
+        let on_light = (color.r() as u32 + color.g() as u32 + color.b() as u32) < 250;
+        let rest = if on_light { a(color, 0.62) } else { a(PAPER, 0.85) };
+        let c = if !r.enabled { a(DIM, 0.5) } else if sel { color } else { rest };
         text(p, Pos2::new(origin.x + 4.0, y), Align2::LEFT_TOP, &r.label, size, c);
         if !r.value.is_empty() {
-            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else { a(PAPER, 0.72) });
+            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else if on_light { a(color, 0.55) } else { a(PAPER, 0.72) });
         }
     }
 }
@@ -714,13 +725,13 @@ pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         x += widths[i];
     }
     text(p, Pos2::new(m.w * 0.5, 158.0 * u), Align2::CENTER_TOP, "you are asleep. you know you are asleep. find a way out.", 24.0 * u, a(Color32::from_rgb(190, 180, 220), k));
-    pixel_eye(p, Pos2::new(m.w * 0.5, 226.0 * u), 6.0 * u, t, None, false, ink);
+    pixel_eye(p, Pos2::new(m.w * 0.5, 218.0 * u), 6.0 * u, t, None, false, ink);
     // The boxed menu.
     let r = title_rows(f);
     let line = 21.0 * u;
     let box_w = 440.0 * u;
     let box_h = r.len() as f32 * line + 16.0 * u;
-    let top = 262.0 * u;
+    let top = 268.0 * u;
     let boxr = Rect::from_min_size(Pos2::new(m.w * 0.5 - box_w * 0.5, top), Vec2::new(box_w, box_h));
     p.rect_filled(boxr, 2.0, a(Color32::from_rgb(8, 4, 24), 0.92));
     p.rect_stroke(boxr, 2.0, Stroke::new(2.0 * u, Color32::from_rgb(98, 82, 170)));
@@ -811,7 +822,6 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let s = run.banes.iter().map(|b| b.name()).collect::<Vec<_>>().join(", ");
         text(p, Pos2::new(m.w * 0.5, 640.0 * u), Align2::CENTER_TOP, &format!("curses: {s}"), 20.0 * u, a(RED, 0.8));
     }
-    toasts(p, m, f);
 }
 
 fn name_of(pk: &Pick) -> String {
@@ -1166,41 +1176,62 @@ pub fn equipped(b: &Booklet, id: &str) -> bool {
     }
 }
 
+/// Dreams per codex page (two columns), then one page for the things you have met.
+pub const CODEX_PER: usize = 24;
+
+pub fn codex_pages() -> usize {
+    (ALL_THEMES.len() + CODEX_PER - 1) / CODEX_PER + 1
+}
+
 pub fn draw_codex(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     let b = &f.save.booklet;
     let seen = ALL_THEMES.iter().filter(|t| b.seen_dream(**t).is_some()).count();
     frame_title(p, m, "CODEX", &format!("{seen}/{} dreams", ALL_THEMES.len()), f);
     let cols = 2;
+    let rows = CODEX_PER / cols;
     let cw = (m.w - 160.0 * u) / cols as f32;
-    for (i, th) in ALL_THEMES.iter().enumerate() {
-        let (c, r) = (i % cols, i / cols);
-        let pos = Pos2::new(80.0 * u + c as f32 * cw, 110.0 * u + r as f32 * 54.0 * u);
-        let s = th.spec();
-        match b.seen_dream(*th) {
-            Some(d) => {
-                p.rect_filled(Rect::from_min_size(pos, Vec2::new(10.0 * u, 36.0 * u)), 0.0, rgb(s.accent));
-                text(p, pos + Vec2::new(20.0 * u, 0.0), Align2::LEFT_TOP, s.name, 26.0 * u, PAPER);
-                text(p, pos + Vec2::new(cw - 40.0 * u, 0.0), Align2::RIGHT_TOP, &format!("best {d}"), 22.0 * u, GOLD);
-                text(p, pos + Vec2::new(20.0 * u, 24.0 * u), Align2::LEFT_TOP, s.blurb, 17.0 * u, a(DIM, 0.95));
+    let pages = codex_pages();
+    let page = f.page.min(pages - 1);
+    let top = 108.0 * u;
+    if page + 1 < pages {
+        for (i, th) in ALL_THEMES.iter().enumerate().skip(page * CODEX_PER).take(CODEX_PER) {
+            let j = i - page * CODEX_PER;
+            let (c, r) = (j / rows, j % rows);
+            let pos = Pos2::new(80.0 * u + c as f32 * cw, top + r as f32 * 46.0 * u);
+            let s = th.spec();
+            match b.seen_dream(*th) {
+                Some(d) => {
+                    p.rect_filled(Rect::from_min_size(pos, Vec2::new(6.0 * u, 34.0 * u)), 0.0, rgb(s.accent));
+                    text(p, pos + Vec2::new(16.0 * u, 0.0), Align2::LEFT_TOP, s.name, 19.0 * u, PAPER);
+                    text(p, pos + Vec2::new(cw - 40.0 * u, 0.0), Align2::RIGHT_TOP, &format!("best {d}"), 16.0 * u, GOLD);
+                    let blurb = p.layout_no_wrap(s.blurb.to_string(), FontId::proportional(13.0 * u), a(DIM, 0.95));
+                    let clip = Rect::from_min_size(pos + Vec2::new(16.0 * u, 20.0 * u), Vec2::new(cw - 60.0 * u, 18.0 * u));
+                    p.with_clip_rect(clip).galley(clip.min, blurb, a(DIM, 0.95));
+                }
+                None => {
+                    p.rect_filled(Rect::from_min_size(pos, Vec2::new(6.0 * u, 34.0 * u)), 0.0, a(DIM, 0.3));
+                    text(p, pos + Vec2::new(16.0 * u, 0.0), Align2::LEFT_TOP, "? ? ?", 19.0 * u, a(DIM, 0.6));
+                    if th.is_secret() {
+                        text(p, pos + Vec2::new(16.0 * u, 20.0 * u), Align2::LEFT_TOP, "only by going deeper", 13.0 * u, a(DIM, 0.5));
+                    }
+                }
             }
-            None => {
-                p.rect_filled(Rect::from_min_size(pos, Vec2::new(10.0 * u, 36.0 * u)), 0.0, a(DIM, 0.3));
-                text(p, pos + Vec2::new(20.0 * u, 0.0), Align2::LEFT_TOP, if th.is_secret() { "? ? ?   (only by going deeper)" } else { "? ? ?" }, 26.0 * u, a(DIM, 0.6));
+        }
+    } else {
+        text(p, Pos2::new(80.0 * u, top), Align2::LEFT_TOP, "THINGS YOU HAVE MET", 24.0 * u, ink(f));
+        let mut y = top + 40.0 * u;
+        for k in ALL_FOES.iter() {
+            if b.foes_met.contains(k) {
+                text(p, Pos2::new(80.0 * u, y), Align2::LEFT_TOP, k.name(), 18.0 * u, PAPER);
+                y += wrap(p, Pos2::new(300.0 * u, y + 1.0 * u), m.w - 380.0 * u, k.blurb(), 16.0 * u, a(DIM, 0.95)).max(20.0 * u) + 8.0 * u;
+            } else {
+                text(p, Pos2::new(80.0 * u, y), Align2::LEFT_TOP, "? ? ?", 18.0 * u, a(DIM, 0.6));
+                y += 28.0 * u;
             }
         }
     }
-    let y0 = 110.0 * u + ((ALL_THEMES.len() + 1) / cols) as f32 * 54.0 * u + 16.0 * u;
-    text(p, Pos2::new(80.0 * u, y0), Align2::LEFT_TOP, "THINGS YOU HAVE MET", 30.0 * u, ink(f));
-    for (i, k) in ALL_FOES.iter().enumerate() {
-        let (c, r) = (i % cols, i / cols);
-        let pos = Pos2::new(80.0 * u + c as f32 * cw, y0 + 38.0 * u + r as f32 * 40.0 * u);
-        if b.foes_met.contains(k) {
-            text(p, pos, Align2::LEFT_TOP, &format!("{}  —  {}", k.name(), k.blurb()), 20.0 * u, PAPER);
-        } else {
-            text(p, pos, Align2::LEFT_TOP, "? ? ?", 20.0 * u, a(DIM, 0.6));
-        }
-    }
+    text(p, Pos2::new(m.w * 0.5, m.h - 28.0 * u), Align2::CENTER_BOTTOM, &format!("< page {} / {} >", page + 1, pages), 18.0 * u, a(DIM, 0.85));
 }
 
 pub fn draw_booklet(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
@@ -1325,7 +1356,10 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
 pub fn draw_settings(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     frame_title(p, m, "SETTINGS", "", f);
-    rows(p, Pos2::new(120.0 * u, 140.0 * u), m.w - 240.0 * u, &settings_rows(&f.save.settings), f.cursor, 32.0 * u, ink(f), t);
+    let list = settings_rows(&f.save.settings);
+    // Fit every row above the footer, however many settings there are.
+    let size = ((m.h - 200.0 * u) / (list.len() as f32 * 1.35)).min(28.0 * u);
+    rows(p, Pos2::new(120.0 * u, 120.0 * u), m.w - 240.0 * u, &list, f.cursor, size, ink(f), t);
 }
 
 pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
@@ -1364,22 +1398,29 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),
     ];
-    let mut y = 120.0 * u;
+    // Two columns that always fit: the keys on the left, what they do wrapped on the right.
+    let left = 70.0 * u;
+    let col = (m.w * 0.36).max(300.0 * u);
+    let vw = m.w - col - left - 20.0 * u;
+    let mut y = 96.0 * u;
     for (k, v) in lines {
-        text(p, Pos2::new(120.0 * u, y), Align2::LEFT_TOP, k, 28.0 * u, ink(f));
-        text(p, Pos2::new(560.0 * u, y), Align2::LEFT_TOP, v, 26.0 * u, a(PAPER, 0.9));
-        y += 36.0 * u;
+        text(p, Pos2::new(left, y), Align2::LEFT_TOP, k, 18.0 * u, ink(f));
+        let h = wrap(p, Pos2::new(left + col - 50.0 * u, y + 1.0 * u), vw + 50.0 * u, v, 17.0 * u, a(PAPER, 0.9));
+        y += h.max(20.0 * u) + 8.0 * u;
     }
-    y += 14.0 * u;
+    y += 10.0 * u;
     let tips = [
-        "Each dream hides one lucidity shard off the path. The portal is at the far end.",
+        "Each dream hides a lucidity shard. Find its pieces first, then take the shard and choose what to keep.",
+        "A rift opens beside you once the shard is yours, or walk to any door you like better.",
         "Collect enough shards and the wake door appears. Refuse it to go deeper.",
-        "Every fifth dream is a nightmare: take three sigils, or strike the hunter while it rests.",
+        "Every fifth dream is a nightmare: calm it, take three sigils, or strike the hunter while it rests.",
         "Waking turns the dreams you passed through into cards and dust.",
     ];
     for t in tips {
-        wrap(p, Pos2::new(120.0 * u, y), m.w - 240.0 * u, &format!("· {t}"), 24.0 * u, a(DIM, 0.95));
-        y += 34.0 * u;
+        if y > m.h - 70.0 * u {
+            break;
+        }
+        y += wrap(p, Pos2::new(left, y), m.w - left * 2.0, &format!("· {t}"), 16.0 * u, a(DIM, 0.95)) + 6.0 * u;
     }
 }
 
