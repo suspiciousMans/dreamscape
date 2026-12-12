@@ -614,6 +614,10 @@ pub struct AudioOut {
     cache: HashMap<(Theme, Option<PlaneSound>, Option<Stage>), Vec<(Vec<f32>, f32)>>,
     pub stage: Option<Stage>,
     hum: HumVoice,
+    /// The hush before something frightening: seconds left, how far the music is down (1 = full), last update.
+    hush_left: f32,
+    duck: f32,
+    last_tick: Option<Instant>,
 }
 
 impl AudioOut {
@@ -622,7 +626,12 @@ impl AudioOut {
         if ctx.is_none() && !muted {
             log::info!("no audio device: running silent");
         }
-        AudioOut { ctx, bank: build_bank(), music_vol: 0.6, sfx_vol: 0.8, theme: None, plane: None, muted, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default() }
+        AudioOut { ctx, bank: build_bank(), music_vol: 0.6, sfx_vol: 0.8, theme: None, plane: None, muted, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default(), hush_left: 0.0, duck: 1.0, last_tick: None }
+    }
+
+    /// Drop the music out for a moment, right before something frightening (it comes back by itself).
+    pub fn hush(&mut self, secs: f32) {
+        self.hush_left = self.hush_left.max(secs);
     }
 
     pub fn set_volumes(&mut self, music: f32, sfx: f32) {
@@ -678,7 +687,16 @@ impl AudioOut {
 
     /// Foes close by pull the tension layer up. Underground it never quite lets go.
     pub fn update(&mut self, threat: f32, in_menu: bool) {
+        // The hush: the music falls away fast and comes back slowly.
+        let now_t = Instant::now();
+        let dt = self.last_tick.map_or(0.0, |t| (now_t - t).as_secs_f32()).min(0.1);
+        self.last_tick = Some(now_t);
+        self.hush_left = (self.hush_left - dt).max(0.0);
+        let want = if self.hush_left > 0.0 { 0.0 } else { 1.0 };
+        let rate = if want < self.duck { 6.0 } else { 0.8 };
+        self.duck += (want - self.duck) * (1.0 - (-dt * rate).exp());
         let Some(c) = self.ctx.as_mut() else { return };
+        c.set_music_volume(self.music_vol * self.duck);
         c.update();
         self.hum.drive(c, self.theme);
         let now = Instant::now();
@@ -777,6 +795,12 @@ impl AudioOut {
                 Ev::ShadowGone => "teleport",
                 Ev::ShadowTalk => "select",
                 Ev::Meet(_) => "select",
+                Ev::Linked => "teleport",
+                Ev::Effect(_) => "shard",
+                Ev::GrayCame | Ev::GrayGone => "",
+                Ev::GrayTouch => "teleport",
+                Ev::Sighted(_) => "seen",
+                Ev::Secret => "shard",
                 Ev::Turn(k) => match k {
                     crate::turns::TurnKind::Bloom => "shard",
                     crate::turns::TurnKind::Reshuffle | crate::turns::TurnKind::Bleed => "teleport",
@@ -818,7 +842,7 @@ mod tests {
     fn every_ev_and_sfx_has_a_sound() {
         // The mapping is exhaustive by construction (a match); make sure each key exists.
         let b = build_bank();
-        let a = AudioOut { ctx: None, bank: b, music_vol: 1.0, sfx_vol: 1.0, theme: None, plane: None, muted: true, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default() };
+        let a = AudioOut { ctx: None, bank: b, music_vol: 1.0, sfx_vol: 1.0, theme: None, plane: None, muted: true, gen: 0, retiring: vec![], cache: HashMap::new(), stage: None, hum: HumVoice::default(), hush_left: 0.0, duck: 1.0, last_tick: None };
         for s in [Sfx::Select, Sfx::Confirm, Sfx::Back, Sfx::Wake, Sfx::CardFlip, Sfx::Buy, Sfx::Deny, Sfx::Pick, Sfx::Descend] {
             a.sfx(s);
         }

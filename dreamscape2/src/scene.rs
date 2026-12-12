@@ -29,6 +29,8 @@ pub struct Camera {
     pub fov: f32,
     /// The head's bob as you walk, so the eyes feel carried.
     pub bob: f32,
+    /// The field of view the player picked in settings (photo mode and flashbacks set `fov` themselves).
+    pub base_fov: f32,
 }
 
 /// The dreamer's eye height, and a small dreamer's.
@@ -40,7 +42,7 @@ pub const PITCH_LIMIT: f32 = 1.35;
 
 impl Camera {
     pub fn new() -> Camera {
-        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0 }
+        Camera { pos: Vec3::new(0.0, EYE_HEIGHT, 0.0), target: Vec3::new(0.0, EYE_HEIGHT, -1.0), shake: 0.0, yaw: 0.0, pitch: 0.0, fov: FOV, bob: 0.0, base_fov: FOV }
     }
 
     /// Turn and tilt the head, within limits.
@@ -60,7 +62,7 @@ impl Camera {
         let h = if tiny { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
         self.pos = p + Vec3::Y * (h + self.bob);
         self.target = self.pos + self.look_dir() * 6.0;
-        self.fov = FOV;
+        self.fov = self.base_fov;
     }
 
     /// Where the camera faces, flat on the ground.
@@ -82,6 +84,17 @@ impl Camera {
 /// Errand marks and the sign over someone with an errand.
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
 pub const EXIT_COLORS: [[f32; 3]; 3] = [[0.6, 0.95, 1.0], [1.0, 0.6, 0.95], [1.0, 0.9, 0.5]];
+/// The same three exits for colour-blind eyes: sky blue, orange and white differ in brightness as well as hue.
+pub const EXIT_COLORS_SAFE: [[f32; 3]; 3] = [[0.35, 0.7, 1.0], [1.0, 0.55, 0.0], [0.97, 0.97, 0.97]];
+static COLOR_SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings > COLOUR-SAFE MARKERS turns this on.
+pub fn set_color_safe(on: bool) {
+    COLOR_SAFE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// The colour of exit `i`, honouring the colour-safe setting.
+pub fn exit_color(i: usize) -> [f32; 3] {
+    if COLOR_SAFE.load(std::sync::atomic::Ordering::Relaxed) { EXIT_COLORS_SAFE[i % 3] } else { EXIT_COLORS[i % 3] }
+}
 
 /// How far each kind of giant's face is above its root (in its own scale).
 const FACE: [f32; 5] = [-14.0, -22.0, -21.0, -19.5, -4.0];
@@ -128,6 +141,8 @@ fn wall_h(style: Style, cx: i32, cz: i32) -> f32 {
 }
 
 pub struct Scene {
+    /// The basement's music box is playing (main sets it each frame).
+    pub music_box_on: bool,
     pub gfx: Gfx,
     pub fx: Vec<Fx>,
     rise: f32,
@@ -163,7 +178,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 
 impl Scene {
     pub fn new(gl: &glow::Context) -> anyhow::Result<Scene> {
-        Ok(Scene { gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, mood: Default::default(), last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
+        Ok(Scene { music_box_on: false, gfx: Gfx::new(gl)?, fx: vec![], rise: 0.0, dark: 0.0, spot_k: 0.0, mood: Default::default(), last_dream: u64::MAX, giants: Default::default(), frame_dt: 0.0, show_thread: true, thread: Default::default() })
     }
 
     pub fn burst(&mut self, pos: Vec3, color: [f32; 3], n: usize, speed: f32, seed: u32) {
@@ -1412,6 +1427,159 @@ impl Scene {
     }
 
     /// Characters, wildlife and the lost keepsake.
+    /// A secret room (secret.rs): from outside, a wall like any other that shimmers when you are close or
+    /// very lucid; from inside, a small glowing gift until you have stepped in.
+    fn draw_secret(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+        let Some(c) = sim.secret_at else { return };
+        if sim.plane != 0 {
+            return;
+        }
+        let g = &self.gfx;
+        let (wx, wz) = Dream::center(c);
+        let inside = crate::sim::cell_of(sim.p.pos.x, sim.p.pos.z) == (c.0 as i32, c.1 as i32);
+        let d = Vec2::new(wx - sim.p.pos.x, wz - sim.p.pos.z).length();
+        if !inside && d < 60.0 {
+            let style = sim.dream.theme.style();
+            self.draw_wall(gl, style, c.0 as i32, c.1 as i32, wx, wz, wall_h(style, c.0 as i32, c.1 as i32), spec.wall, spec, t, false);
+            let near = (1.0 - (d - 2.0) / 4.0).clamp(0.0, 1.0);
+            let lucid = ((sim.p.lucid.v - 0.8) / 0.2).clamp(0.0, 1.0);
+            let k = near.max(lucid * 0.6) * (0.5 + 0.5 * (t * 2.3).sin());
+            if k > 0.02 {
+                g.set_blend(gl, true);
+                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 1.6, wz), Vec3::new(CELL * 1.03, 3.2, CELL * 1.03)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 0.8).alpha(0.12 * k));
+                g.set_blend(gl, false);
+            }
+        }
+        if !sim.secret_found {
+            let p = Vec3::new(wx, 0.55 + 0.08 * (t * 1.6).sin(), wz);
+            g.draw(gl, Mesh::Gem, &xform_rot(p, Vec3::splat(0.6), t * 0.8, 0.3, 0.0), &Look::glow([1.0, 0.85, 0.5], 1.6));
+        }
+    }
+
+    /// Dreams that age (aging.rs): a shrine of candles near where you woke, and dust in the air.
+    fn draw_aging(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        let st = crate::aging::stage(sim.visits);
+        if st == 0 || sim.plane != 0 {
+            return;
+        }
+        let g = &self.gfx;
+        let n = crate::aging::candles(sim.visits);
+        if n > 0 {
+            let c = Dream::center(sim.dream.start);
+            let base = Vec3::new(c.0 + 1.4, 0.0, c.1 + 1.4);
+            g.draw(gl, Mesh::Cube, &xform(base + Vec3::Y * 0.3, Vec3::new(1.1, 0.6, 0.7)), &Look::glow([0.35, 0.28, 0.22], 0.15));
+            for i in 0..n {
+                let (row, col) = (i / 6, i % 6);
+                let p = base + Vec3::new(-0.42 + col as f32 * 0.17, 0.6, -0.18 + row as f32 * 0.3);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.09, Vec3::new(0.07, 0.18, 0.07)), &Look::glow([0.95, 0.92, 0.85], 0.5));
+                let flick = 0.8 + 0.2 * (t * 9.0 + i as f32 * 1.7).sin();
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.23, Vec3::new(0.045, 0.08 * flick, 0.045)), &Look::glow([1.0, 0.75, 0.35], 2.5));
+            }
+        }
+        if st >= 2 {
+            // Dust motes drifting slowly around you, catching the light.
+            let me = sim.p.pos;
+            g.set_blend(gl, true);
+            for i in 0..(st as usize * 18) {
+                let a = i as f32 * 2.399;
+                let r = 1.5 + (i % 9) as f32 * 0.9;
+                let h = 0.4 + ((i as f32 * 0.31 + t * 0.03) % 1.0) * 3.0;
+                let drift = Vec3::new((t * 0.2 + a).sin(), 0.0, (t * 0.17 + a).cos()) * 0.4;
+                g.draw(gl, Mesh::Sphere, &xform(me + Vec3::new(a.cos() * r, h, a.sin() * r) + drift, Vec3::splat(0.035)), &Look::glow([1.0, 0.95, 0.8], 1.2).alpha(0.6));
+            }
+            g.set_blend(gl, false);
+        }
+    }
+
+    /// A rare sighting (sightings.rs), faded in and out over its few seconds.
+    fn draw_sighting(&self, gl: &glow::Context, sim: &Sim, t: f32) {
+        use crate::sightings::{Sighting, LASTS};
+        let Some((s, at, t0)) = sim.sighting else { return };
+        let g = &self.gfx;
+        let age = sim.t - t0;
+        let al = (age / 2.0).clamp(0.0, 1.0) * ((LASTS - age) / 3.0).clamp(0.0, 1.0);
+        if al <= 0.01 {
+            return;
+        }
+        let me = sim.p.pos;
+        let to = Vec3::new(at.x - me.x, 0.0, at.z - me.z).normalize_or_zero();
+        let side = Vec3::new(-to.z, 0.0, to.x);
+        let face = to.x.atan2(to.z);
+        let k = age / LASTS;
+        g.set_fog_cap(gl, 0.25);
+        g.set_blend(gl, true);
+        let lk = |c: [f32; 3], e: f32| Look::glow(c, e).alpha(al);
+        match s {
+            Sighting::SkyWhale => {
+                let p = at + to * 15.0 + Vec3::Y * 15.0 + side * (k * 70.0 - 35.0) + Vec3::Y * (2.0 * (age * 0.5).sin());
+                let yaw = side.x.atan2(side.z);
+                g.draw(gl, Mesh::Sphere, &xform_rot(p, Vec3::new(5.0, 4.0, 14.0), yaw, 0.0, 0.0), &lk([0.45, 0.55, 0.75], 0.5));
+                g.draw(gl, Mesh::Cone, &xform_rot(p - side * 9.0, Vec3::new(5.0, 1.0, 4.0), yaw, std::f32::consts::FRAC_PI_2, 0.3 * (age * 1.5).sin()), &lk([0.4, 0.5, 0.7], 0.5));
+            }
+            Sighting::DoorInTheAir => {
+                let p = at + Vec3::Y * (6.0 + 0.3 * (age * 0.8).sin());
+                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(2.2, 3.8, 0.12), face, 0.0, 0.0), &lk([1.0, 0.95, 0.8], 2.2));
+                g.draw(gl, Mesh::Frame, &xform_rot(p, Vec3::new(2.5, 4.1, 0.3), face, 0.0, 0.0), &lk([0.35, 0.22, 0.15], 0.4));
+            }
+            Sighting::TrainOverhead => {
+                for i in 0..6 {
+                    let p = at + Vec3::Y * 14.0 + side * (k * 120.0 - 60.0 - i as f32 * 5.4);
+                    let yaw = side.x.atan2(side.z);
+                    g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(2.4, 2.6, 5.0), yaw, 0.0, 0.0), &lk([0.3, 0.32, 0.4], 0.3));
+                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.3, Vec3::new(2.5, 0.7, 4.2), yaw, 0.0, 0.0), &lk([1.0, 0.9, 0.55], 1.8));
+                }
+            }
+            Sighting::FarWaver => {
+                g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 0.8, Vec3::new(0.5, 1.6, 0.5)), &lk([0.9, 0.85, 0.8], 0.6));
+                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 1.85, Vec3::splat(0.5)), &lk([0.95, 0.9, 0.85], 0.6));
+                let wave = 0.6 * (age * 5.0).sin();
+                g.draw(gl, Mesh::Cylinder, &xform_rot(at + side * 0.45 + Vec3::Y * 2.0, Vec3::new(0.14, 1.0, 0.14), face, 0.0, 0.5 + wave), &lk([0.95, 0.9, 0.85], 0.6));
+            }
+            Sighting::SecondMoon => {
+                let p = at + to * 80.0 + Vec3::Y * 55.0;
+                g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(14.0)), &lk([1.0, 0.8, 0.85], 1.6));
+            }
+            Sighting::EyeInTheGround => {
+                let open = (age / 4.0).clamp(0.0, 1.0) * (1.0 - ((age - LASTS + 4.0) / 4.0).clamp(0.0, 1.0));
+                let p = at - to * 14.0 + Vec3::Y * 0.05;
+                g.draw(gl, Mesh::Sphere, &xform_rot(p, Vec3::new(7.0, 0.1, 3.2 * open + 0.05), face + std::f32::consts::FRAC_PI_2, 0.0, 0.0), &lk([0.95, 0.93, 0.9], 0.9));
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.05, Vec3::new(2.2 * open, 0.12, 2.2 * open)), &lk([0.15, 0.1, 0.2], 0.4));
+            }
+            Sighting::TinyHouse => {
+                let p = at + to * 30.0;
+                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.5, Vec3::new(1.4, 1.0, 1.2), face, 0.0, 0.0), &lk([0.9, 0.85, 0.75], 0.7));
+                g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.35, Vec3::new(1.4, 0.7, 1.4), face, 0.0, 0.0), &lk([0.6, 0.25, 0.25], 0.6));
+                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.55 - to * 0.62, Vec3::new(0.3, 0.3, 0.05), face, 0.0, 0.0), &lk([1.0, 0.85, 0.5], 2.0));
+            }
+            Sighting::BusStop => {
+                let p = at - to * 12.0;
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.3, Vec3::new(0.12, 2.6, 0.12)), &lk([0.6, 0.6, 0.65], 0.4));
+                g.draw(gl, Mesh::Cylinder, &xform_rot(p + Vec3::Y * 2.7, Vec3::new(0.8, 0.08, 0.8), face, std::f32::consts::FRAC_PI_2, 0.0), &lk([0.9, 0.3, 0.3], 1.0));
+                g.draw(gl, Mesh::Cube, &xform_rot(p + side * 1.6 + Vec3::Y * 0.45, Vec3::new(2.2, 0.12, 0.6), face, 0.0, 0.0), &lk([0.5, 0.4, 0.3], 0.3));
+            }
+            Sighting::PaperBirds => {
+                for i in 0..14 {
+                    let a = i as f32 * 0.45 + age * 0.6;
+                    let p = at - to * 10.0 + Vec3::new(a.cos() * 6.0, 7.0 + (a * 2.0).sin() * 1.5, a.sin() * 6.0);
+                    let flap = 0.7 * (age * 9.0 + i as f32).sin();
+                    g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.9, 0.03, 0.45), -a, 0.0, flap), &lk([0.97, 0.96, 0.92], 0.8));
+                }
+            }
+            Sighting::UpwardSnow => {
+                for i in 0..60 {
+                    let h = ((i as f32 * 0.37 + age * 0.25) % 1.0) * 12.0;
+                    let ang = i as f32 * 2.399;
+                    let r = 2.0 + (i % 7) as f32 * 1.4;
+                    let p = me + Vec3::new(ang.cos() * r, h, ang.sin() * r);
+                    g.draw(gl, Mesh::Sphere, &xform(p, Vec3::splat(0.07)), &lk([1.0, 1.0, 1.0], 1.5));
+                }
+            }
+        }
+        g.set_blend(gl, false);
+        g.set_fog_cap(gl, 1.0);
+        let _ = t;
+    }
+
     fn draw_beings(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
         use crate::beings::{CritterKind, NpcKind};
         let g = &self.gfx;
@@ -1419,6 +1587,35 @@ impl Scene {
         let me = sim.p.pos;
         let half = std::f32::consts::FRAC_PI_2;
         let plane = sim.plane as u8;
+        self.draw_sighting(gl, sim, t);
+        self.draw_aging(gl, sim, t);
+        self.draw_secret(gl, sim, spec, t);
+        // The Gray Man: tall, thin, flat gray, arms hanging, no face. He fades in and out.
+        if let Some(gm) = sim.gray.as_ref() {
+            let al = gm.alpha();
+            if al > 0.02 {
+                let to = Vec3::new(me.x - gm.pos.x, 0.0, me.z - gm.pos.z).normalize_or_zero();
+                let side = Vec3::new(to.z, 0.0, -to.x);
+                let sway = 0.04 * (t * 1.1).sin();
+                let p = gm.pos + side * sway;
+                let grey = [0.46, 0.46, 0.48];
+                g.set_fog_cap(gl, 0.6);
+                g.set_blend(gl, al < 0.98);
+                let lk = Look::glow(grey, 0.12).alpha(al);
+                // A long coat, shoulders, a head and a hat with a brim.
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.15, Vec3::new(0.75, 2.3, 0.55)), &lk);
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.3, Vec3::new(0.95, 0.35, 0.6)), &lk);
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.72, Vec3::new(0.4, 0.48, 0.4)), &lk);
+                let hat = Look::glow([0.3, 0.3, 0.32], 0.1).alpha(al);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 2.98, Vec3::new(0.85, 0.05, 0.85)), &hat);
+                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 3.15, Vec3::new(0.48, 0.32, 0.48)), &hat);
+                for k in [-1.0f32, 1.0] {
+                    g.draw(gl, Mesh::Cylinder, &xform(p + side * (0.48 * k) + Vec3::Y * 1.45, Vec3::new(0.16, 1.6, 0.16)), &lk);
+                }
+                g.set_blend(gl, false);
+                g.set_fog_cap(gl, 1.0);
+            }
+        }
         for (i, n) in sim.npcs.iter().enumerate() {
             if n.plane != plane || (n.pos - me).length() > far + 10.0 {
                 continue;
@@ -2095,7 +2292,7 @@ impl Scene {
         let n_exits = sim.dream.exits.len().max(1);
         for ei in 0..if ground { n_exits } else { 0 } {
         let pp = if sim.dream.exits.is_empty() { sim.portal_pos() } else { sim.exit_pos(ei) };
-        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { EXIT_COLORS[ei % 3] } } else { [0.35, 0.1, 0.12] };
+        let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 1.3 } else { 0.2 }));
         for k in 0..8 {
@@ -2236,6 +2433,16 @@ impl Scene {
                 g.draw(gl, Mesh::Torus, &xform_rot(at(c, 0.06), Vec3::new(1.7 + 0.15 * (t * 2.0).sin(), 1.7, 0.14), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(cream, 1.1).alpha(0.7));
                 g.set_blend(gl, false);
                 g.set_fog_cap(gl, 1.0);
+            }
+        }
+        // A hidden effect: a small glowing egg in a corner, with a knot turning around it. No beam: it is meant to be found.
+        if let (Some((e, c)), false) = (sim.effect_at, sim.effect_taken) {
+            if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
+                let col = e.color();
+                let bob = 0.12 * (t * 1.4).sin();
+                let p = at(c, 0.8 + bob);
+                g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(0.42, 0.58, 0.42)), &Look::glow(col, 1.4));
+                g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(0.95), t * 0.7, 0.5, t * 0.3), &Look::glow(mix(col, [1.0, 1.0, 1.0], 0.4), 0.8));
             }
         }
         // A sealed card packet: a foil wrapper turning slowly, the dream's colour, with a thin beam.
@@ -2672,6 +2879,17 @@ impl Scene {
             }
         }
         let Some(b) = sim.basement.as_ref() else { return };
+        {
+            // The music box: a small lacquered box on a stand, its lid open, a dancer turning while it plays.
+            let at = b.music_box();
+            let playing = self.music_box_on;
+            g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 0.4, Vec3::new(0.25, 0.8, 0.25)), &Look::glow([0.3, 0.2, 0.15], 0.2));
+            g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.95, Vec3::new(0.8, 0.3, 0.55)), &Look::glow([0.55, 0.18, 0.2], 0.45));
+            g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 1.25, -0.27), Vec3::new(0.8, 0.5, 0.04), 0.0, -0.35, 0.0), &Look::glow([0.6, 0.22, 0.25], 0.45));
+            let spin = if playing { t * 2.2 } else { 0.0 };
+            g.draw(gl, Mesh::Cone, &xform_rot(at + Vec3::Y * 1.25, Vec3::new(0.14, 0.25, 0.14), spin, 0.0, 0.0), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
+            g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 1.42, Vec3::splat(0.07)), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
+        }
         let info = &crate::place::INFOS[sim.place_idx.min(crate::place::INFOS.len() - 1)];
         let dark = scale3(info.col, 0.3);
         for f in b.furn.iter().flatten() {

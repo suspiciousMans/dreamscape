@@ -3,11 +3,18 @@
 mod audio;
 mod basement;
 mod beings;
+mod chart;
 mod bot;
 mod cine;
 mod cards;
 mod deck;
 mod dream;
+mod effects;
+mod gray;
+mod sightings;
+mod aging;
+mod secret;
+mod hints;
 mod eye;
 mod tutorial;
 mod flow;
@@ -151,6 +158,7 @@ impl Dreamscape {
             flow.save.settings.hints = false;
         }
         let settings = flow.save.settings.clone();
+        scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
             flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
@@ -683,8 +691,8 @@ impl Dreamscape {
                 }
             }
             Screen::Memories => {
-                // The dreamers, then the journal's nights as one more page of the book.
-                let tabs = lore::DREAMERS + 1;
+                // The dreamers, then the journal's nights, then your finds (effects and sightings).
+                let tabs = lore::DREAMERS + 2;
                 if n.left {
                     f.memory_dreamer = (f.memory_dreamer + tabs - 1) % tabs;
                     f.sfx.push(Sfx::Select);
@@ -752,6 +760,14 @@ impl Dreamscape {
                         }
                         10 => s.look_speed = (s.look_speed + step).clamp(0.0, 1.0),
                         11 => s.invert_look = !s.invert_look,
+                        12 => s.fov = (s.fov + 5.0 * dx).clamp(60.0, 110.0),
+                        13 => s.head_bob = !s.head_bob,
+                        14 => s.shake = (s.shake + step).clamp(0.0, 1.0),
+                        15 => s.crosshair = (s.crosshair as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(3) as u8,
+                        16 => {
+                            s.color_safe = !s.color_safe;
+                            scene::set_color_safe(s.color_safe);
+                        }
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -760,7 +776,7 @@ impl Dreamscape {
                             }
                         }
                     }
-                    if dx != 0.0 || f.cursor < 12 {
+                    if dx != 0.0 || f.cursor < rows - 1 {
                         f.sfx.push(Sfx::Select);
                     }
                 }
@@ -1174,6 +1190,15 @@ impl Dreamscape {
                             r.log.met("ANOTHER SLEEPER");
                             r.log.turns = vec!["THE ELEVATOR CHIMES".into()];
                             r.log.hands = 2;
+                            // A calm, wandering night, and some older ones on the chart.
+                            r.log.up = 6.0;
+                            r.log.moved = 80.0;
+                            r.log.still = 30.0;
+                            if f.save.journal.is_empty() {
+                                for (k, q) in [[-0.6, -0.4], [-0.3, -0.7], [0.2, 0.1], [0.5, 0.3], [-0.1, 0.5], [0.7, -0.2]].iter().enumerate() {
+                                    f.save.journal.push(crate::journal::Page { night: k as u32 + 1, chart: Some(*q), ..Default::default() });
+                                }
+                            }
                             r.log.early = std::env::var("DREAMSCAPE_EARLY").is_ok();
                         }
                         let mut rng = rng::Rng::new(3);
@@ -1296,6 +1321,10 @@ impl Dreamscape {
                 }
                 l.dreamers = vec![3];
                 f.memory_dreamer = if which == "memories" { 0 } else { 3 };
+                // Debug: DREAMSCAPE_FINDS=1 opens the FINDS tab.
+                if std::env::var("DREAMSCAPE_FINDS").is_ok() {
+                    f.memory_dreamer = lore::DREAMERS + 1;
+                }
                 if std::env::var("DREAMSCAPE_NIGHTS").is_ok() {
                     // Debug: three past nights in the journal, the NIGHTS tab open.
                     let mut rng = rng::Rng::new(9);
@@ -1344,6 +1373,7 @@ impl Dreamscape {
     fn apply_settings(&mut self, gl: &glow::Context) {
         let s = self.flow.save.settings.clone();
         self.audio.set_volumes(s.music, s.sfx);
+        scene::set_color_safe(s.color_safe);
         if let Some(r) = self.renderer.as_mut() {
             if (s.res_scale - self.res_applied).abs() > 1e-3 {
                 r.set_resolution_scale(s.res_scale);
@@ -1385,6 +1415,7 @@ impl Game for Dreamscape {
         let dt = if shot { 1.0 / 30.0 } else { real_dt.min(0.1) };
         self.wall += dt;
         self.frame += 1;
+        self.cam.base_fov = self.flow.save.settings.fov.clamp(60.0, 110.0);
         self.flash = (self.flash - dt * 2.5).max(0.0);
         if let Some(c) = Some(&mut self.cam) {
             c.shake = (c.shake - dt * 3.0).max(0.0);
@@ -1443,7 +1474,7 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Shadow | Screen::Meet | Screen::Note) {
             // The dream stays behind the page and the talk.
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                self.cam.eyes(sim.p.pos, sim.tiny());
             }
         }
         if playing {
@@ -1453,8 +1484,14 @@ impl Game for Dreamscape {
                 }
             }
             let photo_now = self.photo_at.map_or(false, |f| self.frame == f);
-            if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
+            let blank = self.flow.run.as_ref().map_or(false, |r| r.log.gray);
+            if blank && ctx.input.just_pressed(K::P) {
+                self.flow.toast("NO PICTURES", "since the gray man, nothing sticks tonight", 2.0);
+            } else if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
+            }
+            if ctx.input.just_pressed(K::G) || ctx.input.controller_just_pressed(Pad::DPadLeft) {
+                self.flow.cycle_effect();
             }
             self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();
             if self.snap_cam {
@@ -1527,12 +1564,21 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            // Debug: DREAMSCAPE_LINK=0..1 holds the touch-to-link ring that full, for screenshots.
+            if let (Some(v), Some(sim)) = (std::env::var("DREAMSCAPE_LINK").ok().and_then(|v| v.parse::<f32>().ok()), self.flow.sim.as_mut()) {
+                sim.link_t = v.clamp(0.0, 0.99) * Sim::LINK_TIME;
+            }
             if let Some(sim) = self.flow.sim.as_ref() {
                 // The head bobs a little as you walk (not at all with reduced motion).
-                let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
+                let still = self.flow.save.settings.reduced_motion || !self.flow.save.settings.head_bob || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                // Debug: DREAMSCAPE_YAW=radians turns the head, for screenshots of what is beside you.
+                if let Some(y) = std::env::var("DREAMSCAPE_YAW").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    self.cam.yaw = y;
+                    self.cam.pitch = -0.25;
+                }
+                self.cam.eyes(sim.p.pos, sim.tiny());
                 self.snap_cam = false;
             }
         } else {
@@ -1588,12 +1634,16 @@ impl Game for Dreamscape {
                     Ev::Hit | Ev::Woke => {
                         self.flash = 1.0;
                         if !self.flow.save.settings.reduced_motion {
-                            self.cam.shake = 1.0;
+                            self.cam.shake = self.flow.save.settings.shake;
                         }
                     }
+                    Ev::Linked => self.flash = 0.8,
+                    // The music drops out right before something frightening (and for the strange and rare).
+                    Ev::GrayCame | Ev::Sighted(_) | Ev::BossWindup | Ev::ShadowSeen | Ev::Turn(_) => self.audio.hush(2.5),
+                    Ev::GrayTouch => self.flash = 1.0,
                     Ev::BossLunge | Ev::BossDown => {
                         if !self.flow.save.settings.reduced_motion {
-                            self.cam.shake = 0.7;
+                            self.cam.shake = 0.7 * self.flow.save.settings.shake;
                         }
                     }
                     _ => {}
@@ -1601,21 +1651,26 @@ impl Game for Dreamscape {
             }
         }
         // Music follows the dream.
+        let boxed = self.flow.sim.as_ref().map_or(false, |s| s.basement.is_some()) && self.flow.music_box.is_some();
         let theme = match (self.flow.screen, self.flow.sim.as_ref()) {
+            _ if boxed => self.flow.music_box,
             (Screen::Title | Screen::Store | Screen::Booklet | Screen::Codex | Screen::Achievements | Screen::Cards | Screen::Packs | Screen::Summary, _) => Some(self.menu_background(self.wall).dream.theme),
             (_, Some(s)) => Some(s.dream.theme),
             _ => None,
         };
         // ...and, in an open dream, the plane you stand on.
         let plane = match (theme, self.flow.sim.as_ref()) {
-            (Some(t), Some(s)) if s.dream.theme == t => audio::plane_sound(s),
+            (Some(t), Some(s)) if s.dream.theme == t && !boxed => audio::plane_sound(s),
             _ => None,
         };
         let stage = match (theme, self.flow.sim.as_ref()) {
-            (Some(t), Some(s)) if s.dream.theme == t && self.flow.run.is_some() => Some(s.sleep_stage()),
+            (Some(t), Some(s)) if s.dream.theme == t && self.flow.run.is_some() && !boxed => Some(s.sleep_stage()),
             _ => None,
         };
         self.audio.set_place(theme, plane, stage);
+        if let Some(sc) = self.scene.as_mut() {
+            sc.music_box_on = boxed;
+        }
         // The hum that leads to the goal: panned by where it lies from the camera.
         let hum = match self.flow.sim.as_ref() {
             Some(s) if self.flow.screen == Screen::Playing && self.flow.save.settings.hum => s.next_step().map(|(_, goal)| {
@@ -1683,7 +1738,7 @@ impl Game for Dreamscape {
         // Photo mode and flashbacks take the camera.
         match (self.flow.screen, self.flow.sim.as_ref()) {
             (Screen::Photo, Some(sim)) => {
-                let tiny = sim.mods.has_twist(Twist::Tiny);
+                let tiny = sim.tiny();
                 let eye = sim.p.pos + Vec3::Y * if tiny { scene::EYE_HEIGHT_TINY } else { scene::EYE_HEIGHT };
                 let (pos, target) = self.flow.photo.camera(eye);
                 self.cam.fov = self.flow.photo.fov;
@@ -1707,6 +1762,11 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
                 grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
+                // Dreams that age fade toward old paper.
+                let fade = crate::aging::fade(crate::aging::stage(sim.visits));
+                if fade > 0.0 {
+                    grade = look::Grade::sepia(fade).over(grade);
+                }
             }
         }
         match self.flow.screen {

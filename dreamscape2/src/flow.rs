@@ -149,12 +149,17 @@ pub struct Flow {
     pub stairs_armed: bool,
     /// What you can touch in the basement right now.
     pub base_hint: Option<crate::basement::Pin>,
+    /// The basement's music box: standing at it, and the dream whose music it plays (None: silent).
+    pub box_near: bool,
+    pub music_box: Option<Theme>,
     /// The dream the exit you took leads to.
     pub chosen_next: Option<Theme>,
     /// The last dream's rating: (letter, dust).
     pub last_rating: Option<(&'static str, i32)>,
     /// The eye's one-off hint (the calm key, the shadow...) and how long it stays up.
     pub eye_hint: Option<(String, f32)>,
+    /// A soft hint was given in this dream (hints.rs).
+    pub hinted: bool,
     /// The talk with the shadow, when it is on.
     pub shadow_talk: Option<ShadowTalk>,
     /// The talk with another dreamer, when it is on.
@@ -209,8 +214,8 @@ impl Flow {
             title_asc: 0, save, path, screen: Screen::Title, run: None, sim: None, picks: vec![], moth_stock: vec![], moth_rerolls: 0, moth_line: 0, picks_after_nightmare: false, cursor: 0,
             event: None, report: None, reveal: 0, toasts: vec![], sfx: vec![], twists: vec![], next_theme: Theme::Lobby, rng: Rng::new(t),
             date: today(), title_long: false, title_daily: false, settings_cursor: 0, store_cursor: 0, page: 0, dream_clock: 0.0, show_list: false,
-            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
-            chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
+            screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None, box_near: false, music_box: None,
+            chosen_next: None, last_rating: None, eye_hint: None, hinted: false, shadow_talk: None, meet_talk: None, debug_place: None,
             offers: vec![], opened: vec![], waking_run: None, opening_skip: false, debug_open_t: None,
         }
     }
@@ -367,12 +372,21 @@ impl Flow {
         }
         let swarm = twists.contains(&Twist::Swarm);
         let mut dream = generate(run.theme, depth, run.dream_seed(), swarm, nightmare);
+        // The dream chart leans the doors toward the mood of your last few nights (not in the shared daily dream).
+        if !run.daily && !nightmare {
+            if let Some(at) = crate::chart::recent(&self.save.journal) {
+                crate::chart::steer(&mut dream.exits, run.theme, crate::chart::lean(at), run.dream_seed());
+            }
+        }
         let place_idx = self.debug_place.unwrap_or_else(|| crate::place::index_of_save(self.save.lore.save_seed));
         let your_place = &crate::place::INFOS[place_idx];
         let room = final_dream.then(|| crate::place::make_final(&mut dream, your_place));
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        sim.effect = self.save.worn.filter(|e| self.save.effects.contains(e));
+        sim.gray_due = crate::gray::plan(run.dream_seed(), depth, nightmare);
+        sim.sight_due = crate::sightings::plan(run.dream_seed(), nightmare);
         if let Some(d) = self.deck.as_mut() {
             d.draw_to_fill(crate::deck::HAND_SIZE);
             sim.mods.deck_mode = true;
@@ -387,6 +401,18 @@ impl Flow {
         }
         let discovered = self.save.booklet.seen_dream(theme).is_none() && !final_dream;
         self.save.booklet.note_dream(theme, depth);
+        if !final_dream && !nightmare {
+            let v = self.save.booklet.visits.entry(format!("{theme:?}")).or_insert(0);
+            *v += 1;
+            sim.visits = *v;
+            let st = crate::aging::stage(*v);
+            if crate::aging::stage(v.saturating_sub(1)) < st {
+                if let Some(l) = crate::aging::line(st) {
+                    let secs = 4.0 * 0.65;
+                    self.toasts.push(Toast { text: "THIS DREAM HAS AGED".into(), sub: l.into(), left: secs, total: secs });
+                }
+            }
+        }
         self.save.run = Some(SavedRun { run: run.clone(), next_theme: self.next_theme, deck: self.deck.clone() });
         self.twists = twists.clone();
         // A note waits in this dream, if one is due.
@@ -417,6 +443,22 @@ impl Flow {
             let avoid: Vec<crate::dream::Pos> = sim.note_at.into_iter().collect();
             sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, std::env::var("DREAMSCAPE_PACKET").is_ok());
             sim.packet_taken = false;
+            // Now and then a dead end is walled off by a wall that is not there.
+            {
+                let mut avoid = avoid.clone();
+                avoid.extend(sim.packet_at);
+                sim.secret_at = crate::secret::spot(&sim.dream, &avoid);
+            }
+            // An effect hidden in the far corner of its own dream, until you have it.
+            if let Some(e) = crate::effects::hidden_here(sim.dream.theme, &self.save.effects) {
+                let mut avoid = avoid.clone();
+                avoid.extend(sim.packet_at);
+                sim.effect_at = crate::effects::spot(&sim.dream, &avoid).map(|c| (e, c));
+                // Debug: DREAMSCAPE_EFFECT_NEAR=1 lays it a few steps from where you wake.
+                if std::env::var("DREAMSCAPE_EFFECT_NEAR").is_ok() {
+                    sim.effect_at = crate::packs::packet_spot(&sim.dream, &avoid, true).map(|c| (e, c));
+                }
+            }
             // Pieces of your place, and now and then the shadow, more as the acts go on.
             sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
             sim.place_coh = crate::place::coherence(act);
@@ -473,6 +515,7 @@ impl Flow {
         }
         self.sync_hand();
         self.dream_clock = 0.0;
+        self.hinted = false;
         self.set_screen(Screen::Playing);
         self.sfx.push(Sfx::Descend);
         let sub = if twists.is_empty() { line } else { format!("{} — {}", twists.iter().map(|t| t.name()).collect::<Vec<_>>().join(" + "), twists[0].blurb()) };
@@ -564,6 +607,8 @@ impl Flow {
             self.save.lore.basement_known = b.plan.rooms();
         }
         self.base_hint = None;
+        self.box_near = false;
+        self.music_box = None;
         self.persist();
         match self.stash.take() {
             Some(mut s) => {
@@ -586,6 +631,32 @@ impl Flow {
     }
 
     /// One frame in the basement: walk, wander into rooms, touch what is pinned.
+    /// The dreams whose music the box can play: every kind of dream you have been to, in atlas order.
+    pub fn music_box_tracks(&self) -> Vec<Theme> {
+        crate::dream::ALL_THEMES.iter().copied().filter(|t| self.save.booklet.visits.contains_key(&format!("{t:?}")) || self.save.booklet.atlas.contains_key(&format!("{t:?}"))).collect()
+    }
+
+    /// Wind the music box: the next dream's music, and after the last one, silence.
+    pub fn wind_music_box(&mut self) {
+        let tracks = self.music_box_tracks();
+        if tracks.is_empty() {
+            self.toast("THE MUSIC BOX", "it has no songs yet. dream, and it will learn them.", 2.5);
+            return;
+        }
+        let next = match self.music_box.and_then(|t| tracks.iter().position(|x| *x == t)) {
+            None => Some(tracks[0]),
+            Some(i) => tracks.get(i + 1).copied(),
+        };
+        self.music_box = next;
+        match next {
+            Some(t) => {
+                let k = tracks.iter().position(|x| *x == t).unwrap_or(0) + 1;
+                self.toast(t.spec().name.to_uppercase(), format!("song {k} of {}", tracks.len()), 2.5);
+            }
+            None => self.toast("THE MUSIC BOX", "it winds down", 1.5),
+        }
+    }
+
     fn update_basement(&mut self, input: &Input, dt: f32) {
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
@@ -620,9 +691,13 @@ impl Flow {
             self.persist();
         }
         self.base_hint = hint.clone();
+        let box_at = self.sim.as_ref().and_then(|s| s.basement.as_ref().map(|b| (b.music_box() - s.p.pos).length()));
+        self.box_near = hint.is_none() && box_at.map_or(false, |d| d < crate::basement::REACH);
         if input.talk {
             if let Some(pin) = hint {
                 self.touch_pin(pin);
+            } else if self.box_near {
+                self.wind_music_box();
             }
         }
     }
@@ -732,7 +807,7 @@ impl Flow {
         self.sfx.push(Sfx::Confirm);
         self.persist();
         // A memory of the place first, unless the player would rather not have the camera move.
-        if self.save.settings.reduced_motion {
+        if self.save.settings.reduced_motion || self.run.as_ref().map_or(false, |r| r.log.gray) {
             self.set_screen(Screen::Note);
         } else {
             self.set_screen(Screen::Flashback);
@@ -790,6 +865,13 @@ impl Flow {
         let Some(sim) = self.sim.as_mut() else { return };
         self.dream_clock += dt;
         let was = sim.p.pos;
+        if let Some(run) = self.run.as_mut() {
+            use crate::chart::Mark;
+            run.log.mark(if sim.p.speed_now > 0.5 || !sim.p.grounded { Mark::Moving(dt) } else { Mark::Still(dt) });
+            if sim.dream.nightmare {
+                run.log.mark(Mark::Down(dt * 0.05));
+            }
+        }
         // The stairway down in a Lobby dream.
         if let Some(st) = sim.stairs {
             let d = (crate::place::world(st) - sim.p.pos).length();
@@ -831,7 +913,27 @@ impl Flow {
                     self.toast("YOU KNOW THE WAY NOW", "The eye will keep watching.", 3.0);
                 }
             }
+            if let Ev::Sighted(s) = ev {
+                let first = !self.save.sightings.contains(&s);
+                if first {
+                    self.save.sightings.push(s);
+                }
+                let n = self.save.sightings.len();
+                self.toast("DID YOU SEE THAT?", format!("{}{}", s.name(), if first { format!(" · a rare sighting, {n} of {}", crate::sightings::ALL.len()) } else { String::new() }), 5.0);
+                continue;
+            }
+            if let Ev::Effect(e) = ev {
+                if !self.save.effects.contains(&e) {
+                    self.save.effects.push(e);
+                }
+                self.save.worn = Some(e);
+                self.toast(format!("AN EFFECT: {}", e.name()), format!("{} · G to change what you wear", e.line()), 5.0);
+                continue;
+            }
             let run = self.run.as_mut().unwrap();
+            if matches!(ev, Ev::Befriend | Ev::Gift(_) | Ev::Note) {
+                run.log.mark(crate::chart::Mark::Up(1.0));
+            }
             match ev {
                 Ev::Shard => {
                     run.shards += 1;
@@ -845,13 +947,35 @@ impl Flow {
                 Ev::Woke => woke = true,
                 Ev::Hands => {
                     run.log.hands += 1;
+                    run.log.mark(crate::chart::Mark::Up(1.0));
                     self.toast("YOUR HANDS ARE YOUR OWN", "you are dreaming, and you know it", 3.0);
                 }
                 Ev::AirStep => {}
-                Ev::Hit => run.stats.hits += 1,
+                Ev::Hit => {
+                    run.stats.hits += 1;
+                    run.log.mark(crate::chart::Mark::Down(1.0));
+                }
+                Ev::Linked => {
+                    run.log.mark(crate::chart::Mark::Moving(3.0));
+                    self.save.booklet.links += 1;
+                }
+                Ev::Secret => {
+                    let pay = self.sim.as_ref().unwrap().dream.size.pay();
+                    run.dust_bonus += 12 * pay;
+                    run.log.mark(crate::chart::Mark::Up(1.0));
+                    self.save.booklet.secrets += 1;
+                    let n = self.save.booklet.secrets;
+                    self.toast("A SECRET ROOM", format!("the wall was never there · +{} dust · {n} found", 12 * pay), 4.0);
+                }
+                Ev::GrayTouch => {
+                    run.log.gray = true;
+                    run.log.mark(crate::chart::Mark::Down(2.0));
+                    self.toast("THE GRAY MAN", "he touched you. you will not remember the rest of tonight.", 5.0);
+                }
                 Ev::Fell => run.stats.falls += 1,
                 Ev::Kill => {
                     run.stats.kills += 1;
+                    run.log.mark(crate::chart::Mark::Down(1.5));
                     self.save.lore.struck += 1;
                 }
                 Ev::Listen => {
@@ -860,6 +984,7 @@ impl Flow {
                     self.save.lore.seen_once("calm_hint");
                 }
                 Ev::Calmed(_) => {
+                    run.log.mark(crate::chart::Mark::Up(2.0));
                     let heard = self.sim.as_mut().and_then(|s| s.heard.take());
                     run.dust_bonus += 4;
                     let nudged = self.save.lore.calmed_one();
@@ -1064,6 +1189,26 @@ impl Flow {
             if near {
                 self.save.lore.seen_once("calm_hint_shown");
                 self.eye_hint = Some(("That one is a fear. Don't strike it: face it, stand still, and HOLD [L] to listen.".to_string(), 9.0));
+            }
+        }
+        // Soft hints: one quiet line a dream, once you have been here a while.
+        if self.save.settings.hints && !self.hinted && self.eye_hint.is_none() && self.tutorial.is_none() {
+            let have = &self.save.effects;
+            let beyond = sim.dream.exits.iter().map(|e| e.theme).find(|t| crate::effects::hidden_here(*t, have).is_some()).map(|t| t.spec().name.to_lowercase());
+            let c = crate::hints::Ctx {
+                clock: self.dream_clock,
+                depth: self.run.as_ref().map_or(1, |r| r.depth),
+                secret_waiting: sim.secret_at.is_some() && !sim.secret_found,
+                links: self.save.booklet.links,
+                effect_beyond: beyond.as_deref(),
+                effect_here: sim.effect_at.is_some() && !sim.effect_taken,
+                have_effects: !have.is_empty(),
+                wearing: sim.effect.is_some(),
+            };
+            if let Some(h) = crate::hints::pick(&c) {
+                self.hinted = true;
+                self.eye_hint = Some((h, 8.0));
+                return;
             }
         }
         // The first time a piece of your place is in sight, each act.
@@ -1787,6 +1932,22 @@ impl Flow {
             return 1.0e6;
         }
         self.debug_open_t.unwrap_or(self.screen_t)
+    }
+
+    /// G: wear the next effect you have found, or none.
+    pub fn cycle_effect(&mut self) {
+        if self.save.effects.is_empty() {
+            return;
+        }
+        let next = crate::effects::cycle(&self.save.effects, self.save.worn);
+        self.save.worn = next;
+        if let Some(sim) = self.sim.as_mut() {
+            sim.effect = next;
+        }
+        match next {
+            Some(e) => self.toast(e.name(), e.line(), 2.0),
+            None => self.toast("JUST YOU", "no effect", 1.5),
+        }
     }
 
     /// A packet picked up in a dream; past the carry limit it is left where it lay.

@@ -722,6 +722,17 @@ impl Basement {
     }
 
     /// The nearest thing you can touch, if you stand beside one.
+    /// The music box: on the floor just beside where you come down.
+    pub fn music_box(&self) -> Vec3 {
+        let (sx, sz) = (self.layout.start.0 as i32, self.layout.start.1 as i32);
+        for (dx, dz) in [(2, 2), (-2, 2), (2, -2), (-2, -2), (3, 0), (0, 3), (-3, 0), (0, -3), (1, 1), (-1, 1)] {
+            if self.layout.grid.floor(sx + dx, sz + dz) {
+                return place::world(((sx + dx) as usize, (sz + dz) as usize));
+            }
+        }
+        place::world(self.layout.start) + Vec3::new(1.5, 0.0, 1.5)
+    }
+
     pub fn pin_near(&self, pos: Vec3) -> Option<Pin> {
         let mut best: Option<(f32, &Pin)> = None;
         for f in self.furn.iter().flatten() {

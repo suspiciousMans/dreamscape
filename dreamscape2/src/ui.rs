@@ -188,6 +188,14 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         diamond(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(GOLD, k * (0.7 + 0.3 * (t * 3.0).sin())), None);
         p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
     }
+    if f.box_near {
+        let pw = 460.0 * u;
+        let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
+        p.rect_filled(r, 10.0 * u, a(Color32::from_rgb(18, 10, 8), 0.7));
+        let now = f.music_box.map_or("silent".to_string(), |t| t.spec().name.to_lowercase());
+        text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &format!("a music box  ·  {now}"), 19.0 * u, a(PAPER, 0.95));
+        text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, "[T] wind it: the songs of the dreams you have been to", 15.0 * u, a(GOLD, 0.9));
+    }
     if let Some(pin) = &f.base_hint {
         let pw = 460.0 * u;
         let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
@@ -236,6 +244,42 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The ONE next step, under the eye. The whole list is held on TAB (and shown when paused).
     let tgt = sim.next_step();
     let centre_x = m.w * 0.5;
+    // The effect you wear, small, bottom left above the action pills.
+    if let Some(e) = sim.effect {
+        diamond(p, Pos2::new(28.0 * u, m.h - 64.0 * u), 5.0 * u, rgb(e.color()), None);
+        text(p, Pos2::new(40.0 * u, m.h - 64.0 * u), Align2::LEFT_CENTER, &format!("{}  ·  G", e.name()), 13.0 * u, a(rgb(e.color()), 0.85));
+    }
+    // Touch to link: a ring fills while you lean into the scenery.
+    let lf = sim.link_fill();
+    if lf > 0.08 {
+        let c = Pos2::new(centre_x, m.h * 0.5);
+        let r = 26.0 * u;
+        let n = 40;
+        let end = (n as f32 * lf) as usize;
+        let pts: Vec<Pos2> = (0..=end).map(|i| {
+            let ang = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
+            c + Vec2::new(ang.cos(), ang.sin()) * r
+        }).collect();
+        p.circle_stroke(c, r, Stroke::new(1.0 * u, a(PAPER, 0.15 * lf)));
+        p.add(egui::Shape::line(pts, Stroke::new(3.5 * u, a(CYAN, 0.5 + 0.5 * lf))));
+        text(p, c + Vec2::new(0.0, r + 10.0 * u), Align2::CENTER_TOP, if sim.shard_taken { "the wall gives... somewhere new" } else { "the wall gives..." }, 14.0 * u, a(PAPER, 0.7 * lf));
+    }
+    // Settings > CROSSHAIR: a dot or a small cross where you look, for players who feel unmoored without one.
+    match f.save.settings.crosshair {
+        1 => {
+            p.circle_filled(Pos2::new(centre_x, m.h * 0.5), 2.2 * u, a(PAPER, 0.85));
+            p.circle_stroke(Pos2::new(centre_x, m.h * 0.5), 2.2 * u, Stroke::new(1.0 * u, a(Color32::BLACK, 0.5)));
+        }
+        2 => {
+            let c = Pos2::new(centre_x, m.h * 0.5);
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let d = Vec2::new(dx, dy);
+                p.line_segment([c + d * 4.0 * u, c + d * 11.0 * u], Stroke::new(3.0 * u, a(Color32::BLACK, 0.45)));
+                p.line_segment([c + d * 4.0 * u, c + d * 11.0 * u], Stroke::new(1.5 * u, a(PAPER, 0.9)));
+            }
+        }
+        _ => {}
+    }
     let intro = ((4.0 - f.dream_clock) / 0.8).clamp(0.0, 1.0).min((f.dream_clock / 0.4).clamp(0.0, 1.0));
     if f.show_list {
         let rows = objective_rows(sim, ink);
@@ -293,7 +337,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         if d < 11.0 && !sim.dream.nightmare && !sim.final_room {
             let e = sim.dream.exits[i];
             let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
-            let col = crate::scene::EXIT_COLORS[i % 3];
+            let col = crate::scene::exit_color(i);
             let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 250.0 * u), Vec2::new(520.0 * u, 54.0 * u));
             p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.8));
             p.rect_stroke(r, 4.0, Stroke::new(2.0 * u, rgb(col)));
@@ -1269,6 +1313,11 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)]), enabled: true },
         Row { label: "LOOK SPEED".into(), value: pct(s.look_speed), enabled: true },
         Row { label: "INVERT LOOK".into(), value: onoff(s.invert_look), enabled: true },
+        Row { label: "FIELD OF VIEW".into(), value: format!("< {:.0}° >", s.fov), enabled: true },
+        Row { label: "HEAD BOB".into(), value: onoff(s.head_bob), enabled: true },
+        Row { label: "SCREEN SHAKE".into(), value: pct(s.shake), enabled: true },
+        Row { label: "CROSSHAIR".into(), value: format!("< {} >", ["OFF", "DOT", "CROSS"][(s.crosshair as usize).min(2)]), enabled: true },
+        Row { label: "COLOUR-SAFE MARKERS".into(), value: onoff(s.color_safe), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }
@@ -1276,7 +1325,10 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
 pub fn draw_settings(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     frame_title(p, m, "SETTINGS", "", f);
-    rows(p, Pos2::new(120.0 * u, 140.0 * u), m.w - 240.0 * u, &settings_rows(&f.save.settings), f.cursor, 32.0 * u, ink(f), t);
+    let r = settings_rows(&f.save.settings);
+    // Shrink the text so every row fits above the footer, however many settings there are.
+    let size = (32.0 * u).min((m.h - 140.0 * u - 56.0 * u) / (r.len() as f32 * 1.35));
+    rows(p, Pos2::new(120.0 * u, 130.0 * u), m.w - 240.0 * u, &r, f.cursor, size, ink(f), t);
 }
 
 pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
@@ -1359,7 +1411,8 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     let l = &f.save.lore;
     frame_title(p, m, "MEMORIES", &format!("{} notes found", l.notes.len()), f);
-    let id = f.memory_dreamer.min(crate::lore::DREAMERS);
+    let id = f.memory_dreamer.min(crate::lore::DREAMERS + 1);
+    let finds = id == crate::lore::DREAMERS + 1;
     let journal = id == crate::lore::DREAMERS;
     let id = id.min(crate::lore::DREAMERS - 1);
     let d = crate::lore::dreamer(l.save_seed, id);
@@ -1374,7 +1427,11 @@ pub fn draw_memories(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, &label, 24.0 * u, if i == id && !journal { ink(f) } else { a(DIM, 0.9) });
         x += r.width() + 28.0 * u;
     }
-    text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, "NIGHTS", 24.0 * u, if journal { GOLD } else { a(DIM, 0.9) });
+    let r = text(p, Pos2::new(x, 100.0 * u), Align2::LEFT_TOP, "NIGHTS", 24.0 * u, if journal { GOLD } else { a(DIM, 0.9) });
+    text(p, Pos2::new(r.right() + 28.0 * u, 100.0 * u), Align2::LEFT_TOP, "FINDS", 24.0 * u, if finds { GOLD } else { a(DIM, 0.9) });
+    if finds {
+        return draw_finds(p, m, f);
+    }
     if journal {
         crate::moments::draw_journal_tab(p, m, f);
         return;
@@ -1638,7 +1695,7 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     for (i, e) in sim.dream.exits.iter().enumerate() {
         if seen(e.pos) || i == 0 && sim.shard_taken {
             if edge(pt(e.pos)) < 0.95 {
-                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::EXIT_COLORS[i % 3])));
+                p.circle_stroke(pt(e.pos), 4.0 * u, Stroke::new(1.6 * u, rgb(crate::scene::exit_color(i))));
             }
         }
     }
@@ -1670,4 +1727,37 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     let d = Vec2::new(sim.p.dir.x, sim.p.dir.y).normalized();
     let side_v = Vec2::new(-d.y, d.x);
     p.add(Shape::convex_polygon(vec![mid + d * 5.0 * u, mid - d * 3.5 * u + side_v * 3.5 * u, mid - d * 3.5 * u - side_v * 3.5 * u], Color32::WHITE, Stroke::NONE));
+}
+
+/// MEMORIES > FINDS: the effects you have found and the rare sightings you have seen.
+/// The ones still missing show as question marks, so there is something to hunt for.
+fn draw_finds(p: &Painter, m: &Metrics, f: &Flow) {
+    let u = m.u;
+    let have = &f.save.effects;
+    text(p, Pos2::new(60.0 * u, 150.0 * u), Align2::LEFT_TOP, &format!("EFFECTS   {} / {}", have.len(), crate::effects::ALL.len()), 26.0 * u, GOLD);
+    text(p, Pos2::new(60.0 * u, 180.0 * u), Align2::LEFT_TOP, "hidden in far corners, one to a kind of dream. G changes what you wear.", 17.0 * u, a(DIM, 0.85));
+    let mut y = 214.0 * u;
+    for e in crate::effects::ALL {
+        let got = have.contains(&e);
+        let worn = f.save.worn == Some(e);
+        diamond(p, Pos2::new(70.0 * u, y + 10.0 * u), 6.0 * u, if got { rgb(e.color()) } else { a(DIM, 0.25) }, None);
+        if got {
+            text(p, Pos2::new(88.0 * u, y), Align2::LEFT_TOP, &format!("{}{}", e.name(), if worn { "  (worn)" } else { "" }), 20.0 * u, a(PAPER, 0.92));
+            text(p, Pos2::new(300.0 * u, y + 2.0 * u), Align2::LEFT_TOP, e.line(), 17.0 * u, a(PAPER, 0.65));
+        } else {
+            text(p, Pos2::new(88.0 * u, y), Align2::LEFT_TOP, "?", 20.0 * u, a(DIM, 0.6));
+        }
+        y += 28.0 * u;
+    }
+    y += 20.0 * u;
+    let seen = &f.save.sightings;
+    text(p, Pos2::new(60.0 * u, y), Align2::LEFT_TOP, &format!("SIGHTINGS   {} / {}", seen.len(), crate::sightings::ALL.len()), 26.0 * u, GOLD);
+    text(p, Pos2::new(60.0 * u, y + 30.0 * u), Align2::LEFT_TOP, "they happen about once in forty dreams, and do not wait.", 17.0 * u, a(DIM, 0.85));
+    y += 64.0 * u;
+    for (i, s) in crate::sightings::ALL.iter().enumerate() {
+        let col = if i % 2 == 0 { 60.0 } else { m.w / u * 0.5 };
+        let yy = y + (i / 2) as f32 * 26.0 * u;
+        let label = if seen.contains(s) { s.name().to_string() } else { "?".to_string() };
+        text(p, Pos2::new(col * u, yy), Align2::LEFT_TOP, &label, 18.0 * u, if seen.contains(s) { a(CYAN, 0.9) } else { a(DIM, 0.6) });
+    }
 }

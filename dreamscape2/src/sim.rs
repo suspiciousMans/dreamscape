@@ -249,6 +249,18 @@ pub enum Ev {
     ShadowTalk,
     /// You spoke to another dreamer standing in this dream.
     Meet(u32),
+    /// The Gray Man came into view, reached you, or left.
+    GrayCame,
+    /// You walked through a wall that was not there.
+    Secret,
+    /// Something rare showed itself (sightings.rs).
+    Sighted(crate::sightings::Sighting),
+    GrayTouch,
+    GrayGone,
+    /// You found an effect hidden in this dream.
+    Effect(crate::effects::Effect),
+    /// You leaned into the scenery long enough and it took you somewhere else (the dream "links").
+    Linked,
 }
 
 /// Something falling out of a meteor sky.
@@ -514,6 +526,9 @@ pub struct Sim {
     spring_cd: f32,
     /// Which exit you left by.
     pub reached_exit: usize,
+    /// Touch to link: seconds spent pushing into a wall, and the rest before it can happen again.
+    pub link_t: f32,
+    pub link_cd: f32,
     /// Which plane of the dream you are on (an index into dream.planes; 0 when it has none).
     pub plane: usize,
     /// Foes on the other planes, waiting.
@@ -537,6 +552,21 @@ pub struct Sim {
     pub packet_taken: bool,
     /// Seconds before a packet you could not carry can be touched again.
     pub packet_refused: f32,
+    /// The effect you are wearing, and one hidden in this dream (with whether you have it yet).
+    pub effect: Option<crate::effects::Effect>,
+    pub effect_at: Option<(crate::effects::Effect, Pos)>,
+    pub effect_taken: bool,
+    /// The Gray Man (gray.rs): when he is due, and where he is.
+    pub gray_due: Option<f32>,
+    pub gray: Option<crate::gray::GrayMan>,
+    /// A rare sighting due in this dream, and the one on show (with where and when it began).
+    pub sight_due: Option<(crate::sightings::Sighting, f32)>,
+    /// Visits to this kind of dream, this one included (aging.rs).
+    pub visits: u32,
+    /// A pocket behind a wall that is not there (secret.rs), and whether you have been in.
+    pub secret_at: Option<Pos>,
+    pub secret_found: bool,
+    pub sighting: Option<(crate::sightings::Sighting, Vec3, f32)>,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
     pub turns: Vec<crate::turns::Turn>,
@@ -653,7 +683,7 @@ impl Sim {
             pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
             floor_total: dream.grid.cells.iter().filter(|c| **c == Cell::Floor).count().max(1), mapped: false,
-            chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0,
+            chain_n: 0, chain_t: 0.0, best_chain: 0, lit: vec![false; dream.lanterns.len()], meteors: vec![], meteor_t: 0.0, slide: Vec2::ZERO, spring_cd: 0.0, reached_exit: 0, link_t: 0.0, link_cd: 0.0,
             plane: 0, parked: vec![], shift_cd: 0.0, safe_plane: 0, plane_t: 9.0,
             givers: vec![], quests: Default::default(),
             npcs: dream.npcs.iter().map(|n| Npc { kind: n.kind, pos: v3(Dream::center(n.cell), 0.0), cell: n.cell, plane: n.plane, face: 0.0, stage: 0 }).collect(),
@@ -661,7 +691,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, visits: 1, secret_at: None, secret_found: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -702,7 +732,7 @@ impl Sim {
         if self.turn_is(crate::turns::TurnKind::Blackout) {
             k *= 0.55;
         }
-        self.mods.sight * k * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
+        self.mods.sight * k * self.effect.map_or(1.0, |e| e.sight()) * if self.p.flare > 0.0 { 2.0 } else { 1.0 }
     }
     /// The shard stays sealed until every piece is found.
     pub fn shard_sealed(&self) -> bool {
@@ -1647,6 +1677,7 @@ impl Sim {
         // ---- foes, boss
         self.update_foes(dt);
         self.update_extras(dt);
+        self.gray_step(dt);
         self.update_boss(dt);
 
         // ---- pickups
@@ -1714,6 +1745,7 @@ impl Sim {
         let dread = if calmed { 0.0 } else { crate::lucid::dread_of(near, if nightmare { 9.0 } else { 6.0 }) };
         let dark = self.turn_is(crate::turns::TurnKind::Blackout) || (self.dream.theme.spec().feature == Feature::Lanterns && self.sight() < self.mods.sight * 0.8);
         let moving = self.p.moving;
+        let dark = dark && self.effect != Some(crate::effects::Effect::Lamp);
         self.p.lucid.tick(dt, moving, dread, dark, nightmare);
         self.check_zero();
         if self.p.lucid.tick_hands(dt, moving) {
@@ -1851,7 +1883,10 @@ impl Sim {
         }
         let mut speed = BASE_SPEED * self.mods.speed;
         let mut mul = if self.haste_t > 0.0 { 1.5 } else { 1.0 };
-        if self.mods.has_twist(Twist::Flooded) {
+        if self.p.grounded {
+            mul *= self.effect.map_or(1.0, |e| e.speed());
+        }
+        if self.mods.has_twist(Twist::Flooded) && self.effect != Some(crate::effects::Effect::Frog) {
             mul *= 0.7;
         }
         let ci = self.cell_idx(cur.0, cur.1);
@@ -1908,6 +1943,12 @@ impl Sim {
         }
         let mut nx = self.p.pos.x + wv.x * dt;
         let mut nz = self.p.pos.z + wv.y * dt;
+        // Touch to link: walking straight into the scenery (not sliding along it) fills the link.
+        let push = moving && self.p.grounded && wv.length() > 0.5 && {
+            let a = wv.normalize() * 0.45;
+            self.solid_at(self.p.pos.x + a.x, self.p.pos.z + a.y, cur)
+        };
+        self.link_step(push, dt);
         // Axis-separated collision against walls and closed gates.
         if self.solid_at(nx, self.p.pos.z, cur) {
             nx = self.p.pos.x;
@@ -1941,7 +1982,7 @@ impl Sim {
             let can_ground = was_grounded || self.p.coyote > 0.0;
             let air = self.p.float_t > 0.0 || self.p.jumps_left > 0;
             if can_ground {
-                self.p.vy = JUMP_V * self.mods.jump;
+                self.p.vy = JUMP_V * self.mods.jump * self.effect.map_or(1.0, |e| e.jump());
                 self.p.grounded = false;
                 self.p.coyote = 0.0;
                 self.events.push(Ev::Jump);
@@ -1963,6 +2004,10 @@ impl Sim {
             g *= 0.3;
         }
         self.p.vy -= g * dt;
+        // The umbrella: never fall faster than a drift.
+        if self.effect == Some(crate::effects::Effect::Umbrella) && !self.p.grounded {
+            self.p.vy = self.p.vy.max(-3.5);
+        }
         let prev_y = self.p.pos.y;
         self.p.pos.y += self.p.vy * dt;
         // Landing: at the floor, or crossing it this frame (a long fall is fast).
@@ -2989,6 +3034,108 @@ impl Sim {
         }
     }
 
+    /// Seconds of leaning into a wall before the dream links.
+    pub const LINK_TIME: f32 = 1.2;
+
+    /// How full the link is, 0..1, for the ring in the middle of the view.
+    pub fn link_fill(&self) -> f32 {
+        (self.link_t / Self::LINK_TIME).clamp(0.0, 1.0)
+    }
+
+    /// Touch to link, after LSD Dream Emulator: lean into any wall for a moment and the dream takes you elsewhere.
+    /// Once you hold the dream's shard it carries you through a door you did not choose; before that it drops you
+    /// somewhere far off in this same dream. Never in nightmares, on other levels or while something holds you.
+    fn link_step(&mut self, push: bool, dt: f32) {
+        self.link_cd = (self.link_cd - dt).max(0.0);
+        let can = push && self.link_cd <= 0.0 && !self.dream.nightmare && self.level() == 0 && self.p.leech.is_none() && !self.reached;
+        if !can {
+            self.link_t = (self.link_t - dt * 2.0).max(0.0);
+            return;
+        }
+        self.link_t += dt;
+        if self.link_t < Self::LINK_TIME {
+            return;
+        }
+        self.link_t = 0.0;
+        self.link_cd = 4.0;
+        self.events.push(Ev::Linked);
+        if self.shard_taken && self.portal_open() && !self.dream.exits.is_empty() {
+            self.reached_exit = self.rng.below(self.dream.exits.len());
+            self.reached = true;
+            if let Some(l) = self.time_limit {
+                self.stats.time_bonus = self.t <= l;
+            }
+            self.events.push(Ev::Reached);
+        } else {
+            self.link_far();
+        }
+    }
+
+    /// Drop the dreamer on open floor far from here.
+    fn link_far(&mut self) {
+        let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
+        let g = &self.dream.grid;
+        let mut options = vec![];
+        for z in 0..g.h as i32 {
+            for x in 0..g.w as i32 {
+                let d = (x - cx).abs() + (z - cz).abs();
+                if d >= 8 && g.floor(x, z) && !self.gone(x, z) && (x as usize, z as usize) != self.dream.portal {
+                    options.push((x, z));
+                }
+            }
+        }
+        if options.is_empty() {
+            return self.teleport_player();
+        }
+        let (x, z) = options[self.rng.below(options.len())];
+        let c = Dream::center((x as usize, z as usize));
+        self.p.pos = Vec3::new(c.0, 0.0, c.1);
+        self.p.last_safe = self.p.pos;
+        self.p.iframes = 1.0;
+        self.slide = Vec2::ZERO;
+        self.events.push(Ev::Teleported);
+    }
+
+    fn gray_step(&mut self, dt: f32) {
+        use crate::gray::*;
+        if let Some((s, at)) = self.sight_due {
+            if self.t >= at && self.level() == 0 {
+                self.sight_due = None;
+                // Ahead of you, far off, where you will look.
+                let f = if self.p.dir.length() > 0.1 { self.p.dir.normalize() } else { Vec2::new(0.0, -1.0) };
+                let pos = Vec3::new(self.p.pos.x + f.x * 30.0, 0.0, self.p.pos.z + f.y * 30.0);
+                self.sighting = Some((s, pos, self.t));
+                self.events.push(Ev::Sighted(s));
+            }
+        }
+        if self.sighting.map_or(false, |(_, _, t0)| self.t - t0 > crate::sightings::LASTS) {
+            self.sighting = None;
+        }
+        if let Some(due) = self.gray_due {
+            if self.t >= due && self.level() == 0 && !self.reached {
+                self.gray_due = None;
+                self.gray = Some(GrayMan::new(arrive(self.p.pos, self.p.dir)));
+                self.events.push(Ev::GrayCame);
+            }
+        }
+        let me = self.p.pos;
+        if let Some(g) = self.gray.as_mut() {
+            match g.step(me, dt) {
+                Step::Touched => self.events.push(Ev::GrayTouch),
+                Step::Gone => {
+                    self.gray = None;
+                    self.events.push(Ev::GrayGone);
+                }
+                Step::Walking => {}
+            }
+        }
+    }
+
+    /// Seen from a small dreamer's height (the Tiny twist, or the Small effect).
+    pub fn tiny(&self) -> bool {
+        self.mods.has_twist(Twist::Tiny) || self.effect == Some(crate::effects::Effect::Small)
+    }
+
     pub fn teleport_player(&mut self) {
         let (cx, cz) = cell_of(self.p.pos.x, self.p.pos.z);
         let mut options = vec![];
@@ -3170,6 +3317,19 @@ impl Sim {
                 self.note_taken = true;
                 self.p.lucid.notice(0.3);
                 self.events.push(Ev::Note);
+            }
+        }
+        if let (Some(c), false) = (self.secret_at, self.secret_found) {
+            if self.plane == 0 && cell_of(here.x, here.z) == (c.0 as i32, c.1 as i32) {
+                self.secret_found = true;
+                self.events.push(Ev::Secret);
+            }
+        }
+        if let (Some((e, c)), false) = (self.effect_at, self.effect_taken) {
+            if ground && self.plane == 0 && near(c, 1.3) {
+                self.effect_taken = true;
+                self.effect = Some(e);
+                self.events.push(Ev::Effect(e));
             }
         }
         self.packet_refused = (self.packet_refused - dt).max(0.0);
@@ -3986,6 +4146,39 @@ mod sweep_tests {
             }
         }
         assert!(trouble.is_empty(), "{}", trouble.join("\n"));
+    }
+
+    #[test]
+    fn leaning_into_a_wall_links_you_far_away_but_not_in_a_nightmare() {
+        let d = crate::dream::generate(crate::dream::Theme::Garden, 3, 41, false, false);
+        let run = crate::run::Run::new(1, false, 0, false, vec![]);
+        let mut s = Sim::new(d, Mods::from_run(&run, &[]), 3, 1, true, 0);
+        let start = cell_of(s.p.pos.x, s.p.pos.z);
+        for _ in 0..5 {
+            s.link_step(true, 0.1);
+        }
+        s.link_step(false, 0.3);
+        assert!(s.link_t < 0.3, "letting go drains the link");
+        for _ in 0..13 {
+            s.link_step(true, 0.1);
+        }
+        assert!(s.events.iter().any(|e| matches!(e, Ev::Linked)));
+        let now = cell_of(s.p.pos.x, s.p.pos.z);
+        assert!((now.0 - start.0).abs() + (now.1 - start.1).abs() >= 8, "linked far: {start:?} -> {now:?}");
+        assert!(s.link_cd > 0.0 && !s.reached, "without the shard you stay in this dream");
+        s.shard_taken = true;
+        s.link_cd = 0.0;
+        for _ in 0..13 {
+            s.link_step(true, 0.1);
+        }
+        assert!(s.reached && s.reached_exit < s.dream.exits.len().max(1), "with the shard it takes you through a door you did not pick");
+
+        let d = crate::dream::generate(crate::dream::Theme::Garden, 5, 41, false, true);
+        let mut n = Sim::new(d, Mods::from_run(&run, &[]), 5, 1, true, 0);
+        for _ in 0..20 {
+            n.link_step(true, 0.1);
+        }
+        assert!(!n.events.iter().any(|e| matches!(e, Ev::Linked)), "nightmares never let go");
     }
 
     #[test]
