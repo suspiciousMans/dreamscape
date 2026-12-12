@@ -25,6 +25,7 @@ mod packs;
 mod pack_ui;
 mod moments;
 mod models;
+mod blend;
 mod pacts;
 mod postcard;
 mod place;
@@ -1086,6 +1087,26 @@ impl Dreamscape {
                         }
                     }
                 }
+                // Debug: DREAMSCAPE_NEAR_CRITTER=Kind brings a critter of that kind (Wisp, Hopper,
+                // Grazer, Flutter, Crawler) to stand still where you can see it.
+                if let Ok(v) = std::env::var("DREAMSCAPE_NEAR_CRITTER") {
+                    use crate::beings::CritterKind::*;
+                    if let Some(sim) = f.sim.as_mut() {
+                        let kind = [Wisp, Hopper, Grazer, Flutter, Crawler].into_iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(&v));
+                        // Beside the NPC that DREAMSCAPE_NEAR_NPC looks at (just out of reach, so the shy
+                        // ones stay put), or ahead of you; turned side on.
+                        let off = if std::env::var("DREAMSCAPE_NEAR_NPC").is_ok() { dust_engine::glam::Vec3::new(-0.9 * 2.3 + 1.35 * 0.9, 0.0, -1.35 * 2.3 - 0.9 * 0.9) } else { dust_engine::glam::Vec3::new(0.0, 0.0, -4.2) };
+                        let (at, plane) = (sim.p.pos + off, sim.plane as u8);
+                        if let (Some(kind), Some(c)) = (kind, sim.critters.first_mut()) {
+                            c.kind = kind;
+                            c.pos = at;
+                            c.to = at;
+                            c.plane = plane;
+                            c.wait = 1e9;
+                            c.face = (-off.x).atan2(-off.z) + std::f32::consts::FRAC_PI_2;
+                        }
+                    }
+                }
                 // Debug: take every errand, and stand a little way from the first one's mark.
                 if std::env::var("DREAMSCAPE_ERRAND").is_ok() {
                     if let Some(sim) = f.sim.as_mut() {
@@ -1483,6 +1504,12 @@ impl Game for Dreamscape {
                 // Debug: DREAMSCAPE_CAM_YAW / DREAMSCAPE_CAM_PITCH=radians turn the head for a still shot.
                 if let Some(y) = std::env::var("DREAMSCAPE_CAM_YAW").ok().and_then(|v| v.parse::<f32>().ok()) {
                     self.cam.yaw = y;
+                }
+                // DREAMSCAPE_CAM_YAW=meet looks at the dreamer DREAMSCAPE_MEET stood there.
+                if std::env::var("DREAMSCAPE_CAM_YAW").map_or(false, |v| v == "meet") {
+                    if let Some((p, m)) = self.flow.sim.as_ref().and_then(|s| s.meeting.as_ref().map(|m| (s.p.pos, m.pos))) {
+                        self.cam.yaw = (m.x - p.x).atan2(-(m.z - p.z));
+                    }
                 }
                 if let Some(y) = std::env::var("DREAMSCAPE_CAM_PITCH").ok().and_then(|v| v.parse::<f32>().ok()) {
                     self.cam.pitch = y;
