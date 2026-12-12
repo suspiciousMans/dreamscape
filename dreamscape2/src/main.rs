@@ -3,7 +3,6 @@
 mod audio;
 mod basement;
 mod beings;
-mod blend;
 mod bot;
 mod cine;
 mod cards;
@@ -26,6 +25,7 @@ mod packs;
 mod pack_ui;
 mod moments;
 mod models;
+mod blend;
 mod pacts;
 mod postcard;
 mod place;
