@@ -13,6 +13,7 @@ mod effects;
 mod gray;
 mod sightings;
 mod aging;
+mod secret;
 mod eye;
 mod tutorial;
 mod flow;

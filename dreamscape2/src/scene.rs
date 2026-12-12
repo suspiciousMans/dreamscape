@@ -1427,6 +1427,35 @@ impl Scene {
     }
 
     /// Characters, wildlife and the lost keepsake.
+    /// A secret room (secret.rs): from outside, a wall like any other that shimmers when you are close or
+    /// very lucid; from inside, a small glowing gift until you have stepped in.
+    fn draw_secret(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32) {
+        let Some(c) = sim.secret_at else { return };
+        if sim.plane != 0 {
+            return;
+        }
+        let g = &self.gfx;
+        let (wx, wz) = Dream::center(c);
+        let inside = crate::sim::cell_of(sim.p.pos.x, sim.p.pos.z) == (c.0 as i32, c.1 as i32);
+        let d = Vec2::new(wx - sim.p.pos.x, wz - sim.p.pos.z).length();
+        if !inside && d < 60.0 {
+            let style = sim.dream.theme.style();
+            self.draw_wall(gl, style, c.0 as i32, c.1 as i32, wx, wz, wall_h(style, c.0 as i32, c.1 as i32), spec.wall, spec, t, false);
+            let near = (1.0 - (d - 2.0) / 4.0).clamp(0.0, 1.0);
+            let lucid = ((sim.p.lucid.v - 0.8) / 0.2).clamp(0.0, 1.0);
+            let k = near.max(lucid * 0.6) * (0.5 + 0.5 * (t * 2.3).sin());
+            if k > 0.02 {
+                g.set_blend(gl, true);
+                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 1.6, wz), Vec3::new(CELL * 1.03, 3.2, CELL * 1.03)), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.5), 0.8).alpha(0.12 * k));
+                g.set_blend(gl, false);
+            }
+        }
+        if !sim.secret_found {
+            let p = Vec3::new(wx, 0.55 + 0.08 * (t * 1.6).sin(), wz);
+            g.draw(gl, Mesh::Gem, &xform_rot(p, Vec3::splat(0.6), t * 0.8, 0.3, 0.0), &Look::glow([1.0, 0.85, 0.5], 1.6));
+        }
+    }
+
     /// Dreams that age (aging.rs): a shrine of candles near where you woke, and dust in the air.
     fn draw_aging(&self, gl: &glow::Context, sim: &Sim, t: f32) {
         let st = crate::aging::stage(sim.visits);
@@ -1560,6 +1589,7 @@ impl Scene {
         let plane = sim.plane as u8;
         self.draw_sighting(gl, sim, t);
         self.draw_aging(gl, sim, t);
+        self.draw_secret(gl, sim, spec, t);
         // The Gray Man: tall, thin, flat gray, arms hanging, no face. He fades in and out.
         if let Some(gm) = sim.gray.as_ref() {
             let al = gm.alpha();

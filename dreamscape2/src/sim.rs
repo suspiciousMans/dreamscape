@@ -251,6 +251,8 @@ pub enum Ev {
     Meet(u32),
     /// The Gray Man came into view, reached you, or left.
     GrayCame,
+    /// You walked through a wall that was not there.
+    Secret,
     /// Something rare showed itself (sightings.rs).
     Sighted(crate::sightings::Sighting),
     GrayTouch,
@@ -561,6 +563,9 @@ pub struct Sim {
     pub sight_due: Option<(crate::sightings::Sighting, f32)>,
     /// Visits to this kind of dream, this one included (aging.rs).
     pub visits: u32,
+    /// A pocket behind a wall that is not there (secret.rs), and whether you have been in.
+    pub secret_at: Option<Pos>,
+    pub secret_found: bool,
     pub sighting: Option<(crate::sightings::Sighting, Vec3, f32)>,
     pub befriended: u32,
     /// The dream's turns (planned), how many have fired, and the one under way.
@@ -686,7 +691,7 @@ impl Sim {
                 let p = v3(Dream::center(c.cell), 0.0);
                 Critter { kind: c.kind, pos: p, home: c.cell, to: p, plane: c.plane, wait: (i % 5) as f32 * 0.7, face: i as f32, moving: false, friend: false, phase: i as f32 * 1.7, follow: 0.0 }
             }).collect(),
-            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, visits: 1, befriended: 0,
+            talk: None, keepsake_taken: false, note_at: None, note_taken: false, packet_at: None, packet_taken: false, packet_refused: 0.0, effect: None, effect_at: None, effect_taken: false, gray_due: None, gray: None, sight_due: None, sighting: None, visits: 1, secret_at: None, secret_found: false, befriended: 0,
             turns: crate::turns::plan(&dream), turn_i: 0, turn: None,
             fears: vec![], listen: None, heard: None, still_t: 0.0, crumbs: crate::shadow::recorder(start), shadow: None, shadow_motes: vec![], meeting: None, walker: None,
             place_props: vec![], place_coh: 0.0, place_idx: 0, final_room: false, stairs: None, basement: None,
@@ -3312,6 +3317,12 @@ impl Sim {
                 self.note_taken = true;
                 self.p.lucid.notice(0.3);
                 self.events.push(Ev::Note);
+            }
+        }
+        if let (Some(c), false) = (self.secret_at, self.secret_found) {
+            if self.plane == 0 && cell_of(here.x, here.z) == (c.0 as i32, c.1 as i32) {
+                self.secret_found = true;
+                self.events.push(Ev::Secret);
             }
         }
         if let (Some((e, c)), false) = (self.effect_at, self.effect_taken) {

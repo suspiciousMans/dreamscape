@@ -800,6 +800,7 @@ impl AudioOut {
                 Ev::GrayCame | Ev::GrayGone => "",
                 Ev::GrayTouch => "teleport",
                 Ev::Sighted(_) => "seen",
+                Ev::Secret => "shard",
                 Ev::Turn(k) => match k {
                     crate::turns::TurnKind::Bloom => "shard",
                     crate::turns::TurnKind::Reshuffle | crate::turns::TurnKind::Bleed => "teleport",

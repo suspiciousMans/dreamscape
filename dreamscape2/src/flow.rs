@@ -441,6 +441,12 @@ impl Flow {
             let avoid: Vec<crate::dream::Pos> = sim.note_at.into_iter().collect();
             sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, std::env::var("DREAMSCAPE_PACKET").is_ok());
             sim.packet_taken = false;
+            // Now and then a dead end is walled off by a wall that is not there.
+            {
+                let mut avoid = avoid.clone();
+                avoid.extend(sim.packet_at);
+                sim.secret_at = crate::secret::spot(&sim.dream, &avoid);
+            }
             // An effect hidden in the far corner of its own dream, until you have it.
             if let Some(e) = crate::effects::hidden_here(sim.dream.theme, &self.save.effects) {
                 let mut avoid = avoid.clone();
@@ -947,6 +953,14 @@ impl Flow {
                     run.log.mark(crate::chart::Mark::Down(1.0));
                 }
                 Ev::Linked => run.log.mark(crate::chart::Mark::Moving(3.0)),
+                Ev::Secret => {
+                    let pay = self.sim.as_ref().unwrap().dream.size.pay();
+                    run.dust_bonus += 12 * pay;
+                    run.log.mark(crate::chart::Mark::Up(1.0));
+                    self.save.booklet.secrets += 1;
+                    let n = self.save.booklet.secrets;
+                    self.toast("A SECRET ROOM", format!("the wall was never there · +{} dust · {n} found", 12 * pay), 4.0);
+                }
                 Ev::GrayTouch => {
                     run.log.gray = true;
                     run.log.mark(crate::chart::Mark::Down(2.0));
