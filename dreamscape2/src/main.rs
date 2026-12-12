@@ -33,6 +33,7 @@ mod quests;
 mod rng;
 mod relics;
 mod retention;
+mod route;
 mod run;
 mod seedcode;
 mod meet;
@@ -973,6 +974,55 @@ impl Dreamscape {
                         }
                     }
                 }
+                // Debug: use an ability at once (DREAMSCAPE_USE=Skylook); stand by an exit and face it
+                // (DREAMSCAPE_EXIT_NEAR=i); take the shard now, to see its pick (DREAMSCAPE_SHARD_NOW=1).
+                if let Ok(v) = std::env::var("DREAMSCAPE_USE") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        if let Some(a) = crate::run::ALL_ABILITIES.iter().copied().find(|a| format!("{a:?}").eq_ignore_ascii_case(&v)) {
+                            sim.mods.abilities[0] = Some(a);
+                            if let Some(r) = f.run.as_mut() {
+                                r.abilities[0] = Some(a);
+                            }
+                            sim.turns.clear();
+                            sim.use_ability(0);
+                        }
+                    }
+                }
+                if let Some(i) = std::env::var("DREAMSCAPE_EXIT_NEAR").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        if let Some(e) = sim.dream.exits.get(i.min(sim.dream.exits.len().saturating_sub(1))).copied() {
+                            let g = &sim.dream.grid;
+                            let dist = g.dists(e.pos);
+                            let mut best = e.pos;
+                            for z in 0..g.h {
+                                for x in 0..g.w {
+                                    if dist[g.idx(x, z)] == 2 {
+                                        best = (x, z);
+                                    }
+                                }
+                            }
+                            let (x, z) = Dream::center(best);
+                            let (ex, ez) = Dream::center(e.pos);
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                            sim.p.dir = dust_engine::glam::Vec2::new(ex - x, ez - z).normalize_or_zero();
+                        }
+                    }
+                }
+                if std::env::var("DREAMSCAPE_SHARD_NOW").is_ok() {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.turns.clear();
+                        let n = sim.pieces_taken.len();
+                        if n > 0 {
+                            for k in 0..n - 1 {
+                                sim.pieces_taken[k] = true;
+                            }
+                            let (x, z) = Dream::center(sim.dream.pieces[n - 1]);
+                            sim.p.pos = dust_engine::glam::Vec3::new(x, 0.0, z);
+                        } else {
+                            sim.p.pos = sim.shard_pos - dust_engine::glam::Vec3::Y * 0.9;
+                        }
+                    }
+                }
                 if std::env::var("DREAMSCAPE_PLACE_NEAR").is_ok() {
                     if let Some(sim) = f.sim.as_mut() {
                         if let Some(pp) = sim.place_props.first().copied() {
@@ -1532,7 +1582,16 @@ impl Game for Dreamscape {
                 let still = self.flow.save.settings.reduced_motion || !sim.p.grounded || !sim.p.moving;
                 let want = if still { 0.0 } else { (self.wall * 11.0).sin().abs() * 0.07 - 0.035 };
                 self.cam.bob += (want - self.cam.bob) * (1.0 - (-dt * 12.0).exp());
-                self.cam.eyes(sim.p.pos, sim.mods.has_twist(Twist::Tiny));
+                // SKYLOOK lifts your eyes high over the dream for a few seconds.
+                self.cam.eyes(sim.p.pos + Vec3::Y * sim.sky_rise(), sim.mods.has_twist(Twist::Tiny));
+                let rise = sim.sky_rise();
+                if rise > 0.0 {
+                    // ...and tips your head down to look over it.
+                    let k = (rise / 14.0).clamp(0.0, 1.0);
+                    let down = (self.cam.ground_fwd() * 0.9 - Vec3::Y).normalize();
+                    let dir = self.cam.look_dir().lerp(down, k).normalize();
+                    self.cam.target = self.cam.pos + dir * 6.0;
+                }
                 self.snap_cam = false;
             }
         } else {

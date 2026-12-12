@@ -170,6 +170,14 @@ pub struct Flow {
     pub opening_skip: bool,
     /// Debug (screenshots): hold the opening at this many seconds.
     pub debug_open_t: Option<f32>,
+    /// The kind of dream behind the door you took.
+    pub next_door: crate::route::Door,
+    /// The pick on screen came from taking the shard; the dream goes on after it.
+    pub picks_mid: bool,
+    /// The dream has started to fray, and you have been told.
+    pub fray_told: bool,
+    /// The last night's score, and whether it was a daily best.
+    pub last_score: Option<(u32, bool)>,
 }
 
 /// The last conversation: the dust-engine dialogue runner over a story built from you.
@@ -212,6 +220,7 @@ impl Flow {
             screen_t: 0.0, quit: false, notices: vec![], seen_help: vec![], prev: Screen::Title, debug_theme: None, debug_depth: None, deck: None, hand_rank: crate::cards::HandRank::None, tutorial: None, loadout_cursor: 0, store_tab: 0, store_theme: 0, code_buf: String::new(), code_msg: String::new(), last_code: None, note_found: None, reading: None, chapter: None, last_stage: None, stage_card: None, note_ending: false, after_note: vec![], memory_dreamer: 0, journal_page: 0, photo: Default::default(), woke_early: false, stash: None, stairs_armed: false, base_hint: None,
             chosen_next: None, last_rating: None, eye_hint: None, shadow_talk: None, meet_talk: None, debug_place: None,
             offers: vec![], opened: vec![], waking_run: None, opening_skip: false, debug_open_t: None,
+            next_door: Default::default(), picks_mid: false, fray_told: false, last_score: None,
         }
     }
 
@@ -311,6 +320,14 @@ impl Flow {
                 self.deck = Some(deck);
             }
         }
+        // The ladder: what every shard you ever took has earned.
+        run.ladder = self.save.ladder_shards;
+        crate::route::apply_ladder(&mut run, self.save.ladder_shards);
+        if let Some(d) = std::env::var("DREAMSCAPE_DOOR").ok() {
+            self.next_door = door_named(&d);
+        } else {
+            self.next_door = crate::route::Door::Plain;
+        }
         run.nerve = run.nerve_max();
         self.save.run = None;
         self.next_theme = self.debug_theme.unwrap_or(Theme::Lobby);
@@ -373,6 +390,32 @@ impl Flow {
         let mods = Mods::from_run(run, &twists);
         let nerve = run.nerve.clamp(1, mods.nerve_max);
         let mut sim = Sim::new(dream, mods, nerve, run.dream_seed(), run.long, depth / 5);
+        // The door you came through decides what kind of dream this is.
+        let door = if nightmare || final_dream { crate::route::Door::Plain } else { std::mem::take(&mut self.next_door) };
+        run.door = door;
+        run.picked_here = false;
+        self.fray_told = false;
+        crate::route::assign_doors(&mut sim.dream.exits, depth + 1, run.dream_seed());
+        use crate::route::Door;
+        match door {
+            Door::Calm => {
+                let mut k = 0;
+                sim.foes.retain(|_| {
+                    k += 1;
+                    k % 2 == 0
+                });
+            }
+            Door::Rest => {
+                sim.p.lucid = crate::lucid::Lucid::new(1.0);
+                run.nerve = run.nerve_max();
+            }
+            Door::Red => {
+                let mut rr = Rng::new(run.dream_seed() ^ 0x2ED);
+                run.banes.push(*rr.pick(&[Bane::Louder, Bane::Dim, Bane::Heavy, Bane::Thin]));
+            }
+            _ => {}
+        }
+        sim.add_guardians(door == Door::Hunt);
         if let Some(d) = self.deck.as_mut() {
             d.draw_to_fill(crate::deck::HAND_SIZE);
             sim.mods.deck_mode = true;
@@ -415,7 +458,8 @@ impl Flow {
             }
             // Now and then a sealed packet lies somewhere in the dream.
             let avoid: Vec<crate::dream::Pos> = sim.note_at.into_iter().collect();
-            sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, std::env::var("DREAMSCAPE_PACKET").is_ok());
+            let hoard = self.run.as_ref().map_or(false, |r| r.door == crate::route::Door::Hoard);
+            sim.packet_at = crate::packs::packet_spot(&sim.dream, &avoid, hoard || std::env::var("DREAMSCAPE_PACKET").is_ok());
             sim.packet_taken = false;
             // Pieces of your place, and now and then the shadow, more as the acts go on.
             sim.place_props = crate::place::scatter_place(&sim.dream, save_seed, place_idx, act);
@@ -477,6 +521,11 @@ impl Flow {
         self.sfx.push(Sfx::Descend);
         let sub = if twists.is_empty() { line } else { format!("{} — {}", twists.iter().map(|t| t.name()).collect::<Vec<_>>().join(" + "), twists[0].blurb()) };
         self.toast(format!("DEPTH {depth}: {name}"), sub, 4.5);
+        let door = self.run.as_ref().map_or(Default::default(), |r| r.door);
+        if door != crate::route::Door::Plain && door != crate::route::Door::Rift {
+            self.toast(door.name(), door.line(), 4.0);
+        }
+        self.toast(crate::route::strip_text(depth), if Run::is_nightmare_depth(depth) { "the nightmare that ends the act".to_string() } else { format!("{} until the nightmare", crate::route::ACT_LEN - 1 - (depth - 1) % crate::route::ACT_LEN) }, 3.5);
         {
             let d = &self.sim.as_ref().unwrap().dream;
             let size = d.size;
@@ -820,6 +869,7 @@ impl Flow {
         let mut reached = false;
         let mut woke = false;
         let mut meet = false;
+        let mut shard_now = false;
         for ev in evs {
             self.sfx.push(Sfx::Sim(ev));
             if let Some(t) = self.tutorial.as_mut() {
@@ -841,6 +891,7 @@ impl Flow {
                     }
                     let (have, need) = (run.shards, run.need);
                     self.toast("A LUCIDITY SHARD", format!("{have} / {need}"), 2.5);
+                    shard_now = true;
                 }
                 Ev::Woke => woke = true,
                 Ev::Hands => {
@@ -1035,6 +1086,16 @@ impl Flow {
         if let Some(run) = self.run.as_mut() {
             run.stats.seconds += dt;
         }
+        // Lingering frays the dream: say so once.
+        if let Some(sim) = self.sim.as_ref() {
+            if sim.fray() > 0.0 && !self.fray_told && !sim.reached {
+                self.fray_told = true;
+                self.toast("THE DREAM IS FRAYING", "the fog closes in and they quicken. find the way on.", 4.0);
+            }
+        }
+        if shard_now && !reached && !woke {
+            self.on_shard();
+        }
         self.story_hints(dt);
         self.sync_hand();
         if meet && !reached && !woke {
@@ -1045,6 +1106,7 @@ impl Flow {
         } else if reached {
             if let Some(sim) = self.sim.as_ref() {
                 self.chosen_next = sim.dream.exits.get(sim.reached_exit).map(|e| e.theme);
+                self.next_door = sim.dream.exits.get(sim.reached_exit).map_or(Default::default(), |e| e.door);
             }
             self.on_reached();
         }
@@ -1328,11 +1390,29 @@ impl Flow {
         if std::mem::take(&mut self.note_ending) {
             ending = true;
         }
+        let run = self.run.as_mut().unwrap();
+        match run.door {
+            crate::route::Door::Hunt => {
+                run.dust_bonus += 20;
+                self.toast("THE HUNT IS OVER", "+20 dust", 2.5);
+            }
+            crate::route::Door::Red => {
+                let d = run.dust_bonus.max(0).min(60);
+                run.dust_bonus += d;
+                self.toast("THE RED DOOR PAYS", format!("dust doubled: +{d}"), 2.5);
+            }
+            _ => {}
+        }
         let run = self.run.as_ref().unwrap();
+        let picked = run.picked_here;
         let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
-        self.picks = run.roll_picks(&mut r, nightmare);
+        self.picks = self.roll_dream_picks(&mut r, nightmare);
         self.picks_after_nightmare = nightmare;
-        if ending && !self.save.lore.shadow_spoke {
+        self.picks_mid = false;
+        if picked && !ending {
+            // The shard's pick was this dream's reward: straight on.
+            self.after_pick();
+        } else if ending && !self.save.lore.shadow_spoke {
             // You left before the shadow spoke: it speaks now.
             self.begin_shadow_talk(true);
         } else if ending {
@@ -1481,6 +1561,51 @@ impl Flow {
 
     // ------------------------------------------------------------ picks
 
+    /// The cards a dream's reward offers: rare after a nightmare or through a red door,
+    /// one more in a hoard.
+    fn roll_dream_picks(&self, r: &mut Rng, nightmare: bool) -> Vec<Pick> {
+        let run = self.run.as_ref().unwrap();
+        let rare = nightmare || run.door == crate::route::Door::Red;
+        let mut picks = run.roll_picks(r, rare);
+        if run.door == crate::route::Door::Hoard {
+            let mut more = run.roll_picks(r, true);
+            more.retain(|p| !picks.contains(p));
+            picks.extend(more.into_iter().take(1));
+        }
+        picks
+    }
+
+    /// The shard is in hand: a swift one pays, and the reward is chosen now,
+    /// not at the end; then the dream goes on, with a rift open beside you.
+    fn on_shard(&mut self) {
+        let Some(sim) = self.sim.as_ref() else { return };
+        if sim.dream.nightmare || sim.final_room || sim.basement.is_some() {
+            return;
+        }
+        let (t, par, pay) = (sim.t, sim.par, sim.dream.size.pay());
+        let rift = sim.rift.is_some();
+        let run = self.run.as_mut().unwrap();
+        if par > 0.0 && crate::route::swift(t, par) {
+            let d = 8 * pay;
+            run.dust_bonus += d;
+            self.toast("A SWIFT SHARD", format!("+{d} dust"), 2.5);
+        }
+        if rift {
+            self.toast("A RIFT OPENS", "a quick way on, right beside you. or walk to a door you like better.", 3.5);
+        }
+        let run = self.run.as_mut().unwrap();
+        if run.picked_here || self.tutorial.is_some() {
+            return;
+        }
+        run.picked_here = true;
+        let mut r = Rng::new(run.dream_seed() ^ 0xCA2D);
+        self.picks = self.roll_dream_picks(&mut r, false);
+        self.picks_after_nightmare = false;
+        self.picks_mid = true;
+        self.cursor = 0;
+        self.set_screen(Screen::Pick);
+    }
+
     pub fn choose_pick(&mut self, i: usize) {
         if self.screen != Screen::Pick || i >= self.picks.len() {
             return;
@@ -1547,6 +1672,11 @@ impl Flow {
     }
 
     fn after_pick(&mut self) {
+        if std::mem::take(&mut self.picks_mid) {
+            // Back into the dream that is still going on.
+            self.set_screen(Screen::Playing);
+            return;
+        }
         let run = self.run.as_ref().unwrap();
         if run.can_wake() {
             self.set_screen(Screen::WakeDoor);
@@ -1557,7 +1687,8 @@ impl Flow {
 
     fn after_pick_shop(&mut self) {
         let run = self.run.as_ref().unwrap();
-        if crate::moth::due(run.depth, self.picks_after_nightmare) && run.dust_bonus >= 4 {
+        let moth_door = self.next_door == crate::route::Door::Moth;
+        if moth_door || (crate::moth::due(run.depth, self.picks_after_nightmare) && run.dust_bonus >= 4) {
             self.moth_rerolls = 0;
             self.moth_line = (run.dream_seed() % 4) as usize;
             self.moth_stock = crate::moth::roll_stock(run, run.dream_seed());
@@ -1701,6 +1832,26 @@ impl Flow {
         let mut r = Rng::new(self.rng.next_u64());
         let date = self.date.clone();
         let mut report = self.save.booklet.wake(&run, &mut r, &date);
+        // The ladder keeps every shard, through any ending.
+        let before = self.save.ladder_shards;
+        self.save.ladder_shards += run.stats.shards_total;
+        for rung in crate::route::new_rungs(before, self.save.ladder_shards) {
+            self.toast(format!("UNLOCKED: {}", rung.name()), rung.line(), 4.0);
+        }
+        let score = crate::route::score(&run);
+        let mut best = false;
+        if run.daily {
+            let today = self.date.clone();
+            let beat = match &self.save.daily_best {
+                Some((d, s)) if *d == today => score > *s,
+                _ => true,
+            };
+            if beat {
+                self.save.daily_best = Some((today, score));
+                best = true;
+            }
+        }
+        self.last_score = Some((score, best));
         // The night's packs wait on the bedside table: one is opened, the rest fade.
         self.offers = crate::packs::offer(&run);
         self.opened.clear();
@@ -1739,7 +1890,7 @@ impl Flow {
             run.stats.caught += 1;
             run.packets.pop();
         }
-        self.toast("YOU SLIP OUT OF THE DREAM", "it was too much to hold. you are waking up.", 3.0);
+        self.toast("YOU SLIP OUT OF THE DREAM", "the run is over. every shard you took still counts on the ladder.", 3.5);
         self.do_wake();
     }
 
@@ -2054,9 +2205,64 @@ mod tests {
     }
 
     #[test]
+    fn the_shard_is_rewarded_at_once_and_the_dream_goes_on() {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.tutorial_done = true;
+        f.start_run(false, 0, false, Some(4));
+        let sim = f.sim.as_mut().unwrap();
+        sim.turns.clear();
+        sim.p.pos = sim.shard_pos - Vec3::Y * 0.9;
+        while sim.shard_sealed() {
+            let i = sim.pieces_taken.iter().position(|t| !*t).unwrap();
+            sim.pieces_taken[i] = true;
+        }
+        f.update_play(&Input::default(), 1.0 / 60.0);
+        assert_eq!(f.screen, Screen::Pick, "the pick comes with the shard");
+        assert!(f.picks_mid);
+        f.choose_pick(0);
+        assert_eq!(f.screen, Screen::Playing, "and the dream goes on");
+        assert!(f.run.as_ref().unwrap().picked_here);
+        assert!(f.sim.as_ref().unwrap().rift.is_some());
+    }
+
+    #[test]
+    fn doors_change_the_next_dream() {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.tutorial_done = true;
+        f.start_run(false, 0, false, Some(9));
+        let banes = f.run.as_ref().unwrap().banes.len();
+        f.next_door = crate::route::Door::Red;
+        f.run.as_mut().unwrap().depth = 3;
+        f.enter_dream();
+        assert_eq!(f.run.as_ref().unwrap().door, crate::route::Door::Red);
+        assert_eq!(f.run.as_ref().unwrap().banes.len(), banes + 1, "a red door carries a curse in");
+        f.next_door = crate::route::Door::Calm;
+        let before = f.sim.as_ref().unwrap().foes.len();
+        f.enter_dream();
+        assert!(f.sim.as_ref().unwrap().foes.len() <= before.max(1));
+        // The next dream's doors are kinds too.
+        assert!(f.sim.as_ref().unwrap().dream.exits.iter().any(|e| e.door != crate::route::Door::Plain));
+    }
+
+    #[test]
+    fn shards_climb_the_ladder_through_any_ending() {
+        let mut f = Flow::new(Some(tmp()));
+        f.save.tutorial_done = true;
+        f.start_run(false, 0, false, Some(2));
+        f.run.as_mut().unwrap().stats.shards_total = 4;
+        f.wake_early();
+        assert_eq!(f.save.ladder_shards, 4);
+        assert!(f.last_score.is_some());
+        f.to_title();
+        f.start_run(false, 0, false, Some(3));
+        assert!(f.run.as_ref().unwrap().abilities.contains(&Some(crate::run::Ability::Dowse)), "DOWSER at 3 lifetime shards");
+    }
+
+    #[test]
     fn the_run_hits_a_nightmare_at_depth_five() {
         let (f, _) = full_run(true, 0, 21);
-        assert!(f.save.booklet.nightmares >= 1, "a six-shard run passes depth 5");
+        let j = f.save.journal.last().map(|p| format!("{:?}", p)).unwrap_or_default();
+        assert!(f.save.booklet.nightmares >= 1, "a six-shard run passes depth 5: {}", &j[..j.len().min(600)]);
     }
 
     #[test]
@@ -2339,6 +2545,20 @@ mod tests {
 
 
 /// How well a dream was lived: a letter and the dust it pays.
+/// A door kind by name, for screenshots (DREAMSCAPE_DOOR=hunt).
+pub fn door_named(s: &str) -> crate::route::Door {
+    use crate::route::Door::*;
+    match s.to_ascii_lowercase().as_str() {
+        "calm" => Calm,
+        "hunt" => Hunt,
+        "hoard" => Hoard,
+        "rest" => Rest,
+        "moth" => Moth,
+        "red" => Red,
+        _ => Plain,
+    }
+}
+
 pub fn dream_rating(s: &Sim) -> (&'static str, i32) {
     let frac = |a: usize, b: usize| if b == 0 { 1.0 } else { a as f32 / b as f32 };
     let score = s.explored() * 35.0
