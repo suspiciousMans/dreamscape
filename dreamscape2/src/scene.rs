@@ -1,5 +1,6 @@
 //! Draws a dream: floors, walls, props, the dreamer, the foes, the glow.
 
+use crate::blend::Part;
 use crate::dream::*;
 use crate::gfx::*;
 use crate::meta::EYES;
@@ -1162,10 +1163,13 @@ impl Scene {
                     kit.orbit(cap + Vec3::Y * 0.6, 1.0, 4, t * 0.6 + h, 0.25, Mesh::Sphere, 0.13, &Look::glow(mix(c, [1.0, 1.0, 0.8], 0.5), 1.5));
                 }
                 Prop::Doorway => {
-                    // A door frame standing open on nothing; the space inside twists.
+                    // A crooked door frame standing on nothing, its door swinging ajar on one
+                    // hinge; the space inside twists.
                     let tilt = (k - 0.5) * 0.25;
-                    g.draw(gl, Mesh::Frame, &xform_rot(at + Vec3::Y * 1.5, Vec3::new(1.9, 2.9, 0.3), k * 3.0, 0.0, tilt), &Look::flat(scale3(wall, 0.7)));
-                    g.draw(gl, Mesh::Frame, &xform_rot(at + Vec3::Y * 1.5, Vec3::new(1.5, 2.5, 0.2), k * 3.0 + 0.05 * (t * 0.8).sin(), 0.0, tilt), &Look::glow(c, 0.6));
+                    let frame = xform_rot(at, Vec3::ONE, k * 3.0, 0.0, tilt);
+                    g.draw(gl, Mesh::Blend(Part::DoorFrame), &frame, &Look::flat(scale3(wall, 0.7)));
+                    let hinge = frame.transform_point3(Vec3::new(-0.8, 0.14, 0.0));
+                    g.draw(gl, Mesh::Blend(Part::DoorLeaf), &xform_rot(hinge, Vec3::ONE, k * 3.0 + 0.9 + 0.35 * (t * 0.45 + h).sin(), 0.0, tilt), &Look::glow(mix(scale3(wall, 0.8), c, 0.35), 0.25));
                     g.set_blend(gl, true);
                     g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::Y * 1.5, Vec3::new(1.45, 2.45, 0.04), k * 3.0, 0.0, tilt), &Look::glow(mix(c, spec.sky_top, 0.5), 0.9).alpha(0.35));
                     g.set_blend(gl, false);
@@ -1176,17 +1180,18 @@ impl Scene {
                     let ctr = at + Vec3::Y * 1.9;
                     let yaw = k * 6.0;
                     let face = |o: Vec3| Vec3::new(o.x * yaw.cos() + o.z * yaw.sin(), o.y, -o.x * yaw.sin() + o.z * yaw.cos());
-                    g.draw(gl, Mesh::Torus, &xform_rot(ctr, Vec3::new(3.0, 3.0, 0.5), yaw, 0.0, 0.0), &Look::flat(scale3(c, 0.8)));
-                    g.draw(gl, Mesh::Torus, &xform_rot(ctr, Vec3::new(2.2, 2.2, 0.3), yaw, 0.0, t * 0.2), &Look::glow(c, 0.5));
+                    // The face is soft, sculpted in Blender: its bottom has begun to melt and drip.
+                    g.draw(gl, Mesh::Blend(Part::ClockFace), &xform_rot(ctr, Vec3::splat(1.5), yaw, 0.0, 0.06 * (t * 0.3 + h).sin()), &Look::flat(scale3(c, 0.8)));
+                    g.draw(gl, Mesh::Torus, &xform_rot(ctr + face(Vec3::new(0.0, 0.0, 0.2)), Vec3::new(2.2, 2.2, 0.2), yaw, 0.0, t * 0.2), &Look::glow(c, 0.5));
                     for i in 0..12 {
                         let a = i as f32 / 12.0 * TAU;
                         let drift = 0.1 * (t * 1.3 + i as f32).sin();
-                        let o = face(Vec3::new(a.cos() * (1.25 + drift), a.sin() * (1.25 + drift), 0.0));
+                        let o = face(Vec3::new(a.cos() * (1.25 + drift), a.sin() * (1.25 + drift), 0.25));
                         g.draw(gl, Mesh::Cube, &xform_rot(ctr + o, Vec3::new(0.08, if i % 3 == 0 { 0.3 } else { 0.16 }, 0.08), yaw, 0.0, a - half), &Look::glow(mix(c, [1.0, 1.0, 1.0], 0.6), 1.0));
                     }
                     for (len, sp) in [(0.9, 0.5), (0.6, 0.04)] {
                         let a = t * sp + h;
-                        g.draw(gl, Mesh::Cube, &xform_rot(ctr + face(Vec3::new(a.sin() * len * 0.5, a.cos() * len * 0.5, 0.06)), Vec3::new(0.07, len, 0.05), yaw, 0.0, -a), &Look::flat([0.08, 0.05, 0.05]));
+                        g.draw(gl, Mesh::Cube, &xform_rot(ctr + face(Vec3::new(a.sin() * len * 0.5, a.cos() * len * 0.5, 0.3)), Vec3::new(0.07, len, 0.05), yaw, 0.0, -a), &Look::flat([0.08, 0.05, 0.05]));
                     }
                     for (dx, r, sp) in [(-0.9f32, 1.2f32, 0.8f32), (0.8, 0.9, -1.1)] {
                         g.draw(gl, Mesh::Torus, &xform_rot(ctr + face(Vec3::new(dx, -0.7, -0.35)), Vec3::new(r, r, 0.9), yaw, 0.0, t * sp), &Look::flat(scale3(wall, 0.55)));
@@ -1215,6 +1220,10 @@ impl Scene {
                         }
                     }
                     g.draw(gl, Mesh::Knot, &xform_rot(at + Vec3::Y * 1.45, Vec3::splat(0.6), t * 0.8, 0.4, 0.0), &Look::glow(c, 1.0));
+                    // Its chair has wandered off a little way and stands on legs far too long.
+                    let cy = k * 0.6 + std::f32::consts::PI;
+                    let seat = at + Vec3::new(-(k * 0.6).sin(), 0.0, -(k * 0.6).cos()) * -1.3 + Vec3::Y * (0.15 + 0.1 * (t * 0.7 + h).sin());
+                    g.draw(gl, Mesh::Blend(Part::Chair), &xform_rot(seat, Vec3::splat(0.9), cy + 0.4, 0.0, 0.12 * (t * 0.5 + h).sin()), &Look::flat(scale3(wall, 0.7)));
                 }
                 Prop::Partition => {
                     // Slats like a blind, each one turned a little more.
@@ -1280,9 +1289,12 @@ impl Scene {
                     }
                 }
                 Prop::Lamp => {
-                    g.draw(gl, Mesh::Helix, &xform_rot(at + Vec3::Y * 1.2, Vec3::new(0.35, 2.4, 0.35), h, 0.0, 0.0), &Look::flat(scale3(wall, 0.5)));
-                    g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.2, Vec3::new(0.08, 2.4, 0.08)), &Look::flat(scale3(wall, 0.5)));
-                    kit.cage(at + Vec3::Y * 2.7, 0.9, t + h, &Look::flat(scale3(wall, 0.4)), Mesh::Gem, &Look::glow(c, 1.6));
+                    // A floor lamp whose stem has gone soft, its tasselled shade drooping and swaying.
+                    let m = xform_rot(at, Vec3::ONE, h, 0.0, 0.05 * (t * 0.6 + h).sin());
+                    g.draw(gl, Mesh::Blend(Part::Lamp), &m, &Look::flat(scale3(wall, 0.5)));
+                    let top = m.transform_point3(Vec3::new(0.42, 2.8, 0.0));
+                    g.draw(gl, Mesh::Blend(Part::LampShade), &xform_rot(top, Vec3::splat(1.1), h, 0.0, 0.15 * (t * 0.9 + h).sin()), &Look::glow(c, 1.0));
+                    g.draw(gl, Mesh::Sphere, &xform(top - Vec3::Y * 0.3, Vec3::splat(0.22)), &Look::glow(mix(c, [1.0, 0.95, 0.8], 0.6), 2.0));
                 }
                 Prop::Bookshelf => {
                     g.draw(gl, Mesh::Frame, &xform_rot(at + Vec3::Y * 1.4, Vec3::new(1.8, 2.8, 0.6), k * 0.4, 0.0, 0.0), &Look::flat(scale3(wall, 0.55)));
@@ -1460,10 +1472,44 @@ impl Scene {
                 g.set_blend(gl, false);
             }
         }
+        if d < 30.0 {
+            // A room kept for no one: a chair on legs too long and a lamp that has gone soft.
+            let k = hash2(c.0 as i32, c.1 as i32);
+            g.draw(gl, Mesh::Blend(Part::Chair), &xform_rot(Vec3::new(wx - 0.45, 0.0, wz + 0.4), Vec3::splat(0.6), k * 6.0, 0.0, 0.08), &Look::glow(scale3(spec.wall, 0.8), 0.1));
+            let lamp = xform_rot(Vec3::new(wx + 0.6, 0.0, wz - 0.55), Vec3::splat(0.55), k * 6.0 + 2.0, 0.0, 0.0);
+            g.draw(gl, Mesh::Blend(Part::Lamp), &lamp, &Look::flat(scale3(spec.wall, 0.5)));
+            let top = lamp.transform_point3(Vec3::new(0.42, 2.8, 0.0));
+            g.draw(gl, Mesh::Blend(Part::LampShade), &xform(top, Vec3::splat(0.6)), &Look::glow([1.0, 0.8, 0.5], 1.2));
+        }
         if !sim.secret_found {
             let p = Vec3::new(wx, 0.55 + 0.08 * (t * 1.6).sin(), wz);
             g.draw(gl, Mesh::Gem, &xform_rot(p, Vec3::splat(0.6), t * 0.8, 0.3, 0.0), &Look::glow([1.0, 0.85, 0.5], 1.6));
         }
+    }
+
+    /// A hidden effect lying where it can be found: the thing itself, small and glowing,
+    /// turning slowly over the floor at `at` with a few sparks round it.
+    fn draw_effect_item(&self, gl: &glow::Context, e: crate::effects::Effect, at: Vec3, t: f32) {
+        use crate::effects::Effect;
+        let g = &self.gfx;
+        let col = e.color();
+        let bob = 0.12 * (t * 1.4).sin();
+        let lk = Look::glow(col, 0.55);
+        let spin = t * 0.7;
+        let (m, y, s, pitch) = match e {
+            Effect::Umbrella => (Part::FxUmbrella, 0.25, 0.7, 0.35),
+            Effect::Lamp => (Part::FxLantern, 0.35, 1.3, 0.0),
+            Effect::Bicycle => (Part::FxBicycle, 0.15, 0.62, 0.0),
+            Effect::Cat => (Part::FxCat, 0.85, 1.8, 0.0),
+            Effect::Small => (Part::FxMushroom, 0.3, 1.5, 0.0),
+            Effect::Frog => (Part::FxFrog, 0.35, 1.8, 0.0),
+        };
+        g.draw(gl, Mesh::Blend(m), &xform_rot(at + Vec3::Y * (y + bob), Vec3::splat(s), spin, pitch, 0.0), &lk);
+        if e == Effect::Lamp {
+            g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * (y + bob + 0.3 * s), Vec3::splat(0.12)), &Look::glow([1.0, 0.9, 0.6], 2.4));
+        }
+        let kit = crate::models::Kit { g, gl };
+        kit.orbit(at + Vec3::Y * (0.6 + bob), 0.7, 4, t * 1.1, 0.4, Mesh::Octahedron, 0.07, &Look::glow(mix(col, [1.0, 1.0, 1.0], 0.5), 1.6));
     }
 
     /// Dreams that age (aging.rs): a shrine of candles near where you woke, and dust in the air.
@@ -1523,19 +1569,25 @@ impl Scene {
             Sighting::SkyWhale => {
                 let p = at + to * 15.0 + Vec3::Y * 15.0 + side * (k * 70.0 - 35.0) + Vec3::Y * (2.0 * (age * 0.5).sin());
                 let yaw = side.x.atan2(side.z);
-                g.draw(gl, Mesh::Sphere, &xform_rot(p, Vec3::new(5.0, 4.0, 14.0), yaw, 0.0, 0.0), &lk([0.45, 0.55, 0.75], 0.5));
-                g.draw(gl, Mesh::Cone, &xform_rot(p - side * 9.0, Vec3::new(5.0, 1.0, 4.0), yaw, std::f32::consts::FRAC_PI_2, 0.3 * (age * 1.5).sin()), &lk([0.4, 0.5, 0.7], 0.5));
+                // A whale swimming through the sky with a tiny house and a tree on its back.
+                let roll = 0.06 * (age * 0.7).sin();
+                g.draw(gl, Mesh::Blend(Part::WhaleBody), &xform_rot(p, Vec3::splat(14.0), yaw, 0.04 * (age * 0.5).sin(), roll), &lk([0.45, 0.55, 0.75], 0.5));
+                g.draw(gl, Mesh::Blend(Part::WhaleTail), &xform_rot(p - side * 14.0 + Vec3::Y * 0.7, Vec3::splat(14.0), yaw, 0.3 * (age * 1.5).sin(), roll), &lk([0.4, 0.5, 0.7], 0.5));
+                // The house's window is lit.
+                g.draw(gl, Mesh::Sphere, &xform(xform_rot(p, Vec3::splat(14.0), yaw, 0.0, roll).transform_point3(Vec3::new(0.06, 0.36, 0.33)), Vec3::splat(0.8)), &lk([1.0, 0.85, 0.5], 2.0));
             }
             Sighting::DoorInTheAir => {
                 let p = at + Vec3::Y * (6.0 + 0.3 * (age * 0.8).sin());
                 g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(2.2, 3.8, 0.12), face, 0.0, 0.0), &lk([1.0, 0.95, 0.8], 2.2));
-                g.draw(gl, Mesh::Frame, &xform_rot(p, Vec3::new(2.5, 4.1, 0.3), face, 0.0, 0.0), &lk([0.35, 0.22, 0.15], 0.4));
+                let frame = xform_rot(p - Vec3::Y * 2.0, Vec3::splat(1.35), face, 0.0, 0.06);
+                g.draw(gl, Mesh::Blend(Part::DoorFrame), &frame, &lk([0.35, 0.22, 0.15], 0.4));
+                g.draw(gl, Mesh::Blend(Part::DoorLeaf), &xform_rot(frame.transform_point3(Vec3::new(-0.8, 0.14, 0.0)), Vec3::splat(1.35), face + 1.1 + 0.2 * (age * 0.6).sin(), 0.0, 0.06), &lk([0.5, 0.35, 0.25], 0.5));
             }
             Sighting::TrainOverhead => {
                 for i in 0..6 {
                     let p = at + Vec3::Y * 14.0 + side * (k * 120.0 - 60.0 - i as f32 * 5.4);
                     let yaw = side.x.atan2(side.z);
-                    g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(2.4, 2.6, 5.0), yaw, 0.0, 0.0), &lk([0.3, 0.32, 0.4], 0.3));
+                    g.draw(gl, Mesh::Blend(Part::TrainCar), &xform_rot(p, Vec3::ONE, yaw, 0.0, 0.03 * (age * 3.0 + i as f32).sin()), &lk([0.3, 0.32, 0.4], 0.3));
                     g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.3, Vec3::new(2.5, 0.7, 4.2), yaw, 0.0, 0.0), &lk([1.0, 0.9, 0.55], 1.8));
                 }
             }
@@ -1557,22 +1609,21 @@ impl Scene {
             }
             Sighting::TinyHouse => {
                 let p = at + to * 30.0;
-                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.5, Vec3::new(1.4, 1.0, 1.2), face, 0.0, 0.0), &lk([0.9, 0.85, 0.75], 0.7));
-                g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 1.35, Vec3::new(1.4, 0.7, 1.4), face, 0.0, 0.0), &lk([0.6, 0.25, 0.25], 0.6));
-                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.55 - to * 0.62, Vec3::new(0.3, 0.3, 0.05), face, 0.0, 0.0), &lk([1.0, 0.85, 0.5], 2.0));
+                let m = xform_rot(p, Vec3::ONE, face + std::f32::consts::PI, 0.0, 0.0);
+                g.draw(gl, Mesh::Blend(Part::TinyHouse), &m, &lk([0.9, 0.85, 0.75], 0.7));
+                g.draw(gl, Mesh::Sphere, &xform(m.transform_point3(Vec3::new(-0.3, 0.6, 0.64)), Vec3::splat(0.22)), &lk([1.0, 0.85, 0.5], 2.0));
             }
             Sighting::BusStop => {
                 let p = at - to * 12.0;
-                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.3, Vec3::new(0.12, 2.6, 0.12)), &lk([0.6, 0.6, 0.65], 0.4));
-                g.draw(gl, Mesh::Cylinder, &xform_rot(p + Vec3::Y * 2.7, Vec3::new(0.8, 0.08, 0.8), face, std::f32::consts::FRAC_PI_2, 0.0), &lk([0.9, 0.3, 0.3], 1.0));
-                g.draw(gl, Mesh::Cube, &xform_rot(p + side * 1.6 + Vec3::Y * 0.45, Vec3::new(2.2, 0.12, 0.6), face, 0.0, 0.0), &lk([0.5, 0.4, 0.3], 0.3));
+                g.draw(gl, Mesh::Blend(Part::BusStop), &xform_rot(p, Vec3::ONE, face + std::f32::consts::PI, 0.0, 0.0), &lk([0.6, 0.6, 0.65], 0.4));
+                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.75 - to * 0.05, Vec3::new(0.7, 0.7, 0.1)), &lk([0.9, 0.3, 0.3], 1.0));
             }
             Sighting::PaperBirds => {
                 for i in 0..14 {
                     let a = i as f32 * 0.45 + age * 0.6;
                     let p = at - to * 10.0 + Vec3::new(a.cos() * 6.0, 7.0 + (a * 2.0).sin() * 1.5, a.sin() * 6.0);
                     let flap = 0.7 * (age * 9.0 + i as f32).sin();
-                    g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.9, 0.03, 0.45), -a, 0.0, flap), &lk([0.97, 0.96, 0.92], 0.8));
+                    g.draw(gl, Mesh::Blend(Part::PaperBird), &xform_rot(p, Vec3::new(2.0, 2.0 * (1.0 + 0.5 * flap), 2.0), -a + std::f32::consts::PI, 0.0, 0.2 * flap), &lk([0.97, 0.96, 0.92], 0.8));
                 }
             }
             Sighting::UpwardSnow => {
@@ -1613,16 +1664,13 @@ impl Scene {
                 g.set_fog_cap(gl, 0.6);
                 g.set_blend(gl, al < 0.98);
                 let lk = Look::glow(grey, 0.12).alpha(al);
-                // A long coat, shoulders, a head and a hat with a brim.
-                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.15, Vec3::new(0.75, 2.3, 0.55)), &lk);
-                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.3, Vec3::new(0.95, 0.35, 0.6)), &lk);
-                g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.72, Vec3::new(0.4, 0.48, 0.4)), &lk);
+                // Sculpted in Blender: a long flared coat with its arms hanging straight, a smooth
+                // faceless head on a long neck, and a hat a little too tall, its crown leaning.
+                let face = to.x.atan2(to.z);
+                g.draw(gl, Mesh::Blend(Part::GrayCoat), &xform_rot(p, Vec3::ONE, face, 0.0, sway * 0.5), &lk);
+                g.draw(gl, Mesh::Blend(Part::GrayHead), &xform_rot(p + Vec3::Y * 2.42, Vec3::ONE, face, 0.0, 0.0), &lk);
                 let hat = Look::glow([0.3, 0.3, 0.32], 0.1).alpha(al);
-                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 2.98, Vec3::new(0.85, 0.05, 0.85)), &hat);
-                g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 3.15, Vec3::new(0.48, 0.32, 0.48)), &hat);
-                for k in [-1.0f32, 1.0] {
-                    g.draw(gl, Mesh::Cylinder, &xform(p + side * (0.48 * k) + Vec3::Y * 1.45, Vec3::new(0.16, 1.6, 0.16)), &lk);
-                }
+                g.draw(gl, Mesh::Blend(Part::GrayHat), &xform_rot(p + Vec3::Y * 2.98, Vec3::ONE, face + 0.4, 0.0, 0.07), &hat);
                 g.set_blend(gl, false);
                 g.set_fog_cap(gl, 1.0);
             }
@@ -1997,6 +2045,28 @@ impl Scene {
                     // A dim light deep in its throat.
                     let throat = hinge.lerp(snout0, 0.5) + hb.f * 2.5 * hs;
                     c.part(Mesh::Sphere, &hb, throat, Vec3::new(3.6, 3.0 * (0.4 + gape), 4.0) * hs, &Look::glow(mix(eye, [1.0, 0.3, 0.15], 0.5), 1.1 + 0.4 * (t * 0.8).sin()));
+                    // So it reads head-on and not as a dark mass: broad webbed fins either side of
+                    // its skull that row slowly, a lure on a stalk arching out over its snout
+                    // like a deep-sea angler's, and rows of pale lights down its snout and jaws.
+                    let glim = mix(eye, [0.55, 0.95, 1.0], 0.55);
+                    for sd in [-1.0f32, 1.0] {
+                        // Fanned out to the sides with their faces turned forward, like great ears,
+                        // so they show from the front; they beat slowly.
+                        let (sa, ca) = (0.35 + 0.25 * (t * 0.9 + a0 + sd).sin()).sin_cos();
+                        let fb = Basis { r: hb.r * ca - hb.u * sa, u: -hb.f, f: hb.u * ca + hb.r * sa };
+                        c.part(Mesh::Blend(Part::LevFin), &fb, hb.p(head, sd * 3.8 * hs, 0.6 * hs, -1.0 * hs), Vec3::new(sd, 1.0, 1.0) * 0.95 * hs, &Look::glow(mix(dark, glim, 0.4), 0.45));
+                    }
+                    let root = hb.p(head, 0.0, 4.4 * hs, 2.6 * hs);
+                    let lure = 0.9 * hs;
+                    c.part(Mesh::Blend(Part::LevLure), &hb, root, Vec3::splat(lure), &bones);
+                    let bulb = root + hb.u * 2.7 * lure + hb.f * 11.5 * lure;
+                    c.part(Mesh::Sphere, &hb, bulb, Vec3::splat((1.8 + 0.2 * (t * 2.0).sin()) * hs), &Look::glow(mix(glim, [1.0, 1.0, 0.85], 0.5), 2.4));
+                    for (k, (x, y, z, r)) in [(1.6f32, 2.3f32, 9.0f32, 1.0f32), (1.2, 1.5, 12.0, 0.9), (0.8, 0.4, 14.9, 0.8), (2.9, -1.4, 5.5, 0.9), (2.3, -2.0, 9.0, 0.85), (1.5, -2.7, 12.0, 0.75), (3.4, 3.6, 3.2, 1.0), (2.6, 4.3, 0.0, 0.9)].into_iter().enumerate() {
+                        for sd in [-1.0f32, 1.0] {
+                            let e = 1.2 + 0.9 * (t * 1.4 - k as f32 * 0.7).sin().max(0.0);
+                            c.part(Mesh::Sphere, &hb, hb.p(head, sd * x * hs, y * hs, z * hs), Vec3::splat(r * hs), &Look::glow(glim, e));
+                        }
+                    }
                     // A row of small eyes down each side of the skull, all turned on you.
                     for sd in [-1.0f32, 1.0] {
                         for k in 0..2 {
@@ -2436,14 +2506,18 @@ impl Scene {
                 g.set_fog_cap(gl, 1.0);
             }
         }
-        // A hidden effect: a small glowing egg in a corner, with a knot turning around it. No beam: it is meant to be found.
+        // A hidden effect: the thing itself (an umbrella, a lantern, a penny-farthing...), small
+        // and glowing in a corner, turning slowly with a few sparks round it. No beam: it is meant
+        // to be found.
         if let (Some((e, c)), false) = (sim.effect_at, sim.effect_taken) {
             if near(c, far) && self.place(sim, 0).0 && sim.plane == 0 {
-                let col = e.color();
-                let bob = 0.12 * (t * 1.4).sin();
-                let p = at(c, 0.8 + bob);
-                g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(0.42, 0.58, 0.42)), &Look::glow(col, 1.4));
-                g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(0.95), t * 0.7, 0.5, t * 0.3), &Look::glow(mix(col, [1.0, 1.0, 1.0], 0.4), 0.8));
+                self.draw_effect_item(gl, e, at(c, 0.0), t);
+            }
+        }
+        // Debug: DREAMSCAPE_FX_ROW=1 lays every effect out in a row ahead, for a close-up.
+        if std::env::var("DREAMSCAPE_FX_ROW").is_ok() {
+            for (i, e) in crate::effects::ALL.iter().enumerate() {
+                self.draw_effect_item(gl, *e, sim.p.pos + Vec3::new(-3.75 + i as f32 * 1.5, 0.0, -4.0), t);
             }
         }
         // A sealed card packet: a foil wrapper turning slowly, the dream's colour, with a thin beam.
@@ -2665,41 +2739,49 @@ impl Scene {
             let half = std::f32::consts::FRAC_PI_2;
             let fwd = Vec3::new(f.face.sin(), 0.0, f.face.cos());
             let ph = f.spawn.phase;
+            // The foes are sculpted in Blender (blend.rs): storybook-creepy toys and figures,
+            // still animated and lit here the way their old primitive stacks were.
+            let right = Vec3::new(fwd.z, 0.0, -fwd.x);
+            let loc = |x: f32, y: f32, z: f32| p + right * x + Vec3::Y * y + fwd * z;
+            let bl = |m: Part| Mesh::Blend(m);
             match f.kind {
                 FoeKind::Pacer => {
-                    // A spinning top of stacked rings around a red core, one eye forward.
+                    // A spinning top with a grin, wobbling as it goes; rings spin round its belly.
                     let c0 = p + Vec3::Y * (1.0 * sc + bob);
-                    g.draw(gl, Mesh::Gem, &xform_rot(c0, Vec3::new(1.0, 1.4, 1.0) * sc, f.face + t, 0.0, 0.0), &look(col, 0.3));
+                    let wob = 0.14 + if f.moving { 0.06 } else { 0.0 };
+                    g.draw(gl, bl(Part::PacerTop), &xform_rot(p + Vec3::Y * bob, Vec3::splat(sc), f.face, wob * (t * 3.1 + ph).sin(), wob * (t * 3.1 + ph).cos()), &look(col, 0.3));
                     for k in 0..3 {
                         let kf = k as f32 - 1.0;
-                        g.draw(gl, Mesh::Torus, &xform_rot(c0 + Vec3::Y * kf * 0.45 * sc, Vec3::new(1.5 - kf.abs() * 0.4, 1.5 - kf.abs() * 0.4, 0.5) * sc, t * (2.0 + kf), half, 0.0), &look(mix(col, [0.1, 0.0, 0.05], 0.4), 0.2));
+                        g.draw(gl, Mesh::Torus, &xform_rot(c0 + Vec3::Y * kf * 0.4 * sc, Vec3::new(2.3 - kf.abs() * 0.5, 2.3 - kf.abs() * 0.5, 0.45) * sc, t * (2.0 + kf), half, 0.0), &look(mix(col, [0.1, 0.0, 0.05], 0.4), 0.2));
                     }
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.2 * sc + fwd * 0.5 * sc, Vec3::splat(0.25 * sc)), &Look::glow([1.0, 0.9, 0.3], 1.5));
+                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (1.3 * sc + bob) + fwd * 0.86 * sc, Vec3::splat(0.25 * sc)), &Look::glow([1.0, 0.9, 0.3], 1.5));
                 }
                 FoeKind::Stalker => {
-                    // A tall wire figure; it lights up when it moves.
+                    // A gangly figure in a floppy cap; it lights up, eyes and all, when it moves.
                     let c = if f.moving { [1.0, 0.3, 0.4] } else { col };
-                    g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * 1.1 * sc, Vec3::new(0.7, 2.2, 0.7) * sc, f.face, 0.0, 0.0), &look(c, if f.moving { 0.8 } else { 0.2 }));
-                    g.draw(gl, Mesh::Helix, &xform_rot(p + Vec3::Y * 1.1 * sc, Vec3::new(0.6, 2.0, 0.6) * sc, t * if f.moving { 3.0 } else { 0.2 }, 0.0, 0.0), &look(mix(c, [1.0, 1.0, 1.0], 0.3), 0.4));
-                    g.draw(gl, Mesh::Spiky, &xform_rot(p + Vec3::Y * 2.45 * sc, Vec3::splat(0.85 * sc), f.face, 0.0, 0.0), &look(c, 0.3));
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.45 * sc + fwd * 0.3 * sc, Vec3::new(0.35, 0.12, 0.1) * sc), &Look::glow([0.0, 0.0, 0.0], 0.0));
+                    let sway = if f.moving { 0.08 * (t * 7.0).sin() } else { 0.03 * (t * 0.9 + ph).sin() };
+                    g.draw(gl, bl(Part::StalkerBody), &xform_rot(p, Vec3::splat(sc), f.face, 0.0, sway), &look(c, if f.moving { 0.8 } else { 0.2 }));
+                    let tilt = 0.25 * (t * 0.4 + ph).sin();
+                    g.draw(gl, bl(Part::StalkerHead), &xform_rot(loc(0.0, 2.32 * sc, 0.12 * sc), Vec3::splat(sc), f.face, 0.0, tilt + sway), &look(mix(c, [1.0, 1.0, 1.0], 0.2), 0.3));
+                    let ec = if f.moving { [1.0, 0.2, 0.2] } else { [1.0, 0.95, 0.7] };
+                    for s in [-1.0f32, 1.0] {
+                        g.draw(gl, Mesh::Sphere, &xform(loc(s * 0.1 * sc, 2.66 * sc, 0.31 * sc), Vec3::splat(0.07 * sc)), &Look::glow(ec, 1.6));
+                    }
                 }
                 FoeKind::Mimic => {
-                    // A shape that cannot settle on one shape.
+                    // A lumpy gourd with a jagged grin; the shape it is trying to be bobs over its lid.
                     let m = [Mesh::Gem, Mesh::Cube, Mesh::Octahedron][((t * 0.8 + ph) as usize) % 3];
-                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.7 * sc, Vec3::new(0.5, 1.2, 0.5) * sc), &look(col, 0.1));
-                    g.draw(gl, m, &xform_rot(p + Vec3::Y * 1.55 * sc, Vec3::splat(0.85 * sc), t * 0.6, 0.3, 0.0), &look(col, 0.1));
-                    g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 1.0 * sc, Vec3::new(1.2, 1.2, 0.3) * sc, t, half + 0.3 * (t + ph).sin(), 0.0), &look(scale3(col, 1.4), 0.2));
+                    let squash = 1.0 + 0.07 * (t * 2.3 + ph).sin();
+                    g.draw(gl, bl(Part::MimicBody), &xform_rot(p, Vec3::new(sc / squash.sqrt(), sc * squash, sc / squash.sqrt()), f.face, 0.0, 0.05 * (t * 1.7).sin()), &look(col, 0.1));
+                    g.draw(gl, m, &xform_rot(p + Vec3::Y * (1.85 + 0.1 * (t * 2.0).sin()) * sc, Vec3::splat(0.6 * sc), t * 0.6, 0.3, 0.0), &look(scale3(col, 1.4), 0.2));
+                    g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.8 * sc, Vec3::new(1.7, 1.7, 0.3) * sc, t, half + 0.3 * (t + ph).sin(), 0.0), &look(scale3(col, 1.4), 0.2));
                     for s in [-1.0f32, 1.0] {
-                        g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.0, 1.6 * sc, 0.0) + fwd * 0.3 + Vec3::new(fwd.z, 0.0, -fwd.x) * 0.13 * s, Vec3::splat(0.12)), &Look::glow([1.0, 0.2, 0.2], 1.5));
+                        g.draw(gl, Mesh::Sphere, &xform(loc(s * 0.17 * sc, 0.98 * sc, 0.45 * sc), Vec3::splat(0.12 * sc)), &Look::glow([1.0, 0.2, 0.2], 1.5));
                     }
                 }
                 FoeKind::Sentry => {
-                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 1.0, Vec3::new(0.35, 2.0, 0.35) * sc), &look(col, 0.2));
-                    for k in 0..3 {
-                        let kf = k as f32;
-                        g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * (0.4 + kf * 0.7), Vec3::new(1.0 - kf * 0.2, 1.0 - kf * 0.2, 0.6) * sc, t * (1.0 + kf), half, 0.0), &look(scale3(col, 0.8), 0.2));
-                    }
+                    // A crooked little lighthouse on root feet, its great eye in the cup on top.
+                    g.draw(gl, bl(Part::SentryTower), &xform_rot(p, Vec3::splat(sc), f.face, 0.0, 0.0), &look(col, 0.2));
                     let eye = if f.seen { [1.0, 0.2, 0.2] } else { [1.0, 0.95, 0.6] };
                     g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 2.8, Vec3::splat(0.75 * sc)), &Look::glow(eye, 1.2));
                     kit.gimbal(p + Vec3::Y * 2.8, 0.75 * sc, t * 1.5, &look(col, 0.3), 0.25);
@@ -2712,40 +2794,47 @@ impl Scene {
                     g.set_blend(gl, false);
                 }
                 FoeKind::Drifter => {
-                    // A jellyfish: a bell, a ring of light and spiral tendrils.
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.4, Vec3::new(1.5, 0.8, 1.5) * sc), &look(col, 0.9));
+                    // A jellyfish: a frilled bell that pulses, a ring of light and wavy oral arms.
+                    let pulse = (t * 2.2 + ph).sin();
+                    g.draw(gl, bl(Part::DrifterBell), &xform_rot(p + Vec3::Y * 0.4, Vec3::new(1.5 * (1.0 + 0.06 * pulse), 1.5 * (1.0 - 0.08 * pulse), 1.5 * (1.0 + 0.06 * pulse)) * sc, t * 0.2, 0.0, 0.0), &look(col, 0.9));
                     g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.15, Vec3::new(1.6, 1.6, 0.4) * sc, t, half, 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.4), 1.0));
-                    for k in 0..4 {
-                        let a = k as f32 * 1.57 + t * 0.5;
-                        g.draw(gl, Mesh::Helix, &xform_rot(p + Vec3::new(a.cos() * 0.45, -0.5 + (a * 2.0).sin() * 0.1, a.sin() * 0.45), Vec3::new(0.25, 1.1, 0.25), t * 2.0 + k as f32, 0.0, 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.6));
+                    for k in 0..5 {
+                        let a = k as f32 * 1.2566 + t * 0.3;
+                        let root = p + Vec3::new(a.cos() * 0.35, 0.1, a.sin() * 0.35) * sc;
+                        g.draw(gl, bl(Part::DrifterFrill), &xform_rot(root, Vec3::splat(sc), a, 0.25 * (t * 1.3 + k as f32).sin(), 0.2 * (t * 1.1 + k as f32 * 2.0).cos()), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.6));
                     }
                 }
                 FoeKind::Tooth => {
+                    // A worried molar on root legs; while it winds up it shakes and goes red.
                     let wind = if f.st == 1 { 1.0 + 0.2 * (t * 50.0).sin() } else { 1.0 };
                     let sq = if f.st == 3 { 0.6 } else { 1.0 };
                     let c = if f.st == 1 { [1.0, 0.3, 0.3] } else { col };
-                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 0.9 * sq, Vec3::new(0.9, 1.8 * sq, 0.9) * sc * wind, f.face, 0.0, 0.0), &look(c, if f.st == 1 { 0.9 } else { 0.2 }));
-                    // A crown of smaller teeth turning round its base.
+                    let waddle = if f.moving { 0.12 * (t * 8.0).sin() } else { 0.0 };
+                    g.draw(gl, bl(Part::ToothBody), &xform_rot(p, Vec3::new(wind, sq * wind, wind) * sc, f.face, 0.0, waddle), &look(c, if f.st == 1 { 0.9 } else { 0.2 }));
+                    // A crown of little fangs turning round its feet.
                     for k in 0..5 {
                         let a = k as f32 / 5.0 * TAU + t * 0.6;
-                        g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::new(a.cos() * 0.6, 0.3, a.sin() * 0.6) * sc, Vec3::new(0.3, 0.6 * sq, 0.3) * sc, 0.0, a.sin() * 0.4, -a.cos() * 0.4), &look(scale3(c, 0.9), 0.2));
+                        g.draw(gl, bl(Part::ToothFang), &xform_rot(p + Vec3::new(a.cos() * 0.85, 0.0, a.sin() * 0.85) * sc, Vec3::new(1.0, sq, 1.0) * sc, a.cos().atan2(a.sin()), 0.0, 0.0), &look(scale3(c, 0.9), 0.2));
                     }
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 0.5, Vec3::splat(0.2 * sc)), &Look::glow([0.1, 0.0, 0.0], 0.0));
                 }
                 FoeKind::Weeper => {
-                    g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * 0.9, Vec3::new(1.2, 1.8, 1.2) * sc, t * 0.1, 0.0, 0.0), &look(col, 0.3));
-                    g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * 0.9, Vec3::new(0.9, 1.6, 0.9) * sc, -t * 0.2, 0.0, 0.0), &look(scale3(col, 0.7), 0.2));
-                    let head = 0.6 * sc * (1.0 + if f.st == 1 { 0.3 } else { 0.0 });
-                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 2.0, Vec3::splat(head * 1.6), f.face, 0.0, 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.5));
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::new(0.0, 1.7 - (t * 2.0).sin().abs() * 0.3, 0.0) + fwd * 0.35, Vec3::splat(0.12)), &Look::glow([0.6, 0.9, 1.0], 1.3));
+                    // A drooping cloaked figure with sleeves too long, tears falling from sad eyes.
+                    g.draw(gl, bl(Part::WeeperBody), &xform_rot(p, Vec3::splat(sc), f.face, 0.0, 0.04 * (t * 0.7 + ph).sin()), &look(col, 0.3));
+                    let head = sc * (1.0 + if f.st == 1 { 0.3 } else { 0.0 });
+                    let hp = loc(0.0, 2.0 * sc, 0.22 * sc);
+                    g.draw(gl, bl(Part::WeeperHead), &xform_rot(hp, Vec3::splat(head), f.face, 0.25 + 0.05 * (t * 0.6).sin(), 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.3), 0.5));
+                    for s in [-1.0f32, 1.0] {
+                        let fall = ((t * 0.8 + s * 0.3 + ph) % 1.0 + 1.0) % 1.0;
+                        g.draw(gl, Mesh::Sphere, &xform(hp + right * s * 0.13 * head + fwd * 0.3 * head - Vec3::Y * (0.02 + fall * 1.1) * head, Vec3::new(0.07, 0.1, 0.07) * head), &Look::glow([0.6, 0.9, 1.0], 1.3));
+                    }
                 }
                 FoeKind::Lullaby => {
-                    // A swaying music box: a body, a spinning comb and a key.
+                    // A music box that walks, singing; its key turns, a dancer spins on its lid.
                     let sway = (t * 1.2).sin() * 0.06;
-                    g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(2.2, 2.8, 2.2) * sc, f.face, sway, 0.0), &look(col, 0.2));
-                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.5 + fwd * 1.0, Vec3::new(1.6, 2.4, 0.4), f.face, 0.0, 0.0), &look([0.45, 0.4, 0.5], 0.0));
-                    g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(2.6, 2.6, 0.6) * sc, t * 0.8, half + sway * 3.0, 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.4), 0.6));
-                    g.draw(gl, Mesh::Knot, &xform_rot(p + Vec3::Y * (3.3 * sc) - fwd * 0.3, Vec3::splat(1.1 * sc), t * 1.5, half, 0.0), &look(mix(col, [1.0, 0.9, 0.6], 0.5), 0.8));
+                    g.draw(gl, bl(Part::LullabyBox), &xform_rot(p, Vec3::splat(sc), f.face, 0.0, sway), &look(col, 0.2));
+                    g.draw(gl, bl(Part::LullabyKey), &xform_rot(loc(0.0, 1.5 * sc, -0.75 * sc), Vec3::splat(sc), f.face, 0.0, t * 1.5), &look(mix(col, [1.0, 0.9, 0.6], 0.5), 0.5));
+                    g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 1.5, Vec3::new(3.0, 3.0, 0.5) * sc, t * 0.8, half + sway * 3.0, 0.0), &look(mix(col, [1.0, 1.0, 1.0], 0.4), 0.6));
+                    g.draw(gl, bl(Part::Dancer), &xform_rot(loc(0.0, 2.82 * sc, 0.0), Vec3::splat(3.0 * sc), t * 1.5, 0.0, sway), &look(mix(col, [1.0, 0.9, 0.6], 0.5), 0.8));
                     if f.st == 2 {
                         g.set_blend(gl, true);
                         g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, 0.06, p.z), Vec3::new(f.aim * 2.0, 0.08, f.aim * 2.0)), &Look::glow([1.0, 0.6, 0.9], 1.2).alpha(0.4));
@@ -2753,47 +2842,50 @@ impl Scene {
                     }
                 }
                 FoeKind::Moths => {
+                    // A fuzzy moth with feathered antennae, eyespots on its flapping wings.
                     let flap = (t * 30.0 + ph + f.aim).sin() * 0.6;
                     let c = if f.st == 1 || f.st == 2 { [1.0, 0.4, 0.4] } else { col };
-                    g.draw(gl, Mesh::Gem, &xform_rot(p, Vec3::new(0.25, 0.25, 0.55), f.face, 0.0, 0.0), &look(c, 0.8));
+                    g.draw(gl, bl(Part::MothBody), &xform_rot(p, Vec3::splat(1.8), f.face, 0.0, 0.0), &look(c, 0.8));
                     for sgn in [-1.0f32, 1.0] {
-                        for (k, sz) in [(0.0f32, 0.45f32), (0.25, 0.3)] {
-                            g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::new(sgn * (0.3 + k * 0.3), 0.0, -k), Vec3::new(sz, 0.03, sz * 0.9), 0.4 * sgn, 0.0, sgn * flap), &look(mix(c, spec.accent, k * 2.0), 0.6));
-                        }
+                        g.draw(gl, bl(Part::MothWing), &xform_rot(p + right * sgn * 0.08 + Vec3::Y * 0.04, Vec3::new(sgn * 1.8, 1.8, 1.8), f.face, 0.0, sgn * flap), &look(mix(c, spec.accent, 0.35), 0.6));
                     }
                 }
                 FoeKind::Mask => {
-                    g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 0.9, Vec3::new(0.6, 1.8, 0.6) * sc), &look([0.3, 0.25, 0.3], 0.1));
-                    g.draw(gl, Mesh::Mobius, &xform_rot(p + Vec3::Y * 0.8, Vec3::new(1.5, 1.5, 1.5) * sc, t * 0.7, 0.2, 0.0), &look([0.5, 0.35, 0.45], 0.2));
+                    // A theatre mask hung on a cloak, grinning crookedly, a halo of shards behind.
+                    g.draw(gl, bl(Part::MaskCloak), &xform_rot(p, Vec3::splat(sc), f.face, 0.0, 0.03 * (t * 0.8 + ph).sin()), &look([0.3, 0.25, 0.3], 0.1));
                     let up = f.aim <= 0.0 && f.st != 2;
                     let mc = if up { col } else { mix(col, [0.4, 0.2, 0.2], 0.7) };
-                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 1.3 + fwd * 0.7, Vec3::new(1.2, 1.5, 0.15), f.face, 0.0, 0.0), &look(mc, if f.st == 1 { 1.0 } else { 0.2 }));
-                    // A halo of shards behind the mask.
+                    g.draw(gl, bl(Part::MaskFace), &xform_rot(loc(0.0, 1.35 * sc, 0.5 * sc), Vec3::splat(sc), f.face, 0.0, 0.08 * (t * 0.5).sin()), &look(mc, if f.st == 1 { 1.0 } else { 0.2 }));
                     for k in 0..6 {
                         let a = k as f32 / 6.0 * TAU + t * 0.4;
-                        let o = Vec3::new(fwd.z, 0.0, -fwd.x) * a.cos() * 1.0 + Vec3::Y * (1.3 + a.sin() * 1.0) + fwd * 0.5;
+                        let o = right * a.cos() * 1.0 + Vec3::Y * (1.3 + a.sin() * 1.0) + fwd * 0.3;
                         g.draw(gl, Mesh::Octahedron, &xform_rot(p + o, Vec3::new(0.15, 0.45, 0.15), f.face, 0.0, -a + half), &look(scale3(mc, 0.9), 0.4));
                     }
-                    g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * 1.45 + fwd * 0.78, Vec3::splat(0.14)), &Look::glow([1.0, 0.2, 0.2], 1.0));
+                    for s in [-1.0f32, 1.0] {
+                        g.draw(gl, Mesh::Sphere, &xform(loc(s * 0.22 * sc, 1.52 * sc, 0.6 * sc), Vec3::splat(0.08 * sc)), &Look::glow([1.0, 0.2, 0.2], 1.4));
+                    }
                 }
                 FoeKind::Leech => {
+                    // A ringed leech that inches along, its round toothy mouth to the fore.
                     let latched = f.st == 2;
                     let wr = (t * 6.0 + ph).sin() * 0.1;
-                    let y = if latched { 0.0 } else { 0.35 };
-                    for k in 0..4 {
-                        let kf = k as f32;
-                        let o = -fwd * kf * 0.35 + Vec3::Y * (y + 0.06 * (t * 6.0 + kf).sin());
-                        g.draw(gl, Mesh::Sphere, &xform(p + o, Vec3::new(0.6 - kf * 0.1 + wr, 0.35 - kf * 0.04, 0.6 - kf * 0.1 - wr) * sc), &look(col, if latched { 0.9 } else { 0.3 }));
-                    }
-                    g.draw(gl, Mesh::Spiky, &xform_rot(p + Vec3::Y * y + fwd * 0.3, Vec3::splat(0.4 * sc), t * 3.0, 0.0, 0.0), &look(mix(col, [1.0, 0.3, 0.3], 0.5), 0.8));
+                    let y = if latched { -0.25 } else { 0.0 };
+                    g.draw(gl, bl(Part::LeechBody), &xform_rot(p + Vec3::Y * y, Vec3::new(1.0 + wr, 1.0 - wr * 0.5, 1.0 - wr) * sc, f.face, 0.05 * (t * 6.0 + ph).cos(), 0.0), &look(col, if latched { 0.9 } else { 0.3 }));
+                    g.draw(gl, Mesh::Sphere, &xform(loc(0.0, (0.32 + y) * sc, 0.3 * sc), Vec3::splat(0.16 * sc)), &look(mix(col, [1.0, 0.3, 0.3], 0.5), 0.8));
                 }
                 FoeKind::Jester => {
-                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * 0.9, Vec3::splat(1.5 * sc), t * 0.5, 0.0, 0.0), &look(col, 0.4));
-                    g.draw(gl, Mesh::Torus, &xform_rot(p + Vec3::Y * 0.9, Vec3::new(1.8, 1.8, 0.5) * sc, t * 2.0, half + 0.4 * (t * 3.0).sin(), 0.0), &look([0.3, 0.9, 0.8], 0.6));
+                    // A grinning ball of a jester in a ruff, bouncing; bells on its three floppy points.
+                    let hop = (t * 4.0 + ph).sin().abs() * 0.15;
+                    let at = p + Vec3::Y * hop;
+                    g.draw(gl, bl(Part::JesterBody), &xform_rot(at, Vec3::splat(sc), f.face, 0.0, 0.08 * (t * 3.0).sin()), &look(col, 0.4));
+                    g.draw(gl, Mesh::Torus, &xform_rot(at + Vec3::Y * 0.9, Vec3::new(2.0, 2.0, 0.4) * sc, t * 2.0, half + 0.4 * (t * 3.0).sin(), 0.0), &look([0.3, 0.9, 0.8], 0.6));
                     for (k, s) in [(0.0f32, -1.0f32), (1.0, 0.0), (2.0, 1.0)] {
-                        let tip = p + Vec3::Y * (1.75 + 0.1 * (t * 4.0 + k).sin()) + Vec3::new(fwd.z, 0.0, -fwd.x) * s * 0.4;
-                        g.draw(gl, Mesh::Cone, &xform_rot(tip, Vec3::new(0.35, 0.9, 0.35) * sc, 0.0, 0.0, s * 0.6 + 0.25 * (t * 3.0).sin()), &look(if k == 1.0 { [0.9, 0.2, 0.7] } else { [0.3, 0.3, 0.9] }, 0.5));
-                        g.draw(gl, Mesh::Sphere, &xform(tip + Vec3::new(fwd.z, 0.0, -fwd.x) * s * 0.35 + Vec3::Y * 0.45, Vec3::splat(0.16)), &Look::glow([1.0, 1.0, 0.4], 1.3));
+                        let root = at + right * s * 0.3 * sc + Vec3::Y * 1.55 * sc;
+                        let flop = s * -0.6 + 0.2 * (t * 3.0 + k).sin();
+                        let side = if s < 0.0 { -1.0 } else { 1.0 };
+                        let m = xform_rot(root, Vec3::new(side, 1.0, 1.0) * sc, f.face, 0.0, flop);
+                        g.draw(gl, bl(Part::JesterHat), &m, &look(if k == 1.0 { [0.9, 0.2, 0.7] } else { [0.3, 0.3, 0.9] }, 0.5));
+                        g.draw(gl, Mesh::Sphere, &xform(m.transform_point3(Vec3::new(0.4, 0.9, 0.02)), Vec3::splat(0.16 * sc)), &Look::glow([1.0, 1.0, 0.4], 1.3));
                     }
                 }
             }
@@ -2919,12 +3011,14 @@ impl Scene {
             // The music box: a small lacquered box on a stand, its lid open, a dancer turning while it plays.
             let at = b.music_box();
             let playing = self.music_box_on;
-            g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 0.4, Vec3::new(0.25, 0.8, 0.25)), &Look::glow([0.3, 0.2, 0.15], 0.2));
-            g.draw(gl, Mesh::Cube, &xform(at + Vec3::Y * 0.95, Vec3::new(0.8, 0.3, 0.55)), &Look::glow([0.55, 0.18, 0.2], 0.45));
-            g.draw(gl, Mesh::Cube, &xform_rot(at + Vec3::new(0.0, 1.25, -0.27), Vec3::new(0.8, 0.5, 0.04), 0.0, -0.35, 0.0), &Look::glow([0.6, 0.22, 0.25], 0.45));
+            // Sculpted in Blender: a fluted stand, a bowed box on ball feet with a crank, a lid
+            // with a mirror in it, and a tiny ballerina on one toe.
+            g.draw(gl, Mesh::Blend(Part::Plinth), &xform(at, Vec3::new(0.42, 0.89, 0.42)), &Look::glow([0.3, 0.2, 0.15], 0.2));
+            let bob = if playing { 0.01 * (t * 6.0).sin() } else { 0.0 };
+            g.draw(gl, Mesh::Blend(Part::MusicBox), &xform(at + Vec3::Y * (0.8 + bob), Vec3::ONE), &Look::glow([0.55, 0.18, 0.2], 0.45));
+            g.draw(gl, Mesh::Blend(Part::MusicLid), &xform_rot(at + Vec3::new(0.0, 1.12 + bob, -0.24), Vec3::ONE, 0.0, -0.35, 0.0), &Look::glow([0.6, 0.22, 0.25], 0.45));
             let spin = if playing { t * 2.2 } else { 0.0 };
-            g.draw(gl, Mesh::Cone, &xform_rot(at + Vec3::Y * 1.25, Vec3::new(0.14, 0.25, 0.14), spin, 0.0, 0.0), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
-            g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 1.42, Vec3::splat(0.07)), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
+            g.draw(gl, Mesh::Blend(Part::Dancer), &xform_rot(at + Vec3::Y * (1.12 + bob), Vec3::splat(1.3), spin, 0.0, 0.0), &Look::glow([0.95, 0.9, 0.95], if playing { 1.4 } else { 0.5 }));
         }
         let info = &crate::place::INFOS[sim.place_idx.min(crate::place::INFOS.len() - 1)];
         let dark = scale3(info.col, 0.3);
@@ -3229,6 +3323,32 @@ impl Scene {
             g.set_blend(gl, true);
             g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(p.pos.x, p.pos.y + 0.05, p.pos.z), Vec3::new(1.6, 1.6, 0.08), 0.0, std::f32::consts::FRAC_PI_2, 0.0), &Look::glow(mix(EYES[sim_eye(sim)], body, 0.4), 1.0).alpha(0.35));
             g.set_blend(gl, false);
+        }
+        // An effect you wear shows: an umbrella held over your head (look up), a lantern swinging
+        // at your side, a penny-farthing under you with its handlebars before you.
+        if let Some(e) = sim.effect {
+            use crate::effects::Effect;
+            let right = Vec3::new(fwd.z, 0.0, -fwd.x) * -1.0;
+            let eye = p.pos + Vec3::Y * if sim.tiny() { EYE_HEIGHT_TINY } else { EYE_HEIGHT };
+            let col = mix(e.color(), [1.0, 1.0, 1.0], 0.2);
+            let walk = if p.moving { (p.speed_now / 6.0).clamp(0.3, 1.0) } else { 0.0 };
+            match e {
+                Effect::Umbrella => {
+                    let at = eye - Vec3::Y * 0.55 + fwd * 0.25 + right * 0.1;
+                    g.draw(gl, Mesh::Blend(Part::FxUmbrella), &xform_rot(at, Vec3::splat(1.05), yaw + 0.3 * t, -0.12 + 0.03 * (t * 3.0).sin() * walk, 0.08), &Look::glow(col, 0.35));
+                }
+                Effect::Lamp => {
+                    let swing = 0.25 * (t * 5.0).sin() * walk + 0.06 * (t * 1.3).sin();
+                    let at = eye - Vec3::Y * 1.0 + fwd * 0.75 + right * 0.4;
+                    g.draw(gl, Mesh::Blend(Part::FxLantern), &xform_rot(at, Vec3::splat(0.6), yaw, swing, 0.0), &Look::glow(scale3(col, 0.7), 0.25));
+                    g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.18 + fwd * swing * 0.15, Vec3::splat(0.07)), &Look::glow([1.0, 0.9, 0.6], 2.6));
+                }
+                Effect::Bicycle => {
+                    let lean = 0.03 * (t * 6.0).sin() * walk;
+                    g.draw(gl, Mesh::Blend(Part::FxBicycle), &xform_rot(p.pos - fwd * 0.05, Vec3::new(1.0, 0.85, 1.0), yaw, 0.0, lean), &Look::glow(col, 0.25));
+                }
+                _ => {}
+            }
         }
         // The swing's flash: a fan of rays sweeps across the arc from the dreamer
         // (back the other way on the next swing), each ray dim violet at the root,

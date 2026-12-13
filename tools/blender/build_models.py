@@ -88,6 +88,18 @@ class Meta:
         e.stiffness = stiff
         return self
 
+    def box(self, c, half, r, rot=None, neg=False, stiff=2.0):
+        """A rounded box: inner half-extents `half`, softened by `r` all round."""
+        e = self.mb.elements.new(type="CUBE")
+        e.co = V(c)
+        e.radius = r * K
+        e.size_x, e.size_y, e.size_z = half
+        if rot is not None:
+            e.rotation = rot
+        e.use_negative = neg
+        e.stiffness = stiff
+        return self
+
     def chain(self, pts, r0, r1, neg=False):
         n = len(pts) - 1
         for i in range(n):
@@ -801,6 +813,1064 @@ def crawler_shell():
 
 
 # ---------------------------------------------------------------------------------
+# More helpers for the second batch: flat outlines, turning parts about.
+# ---------------------------------------------------------------------------------
+
+
+def slab(outline, depth, bevel_in=0.0):
+    """A flat piece: `outline` [(x, y), ...] in the XY plane, thickness `depth` along Z.
+    With bevel_in the faces are inset a little so the edges read rounded."""
+    bm = bmesh.new()
+    n = len(outline)
+    cx = sum(p[0] for p in outline) / n
+    cy = sum(p[1] for p in outline) / n
+    def ring(z, k):
+        return [bm.verts.new((cx + (x - cx) * k, cy + (y - cy) * k, z)) for x, y in outline]
+    f0 = ring(depth * 0.5, 1.0)
+    b0 = ring(-depth * 0.5, 1.0)
+    if bevel_in:
+        f1 = ring(depth * 0.5 + bevel_in, 1.0 - bevel_in * 2.0)
+        b1 = ring(-depth * 0.5 - bevel_in, 1.0 - bevel_in * 2.0)
+    else:
+        f1, b1 = f0, b0
+    cf = bm.verts.new((cx, cy, depth * 0.5 + bevel_in))
+    cb = bm.verts.new((cx, cy, -depth * 0.5 - bevel_in))
+    for j in range(n):
+        k = (j + 1) % n
+        bm.faces.new((f0[j], b0[j], b0[k], f0[k]))
+        if bevel_in:
+            bm.faces.new((f0[j], f0[k], f1[k], f1[j]))
+            bm.faces.new((b0[k], b0[j], b1[j], b1[k]))
+        bm.faces.new((f1[j], f1[k], cf))
+        bm.faces.new((b1[k], b1[j], cb))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return from_bmesh(bm)
+
+
+def turned(obj, q=None, t=(0, 0, 0), s=None):
+    """Turn (quaternion), scale and move every vertex of a part."""
+    def f(p):
+        if s is not None:
+            p = Vector((p.x * s[0], p.y * s[1], p.z * s[2]))
+        if q is not None:
+            p = q @ p
+        return p + V(t)
+    return deform(obj, f)
+
+
+def ring_of(n, r, y, f):
+    """Call f(position, angle) for n points round a circle of radius r at height y."""
+    out = []
+    for k in range(n):
+        a = k / n * TAU
+        out.append(f(Vector((math.sin(a) * r, y, math.cos(a) * r)), a))
+    return out
+
+
+def tube_ring(r, thick, y=0.0, sides=6, segs=24):
+    """A flat ring (torus) in the XZ plane."""
+    path = [(math.sin(k / segs * TAU) * r, y, math.cos(k / segs * TAU) * r) for k in range(segs + 1)]
+    return sweep(path, lambda u: thick, sides, tip=False, base=False)
+
+
+# ---------------------------------------------------------------------------------
+# Nightmare foes. Origin at the feet, facing +Z, one unit = one metre at scale 1.
+# Storybook-creepy: big eyes, wobbly limbs, odd silhouettes, nothing grim.
+# ---------------------------------------------------------------------------------
+
+
+def pacer_top():
+    # A spinning top with a face: a point to spin on, a fat belly, a knob on its crown,
+    # a wide stitched grin and two cheek bumps either side of where the eye shines.
+    prof = [(2.25, 0.0), (2.2, 0.09), (2.05, 0.1), (1.95, 0.22), (1.82, 0.5), (1.6, 0.78), (1.3, 0.92),
+            (1.05, 0.95), (0.85, 0.86), (0.6, 0.6), (0.35, 0.3), (0.12, 0.08), (0.02, 0.0)]
+
+    def shape(th, y, r, u):
+        # A wobbly scalloped rim round the belly, like a hand-painted toy.
+        rim = 1.0 + 0.06 * math.cos(th * 8) * smoothstep(0.75, 1.0, y) * smoothstep(1.3, 1.0, y)
+        return r * rim, y, 0.0
+
+    o = lathe(prof, 40, shape)
+    remesh(o, 0.04)
+
+    def grin(p):
+        if p.z <= 0.2:
+            return p
+        cy = 0.95 + 0.45 * p.x * p.x  # rises at the corners
+        w = smoothstep(0.09, 0.0, abs(p.y - cy)) * smoothstep(0.66, 0.5, abs(p.x))
+        return p - Vector((0, 0, 0.2)) * w
+    deform(o, grin)
+    bumps = [Meta(res=0.03).ell((sd * 0.48, 1.22, 0.62), (0.2, 0.14, 0.14)).mesh() for sd in (-1, 1)]
+    return join(o, *bumps), 700, 35
+
+
+def stalker_body():
+    # A gangly stick figure: knock-kneed legs, a narrow hunched chest, arms that hang to
+    # its knees ending in long fingers. Neck top at y 2.25.
+    m = Meta(res=0.035)
+    m.ell((0, 1.95, -0.05), (0.26, 0.38, 0.17), rot_x(0.25))  # chest, hunched
+    m.ell((0, 1.5, 0.0), (0.17, 0.25, 0.13))  # waist
+    m.ell((0, 1.28, 0.0), (0.24, 0.12, 0.15))  # hips
+    m.cap((0, 2.2, 0.05), (0, 2.38, 0.14), 0.06)  # neck
+    for sd in (-1, 1):
+        # Legs: thigh out, knee in, shin out to big flat feet.
+        m.chain([(sd * 0.14, 1.25, 0.0), (sd * 0.07, 0.68, 0.08), (sd * 0.2, 0.08, -0.02)], 0.075, 0.05)
+        m.ell((sd * 0.22, 0.04, 0.12), (0.09, 0.05, 0.2))  # feet
+        # Arms: shoulder, a long droop, wrist near the knee.
+        m.chain([(sd * 0.3, 2.12, -0.05), (sd * 0.42, 1.55, 0.06), (sd * 0.44, 0.92, 0.18)], 0.06, 0.04)
+        for k in range(3):
+            a = (k - 1) * 0.35
+            m.cap((sd * 0.44, 0.9, 0.18), (sd * (0.46 + math.sin(a) * 0.08), 0.58, 0.2 + math.cos(a) * 0.05 + k * 0.03), 0.022)
+    o = m.mesh()
+    return o, 900, 40
+
+
+def stalker_head():
+    # A tall lumpy bulb with two big round eye holes and a tiny worried mouth, under a
+    # floppy pointed cap that bends over. Origin at the neck.
+    m = Meta(res=0.025)
+    m.ell((0, 0.3, 0), (0.25, 0.34, 0.24))
+    m.ell((0, 0.12, 0.08), (0.2, 0.16, 0.18))  # cheeks
+    for sd in (-1, 1):
+        m.ball((sd * 0.1, 0.36, 0.22), 0.085, neg=True)  # eye holes
+    m.ell((0, 0.1, 0.24), (0.04, 0.025, 0.06), neg=True)  # little mouth
+    o = m.mesh()
+    cap_path = [(0, 0.5, -0.02), (0, 0.78, -0.04), (0.02, 1.0, -0.02), (0.1, 1.12, 0.08), (0.2, 1.1, 0.18)]
+    cap = sweep(cap_path, lambda u: 0.22 * (1 - u) ** 1.2 + 0.01, 10)
+    pom = Meta(res=0.02).ball((0.22, 1.08, 0.2), 0.06).mesh()
+    return join(o, cap, pom), 700, 40
+
+
+def mimic_body():
+    # A lumpy gourd that cannot keep still, with stubby arms, a jagged grin and a lid
+    # left ajar on its top (the shape it is trying to be floats above that).
+    m = Meta(res=0.04)
+    m.ell((0, 0.55, 0), (0.55, 0.55, 0.5))
+    m.ell((0, 1.05, 0), (0.38, 0.32, 0.36))
+    for k in range(5):
+        a = k * 1.3
+        m.ball((math.sin(a) * 0.42, 0.35 + (k % 3) * 0.25, math.cos(a) * 0.38), 0.2)  # lumps
+    for sd in (-1, 1):
+        m.chain([(sd * 0.5, 0.8, 0.05), (sd * 0.75, 0.62, 0.18), (sd * 0.78, 0.44, 0.3)], 0.08, 0.07)
+        m.ball((sd * 0.78, 0.42, 0.32), 0.1)  # mitten hands
+        m.ell((sd * 0.25, 0.04, 0.12), (0.14, 0.06, 0.18))  # feet
+    # The jagged grin: a row of negative balls zigzagging across the belly.
+    for k in range(9):
+        x = -0.36 + k * 0.09
+        m.ball((x, 0.62 + (0.04 if k % 2 else -0.03) + 0.25 * x * x, 0.5), 0.06, neg=True)
+    o = m.mesh()
+    lid = lathe([(1.36, 0.0), (1.33, 0.18), (1.26, 0.3), (1.22, 0.32)], 16)
+    turned(lid, rot_x(-0.35), (0, 0.02, -0.06))
+    return join(o, lid), 800, 40
+
+
+def sentry_tower():
+    # A crooked little lighthouse on root feet, leaning, with a cup at the top that holds
+    # the great eye (drawn by the game at y 2.8) and round window dents up its side.
+    prof = [(2.62, 0.48), (2.55, 0.52), (2.42, 0.38), (2.3, 0.22), (2.0, 0.2), (1.6, 0.26), (1.15, 0.24),
+            (0.7, 0.3), (0.35, 0.36), (0.15, 0.42), (0.0, 0.45)]
+
+    def shape(th, y, r, u):
+        bulge = 1.0 + 0.1 * math.sin(y * 4.0 + th)
+        stripe = 1.0 + 0.04 * (math.sin(y * TAU * 1.6) > 0.6)
+        return r * bulge * stripe, y, 0.0
+
+    o = lathe(prof, 20, shape, cap_top=False)
+    # Lean: the higher, the more it bends over to one side and forward.
+    deform(o, lambda p: p + Vector((0.12 * (p.y / 2.6) ** 2, 0, 0.1 * (p.y / 2.6) ** 2)))
+    feet = [cone((math.sin(a) * 0.35, 0.18, math.cos(a) * 0.35), (math.sin(a) * 0.78, 0.0, math.cos(a) * 0.78), 0.12, 6)
+            for a in (0.4, 1.9, 3.3, 4.8)]
+    wins = []
+    for k, (y, a) in enumerate([(0.75, 0.0), (1.4, 2.4), (1.9, -0.3)]):
+        wins.append(Meta(res=0.02).ell((math.sin(a) * 0.29, y, math.cos(a) * 0.29), (0.07, 0.1, 0.07)).mesh())
+    return join(o, *feet, *wins), 700, 40
+
+
+def drifter_bell():
+    # A jellyfish bell, centred: a soft dome with a frilled scalloped skirt.
+    prof = [(0.5, 0.0), (0.49, 0.12), (0.44, 0.3), (0.35, 0.48), (0.2, 0.66), (0.05, 0.75), (-0.1, 0.78),
+            (-0.2, 0.76), (-0.16, 0.66), (-0.05, 0.5), (0.05, 0.3), (0.1, 0.0)]
+
+    def shape(th, y, r, u):
+        if y < -0.0:
+            frill = 0.08 * math.sin(th * 9) * smoothstep(0.0, -0.2, y)
+            return r * (1.0 + frill * 0.6), y - abs(frill) * 0.8, 0.0
+        return r * (1.0 + 0.03 * math.cos(th * 9)), y, 0.0
+
+    return lathe(prof, 36, shape), 700, 45
+
+
+def drifter_frill():
+    # One frilly oral arm hanging from the origin, a wavy ribbon 1.6 long.
+    path = []
+    for i in range(36):
+        u = i / 35
+        path.append((0.1 * math.sin(u * 9.0), -u * 1.6, 0.07 * math.cos(u * 6.0)))
+    o = sweep(path, lambda u: (0.08 * (1 - u) + 0.014) * (1.0 + 0.3 * math.sin(u * 40.0)), 6)
+    return o, 260, 40
+
+
+def jester_body():
+    # A round ball of a jester: a big grinning face on its belly, a ruffled collar round
+    # its middle, stubby legs in curly-toed shoes. Hat points sit on top at y ~1.7.
+    m = Meta(res=0.04)
+    m.ball((0, 0.98, 0), 0.72)
+    m.ball((0, 1.0, 0.72), 0.11)  # round nose
+    for sd in (-1, 1):
+        m.ball((sd * 0.24, 1.22, 0.6), 0.13)  # goggling eyes
+        m.ball((sd * 0.24, 1.24, 0.72), 0.05, neg=True)  # pupils
+        m.ball((sd * 0.4, 0.92, 0.52), 0.14)  # round cheeks
+        m.chain([(sd * 0.24, 0.35, 0.0), (sd * 0.3, 0.1, 0.05)], 0.09, 0.08)
+    for k in range(11):
+        x = -0.4 + k * 0.08
+        m.ball((x, 0.74 + 0.9 * x * x, 0.68 - 0.5 * x * x), 0.06, neg=True)  # big grin
+    o = m.mesh()
+    def ruff(th, y, r, u):
+        return r * (1.0 + 0.18 * math.cos(th * 14)), y + 0.03 * math.sin(th * 14), 0.0
+    collar = lathe([(0.5, 0.0), (0.48, 0.6), (0.4, 0.82), (0.32, 0.72), (0.34, 0.0)], 56, ruff, False, False)
+    shoes = [sweep([(sd * 0.3, 0.06, -0.08), (sd * 0.33, 0.06, 0.18), (sd * 0.36, 0.12, 0.32), (sd * 0.36, 0.22, 0.3)],
+                   lambda u: 0.1 * (1 - u) + 0.02, 8) for sd in (-1, 1)]
+    return join(o, collar, *shoes), 1000, 35
+
+
+def jester_hat():
+    # One floppy hat point from the origin, curling over at the end (the game hangs a bell
+    # off its tip and draws three of them, tipped left, up and right).
+    path = [(0, 0.0, 0), (0, 0.35, 0), (0.03, 0.65, -0.02), (0.12, 0.88, -0.02), (0.26, 0.98, 0.0), (0.38, 0.94, 0.02)]
+    return sweep(path, lambda u: 0.2 * (1 - u) ** 1.1 + 0.015, 10), 260, 40
+
+
+def tooth_body():
+    # A big worried molar: four cusps on top, a little frown and two eye pits on its
+    # front, and two roots that bend out like legs. 1.8 tall.
+    m = Meta(res=0.04)
+    m.ell((0, 1.25, 0), (0.62, 0.48, 0.55))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            m.ball((sx * 0.28, 1.62, sz * 0.24), 0.26)  # cusps
+        m.chain([(sx * 0.3, 0.95, 0.0), (sx * 0.38, 0.45, 0.04), (sx * 0.5, 0.06, 0.12)], 0.22, 0.1)  # roots
+        m.ball((sx * 0.2, 1.3, 0.52), 0.07, neg=True)  # eye pits
+    m.cap((-0.16, 1.02, 0.55), (0.16, 1.02, 0.55), 0.035, neg=True)
+    m.ball((-0.18, 1.06, 0.55), 0.04, neg=True)
+    m.ball((0.18, 1.06, 0.55), 0.04, neg=True)  # the frown turns down at its corners
+    o = m.mesh()
+    # A crack down one side.
+    deform(o, lambda p: p - Vector((0.05, 0, 0)) * smoothstep(0.035, 0.0, abs(p.x - 0.35 - 0.05 * math.sin(p.y * 9))) * (p.y > 1.0) * (p.z > 0))
+    return o, 800, 40
+
+
+def tooth_fang():
+    # A little curved fang, root at the origin, tip up and a touch out.
+    m = Meta(res=0.025)
+    m.chain([(0, 0.0, 0), (0, 0.25, 0.02), (0.02, 0.48, 0.08), (0.04, 0.62, 0.16)], 0.13, 0.03)
+    return m.mesh(), 160, 40
+
+
+def weeper_body():
+    # A drooping cloaked figure, all hanging folds and sleeves too long for it, 0..1.75.
+    prof = [(1.75, 0.0), (1.72, 0.2), (1.6, 0.32), (1.35, 0.36), (1.0, 0.44), (0.5, 0.6), (0.15, 0.74), (0.0, 0.78)]
+    body = lathe(prof, 24, robe_shape(9, 0.1, 0.12, 2.0))
+    deform(body, lambda p: p + Vector((0, 0, 0.12 * smoothstep(0.6, 1.7, p.y))))  # stoops forward
+    sleeves = []
+    for sd in (-1, 1):
+        sleeves.append(sweep([(sd * 0.32, 1.55, 0.1), (sd * 0.48, 1.25, 0.32), (sd * 0.42, 0.75, 0.46), (sd * 0.36, 0.28, 0.42)],
+                             lambda u: 0.1 + 0.12 * u, 8))
+    return join(body, *sleeves), 800, 35
+
+
+def weeper_head():
+    # A soft hooded head, centred, with sad sockets sloping down at the outside and a
+    # small round open mouth.
+    m = Meta(res=0.025)
+    m.ell((0, 0, 0), (0.36, 0.42, 0.36))
+    m.ell((0, 0.12, -0.1), (0.42, 0.4, 0.38))  # hood
+    m.ell((0, -0.02, 0.32), (0.26, 0.3, 0.12), neg=True)  # face hollow inside the hood
+    for sd in (-1, 1):
+        m.ell((sd * 0.12, 0.06, 0.25), (0.08, 0.035, 0.08), rot_z(sd * 0.45), neg=True)
+    m.ball((0, -0.16, 0.26), 0.05, neg=True)
+    return m.mesh(), 500, 40
+
+
+def lullaby_box():
+    # A music box that walks: a bowed box on curly feet, a lid that bulges, a face on its
+    # front that sings an "o", and a socket on its back for the key.
+    bm_box = Meta(res=0.05)
+    bm_box.box((0, 1.45, 0), (0.72, 0.85, 0.52), 0.25)
+    bm_box.box((0, 2.55, 0), (0.8, 0.08, 0.6), 0.18)  # lid
+    for sd in (-1, 1):
+        bm_box.ball((sd * 0.38, 1.85, 0.75), 0.2, neg=True)  # eyes
+    bm_box.ell((0, 1.25, 0.78), (0.16, 0.22, 0.15), neg=True)  # singing mouth
+    o = bm_box.mesh()
+    # Bowed sides, like old furniture.
+    deform(o, lambda p: Vector((p.x * (1.0 + 0.1 * math.sin(min(max(p.y - 0.4, 0), 2.1) / 2.1 * math.pi)), p.y, p.z)))
+    feet = []
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            path = [(sx * 0.6, 0.62, sz * 0.4), (sx * 0.75, 0.25, sz * 0.55), (sx * 0.95, 0.05, sz * 0.6), (sx * 1.05, 0.15, sz * 0.55)]
+            feet.append(sweep(path, lambda u: 0.13 * (1 - u) + 0.04, 8))
+    return join(o, *feet), 1100, 40
+
+
+def lullaby_key():
+    # A wind-up key with a two-lobed bow, its shaft along -Z from the origin.
+    shaft = sweep([(0, 0, 0), (0, 0, -0.5)], lambda u: 0.07, 8)
+    lobes = []
+    for sd in (-1, 1):
+        r = tube_ring(0.25, 0.07, 0, 8, 20)
+        turned(r, None, (sd * 0.3, 0, -0.62))
+        lobes.append(r)
+    return join(shaft, *lobes), 400, 40
+
+
+def moth_body():
+    # A fuzzy moth body along +Z, centred: big eyes, a fluffy collar, feathered antennae.
+    m = Meta(res=0.018)
+    m.ell((0, 0, -0.08), (0.13, 0.12, 0.32))
+    m.ball((0, 0.02, 0.24), 0.12)  # fluffy collar
+    m.ball((0, 0.02, 0.36), 0.09)  # head
+    for sd in (-1, 1):
+        m.ball((sd * 0.07, 0.04, 0.42), 0.05)  # eyes
+    o = m.mesh()
+    lumps(o, 0.012, 12.0, 4.0)
+    ants = []
+    for sd in (-1, 1):
+        base = Vector((sd * 0.04, 0.08, 0.42))
+        path = [base, base + Vector((sd * 0.06, 0.12, 0.08)), base + Vector((sd * 0.14, 0.18, 0.12))]
+        ants.append(sweep(path, lambda u: 0.012, 5))
+        for k in range(4):
+            u = 0.3 + k * 0.18
+            p = base.lerp(path[2], u)
+            ants.append(cone(p, p + Vector((sd * 0.05, 0.03, 0.03)), 0.012, 4))
+    return join(o, *ants), 450, 40
+
+
+def moth_wing():
+    # One wing, hinged at the origin and spreading to +X: a broad rounded forewing with a
+    # scalloped trailing edge and a raised eyespot. The game mirrors it.
+    pts = []
+    for i in range(18):
+        a = i / 17 * math.pi
+        x = 0.62 * math.sin(a)
+        z = 0.32 * math.cos(a) - 0.04
+        if a > math.pi * 0.5:
+            x *= 1.0 + 0.06 * math.sin(a * 8)
+        pts.append((x, z))
+    o = slab(pts, 0.025)
+    turned(o, rot_x(math.pi / 2))  # outline was in XY: lay it flat in XZ
+    spot = tube_ring(0.07, 0.022, 0.02, 5, 14)
+    turned(spot, None, (0.36, 0.0, -0.02))
+    dot = Meta(res=0.012).ell((0.36, 0.01, -0.02), (0.035, 0.02, 0.035)).mesh()
+    return join(o, spot, dot), 220, 25
+
+
+def mask_face():
+    # A theatre mask, centred, facing +Z: a curved shell, almond eyes that tip up, a lopsided
+    # grin, curls on the cheeks and a ribbon behind.
+    m = Meta(res=0.03)
+    m.ell((0, 0, 0), (0.6, 0.75, 0.3))
+    m.ell((0, 0, -0.12), (0.52, 0.68, 0.28), neg=True)  # hollow behind
+    for sd in (-1, 1):
+        m.ell((sd * 0.22, 0.18, 0.24), (0.14, 0.06, 0.15), rot_z(sd * -0.35), neg=True)
+    for k in range(8):
+        x = -0.28 + k * 0.08
+        m.ball((x, -0.3 + 0.9 * x * x + 0.06 * x, 0.25), 0.055, neg=True)  # grin, higher on one side
+    o = m.mesh()
+    curls = []
+    for sd in (-1, 1):
+        path = []
+        for i in range(16):
+            a = i / 15 * TAU * 1.2
+            r = 0.1 * (1 - i / 18)
+            path.append((sd * (0.38 + math.cos(a) * r), -0.08 + math.sin(a) * r, 0.24 - 0.03 * abs(math.cos(a))))
+        curls.append(sweep(path, lambda u: 0.022 * (1 - u * 0.6), 5))
+    ribbon = [sweep([(sd * 0.55, 0.15, -0.05), (sd * 0.7, 0.05, -0.2), (sd * 0.66, -0.25, -0.3)], lambda u: 0.03, 5) for sd in (-1, 1)]
+    return join(o, *curls, *ribbon), 900, 35
+
+
+def mask_cloak():
+    # The cloak the mask hangs over: a narrow draped body with hanging sleeves and a
+    # high collar, 0..1.9.
+    prof = [(1.9, 0.0), (1.88, 0.26), (1.7, 0.36), (1.5, 0.34), (1.0, 0.36), (0.4, 0.52), (0.0, 0.66)]
+    body = lathe(prof, 24, robe_shape(8, 0.09, 0.15, 3.0))
+    collar = lathe([(2.05, 0.42), (1.85, 0.34), (1.75, 0.3)], 24, lambda th, y, r, u: (r * (1.0 + 0.2 * math.cos(th * 6)) * (1.0 - 0.6 * (math.cos(th) > 0.6)), y, 0.0), False, False)
+    sleeves = [sweep([(sd * 0.35, 1.7, 0.0), (sd * 0.6, 1.3, 0.1), (sd * 0.62, 0.8, 0.2)], lambda u: 0.08 + 0.16 * u, 8) for sd in (-1, 1)]
+    return join(body, collar, *sleeves), 800, 35
+
+
+def leech_body():
+    # A ringed leech, its round sucker mouth at the origin end (+Z) ringed with little teeth,
+    # the body trailing back along -Z, sagging between the rings.
+    path = []
+    for i in range(24):
+        u = i / 23
+        path.append((0.0, 0.32 + 0.04 * math.sin(u * 9), 0.28 - u * 1.5))
+    o = sweep(path, lambda u: 0.3 * (0.75 + 0.35 * math.sin(min(u * 1.6, 1.0) * math.pi * 0.8)) * (1.0 - 0.5 * u) * (1 + 0.08 * math.cos(u * 60)), 12)
+    deform(o, lambda p: Vector((p.x, 0.32 + (p.y - 0.32) * 0.7, p.z)))  # flatter than round
+    teeth = ring_of(8, 0.17, 0.32, lambda p, a: cone(p + Vector((0, 0, 0.26)), p * 0.6 + Vector((0, 0.13, 0.36)), 0.04, 4))
+    lip = tube_ring(0.18, 0.05, 0, 6, 16)
+    turned(lip, rot_x(math.pi / 2), (0, 0.32, 0.28))
+    return join(o, lip, *teeth), 700, 40
+
+
+# ---------------------------------------------------------------------------------
+# Props. They tilt and lean the way furniture does in dreams.
+# ---------------------------------------------------------------------------------
+
+
+def column_drum():
+    # One drum of a fluted column, unit size like Mesh::Cylinder (radius 0.5, y -0.5..0.5),
+    # chipped at its rims and a little barrel-bellied.
+    prof = [(0.5, 0.0), (0.5, 0.42), (0.46, 0.47), (0.3, 0.49), (0.0, 0.5), (-0.3, 0.49), (-0.46, 0.47), (-0.5, 0.42), (-0.5, 0.0)]
+
+    def shape(th, y, r, u):
+        flute = 1.0 - 0.1 * max(0.0, math.cos(th * 12)) ** 2 * smoothstep(0.47, 0.4, abs(y))
+        chip = 1.0 - 0.12 * max(0.0, noise.noise(Vector((math.cos(th) * 2.0, math.sin(th) * 2.0, y * 3.0)))) * smoothstep(0.38, 0.5, abs(y))
+        return r * flute * chip, y, 0.0
+
+    return lathe(prof, 48, shape), 600, 35
+
+
+def column_cap():
+    # A capital, unit size like a drum: an abacus slab on top and scrolled volutes curling
+    # down either side.
+    prof = [(0.5, 0.0), (0.5, 0.6), (0.38, 0.62), (0.3, 0.55), (0.1, 0.48), (-0.5, 0.44), (-0.5, 0.0)]
+    body = lathe(prof, 24, lambda th, y, r, u: (r * (1.0 + 0.25 * max(0.0, abs(math.sin(th)) - 0.7) * (y > 0.3)), y, 0.0))
+    vol = []
+    for sd in (-1, 1):
+        path = []
+        for i in range(22):
+            a = i / 21 * TAU * 1.4
+            r = 0.2 * (1 - i / 26)
+            path.append((sd * (0.52 + math.sin(a) * r * 0.6), 0.2 - math.cos(a) * r + 0.2 * (1 - i / 21), 0.0))
+        v = sweep(path, lambda u: 0.07 * (1 - u * 0.6), 6)
+        vol.append(v)
+        v2 = sweep([(x, y, z + 0.0) for x, y, z in path], lambda u: 0.07 * (1 - u * 0.6), 6)
+        turned(v2, rot_y(math.pi / 2))
+        vol.append(v2)
+    return join(body, *vol), 900, 35
+
+
+def stair_slab():
+    # A floating step, unit box (x -0.5..0.5 wide, z -0.5..0.5 deep): a warped tread on top
+    # (y 0.15..0.5) with a scrolled bracket curling underneath like a fern frond.
+    prof = []
+    o = slab([(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)], 0.35)
+    turned(o, rot_x(math.pi / 2), (0, 0.32, 0))
+    remesh(o, 0.06)
+    deform(o, lambda p: p + Vector((0, 0.05 * math.sin(p.x * 3.0 + p.z * 2.0), 0)))  # warped tread
+    path = []
+    for i in range(24):
+        a = i / 23 * TAU * 1.3
+        r = 0.28 * (1 - i / 28)
+        path.append((0.25 - i / 23 * 0.5 * 0.0, 0.1 - r + r * math.cos(a) - 0.15 * (i / 23), -0.1 + r * math.sin(a)))
+    frond = sweep(path, lambda u: 0.06 * (1 - u * 0.7), 6)
+    turned(frond, rot_y(math.pi / 2), (0, 0, 0))
+    return join(o, frond), 500, 30
+
+
+def bloom_petal():
+    # One petal, root at the origin, reaching along +Z one unit: spoon-cupped, curling up at
+    # the tip, with a crease down its middle.
+    rows = []
+    n, w = 14, 9
+    for i in range(n):
+        u = i / (n - 1)
+        half = 0.42 * math.sin(math.pi * min(1.0, 0.15 + u * 0.95)) ** 0.8 + 0.02
+        z = u
+        lift = 0.35 * u ** 2.5
+        row = []
+        for j in range(w):
+            s = j / (w - 1) * 2 - 1
+            x = s * half
+            y = lift + 0.12 * s * s * (0.3 + u) - 0.03 * (1 - abs(s))
+            row.append(Vector((x, y, z)))
+        rows.append(row)
+    bm = bmesh.new()
+    top = [[bm.verts.new(p + Vector((0, 0.012, 0))) for p in r] for r in rows]
+    bot = [[bm.verts.new(p - Vector((0, 0.012, 0))) for p in r] for r in rows]
+    for i in range(n - 1):
+        for j in range(w - 1):
+            bm.faces.new((top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i + 1][j]))
+            bm.faces.new((bot[i][j], bot[i + 1][j], bot[i + 1][j + 1], bot[i][j + 1]))
+    for i in range(n - 1):
+        for j in (0, w - 1):
+            bm.faces.new((top[i][j], top[i + 1][j], bot[i + 1][j], bot[i][j]))
+    for j in range(w - 1):
+        bm.faces.new((top[-1][j], bot[-1][j], bot[-1][j + 1], top[-1][j + 1]))
+        bm.faces.new((top[0][j], top[0][j + 1], bot[0][j + 1], bot[0][j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return from_bmesh(bm), 260, 30
+
+
+def bloom_heart():
+    # The heart of the bloom, centred: a fuzzy button with stamens on wobbly stalks.
+    m = Meta(res=0.03)
+    m.ell((0, 0, 0), (0.32, 0.2, 0.32))
+    for k in range(9):
+        a = k * 2.4
+        r = 0.18
+        tip = Vector((math.sin(a) * (r + 0.12), 0.45 + 0.08 * math.sin(k * 1.7), math.cos(a) * (r + 0.12)))
+        m.cap((math.sin(a) * r * 0.6, 0.15, math.cos(a) * r * 0.6), tip, 0.025)
+        m.ball(tip, 0.06)
+    o = m.mesh()
+    lumps(o, 0.01, 8.0, 6.0)
+    return o, 500, 40
+
+
+def totem_head():
+    # A carved totem block, unit box: a round-eyed face poking its tongue out, ears like
+    # handles. Stacks with TotemWing.
+    m = Meta(res=0.04)
+    m.ell((0, 0, 0), (0.42, 0.48, 0.42))
+    for sd in (-1, 1):
+        m.ball((sd * 0.17, 0.12, 0.4), 0.12, neg=True)  # big round eyes
+        m.ball((sd * 0.17, 0.12, 0.32), 0.05)  # pupils
+        m.ell((sd * 0.46, 0.05, 0.0), (0.08, 0.2, 0.12))  # ears
+    m.ell((0, -0.2, 0.42), (0.16, 0.06, 0.08), neg=True)  # mouth
+    m.ell((0, -0.26, 0.42), (0.07, 0.1, 0.05))  # tongue
+    m.ell((0, 0.0, 0.43), (0.05, 0.07, 0.06))  # nose
+    o = m.mesh()
+    def boxy(p):
+        d = p.copy()
+        k = 1.0 + 0.22 * (abs(d.x) * abs(d.z)) / max(Vector((d.x, 0, d.z)).length, 0.1)
+        return Vector((d.x * k, d.y, d.z * k))
+    deform(o, boxy)
+    return o, 700, 35
+
+
+def totem_wing():
+    # A totem block with a hooked beak and spread wings, unit size (wings reach x 0.9).
+    m = Meta(res=0.04)
+    m.ell((0, 0, 0), (0.36, 0.42, 0.36))
+    for sd in (-1, 1):
+        m.ball((sd * 0.15, 0.15, 0.33), 0.07, neg=True)
+    m.cap((0, 0.05, 0.3), (0, -0.12, 0.55), 0.09)  # beak
+    m.ball((0, -0.16, 0.54), 0.05)
+    o = m.mesh()
+    wings = []
+    for sd in (-1, 1):
+        pts = [(0.25, 0.25), (0.6, 0.38), (0.9, 0.3), (0.85, 0.15), (0.72, 0.12), (0.78, 0.0), (0.62, -0.04), (0.66, -0.16), (0.3, -0.12)]
+        w = slab([(sd * x, y) for x, y in pts], 0.12, 0.03)
+        turned(w, None, (0, 0, -0.05))
+        wings.append(w)
+    return join(o, *wings), 600, 35
+
+
+def door_frame():
+    # A crooked door frame: posts leaning apart, a sagging lintel with a little peaked
+    # pediment, and a doorstep. Origin at the bottom centre; 1.9 wide, 3.0 high.
+    def post(x0, x1):
+        return sweep([(x0, 0.0, 0), (x0 * 0.5 + x1 * 0.5 + 0.03, 1.4, 0), (x1, 2.75, 0)], lambda u: 0.1, 4)
+    left = post(-0.85, -0.78)
+    right = post(0.85, 0.95)
+    lintel = sweep([(-0.98, 2.78, 0), (-0.3, 2.68, 0), (0.4, 2.72, 0), (1.06, 2.86, 0)], lambda u: 0.11, 4)
+    ped = slab([(-0.7, 2.85), (0.15, 3.15), (0.95, 2.95)], 0.16)
+    step = slab([(-1.0, 0.0), (1.05, 0.0), (1.0, 0.12), (-0.95, 0.12)], 0.5)
+    o = join(left, right, lintel, ped, step)
+    deform(o, lambda p: p + Vector((0, 0, 0.04 * math.sin(p.y * 2.0))))
+    return o, 400, 30
+
+
+def door_leaf():
+    # The door, hinged at the origin (its left edge), 1.45 wide and 2.55 high: panels, a big
+    # round knob and a keyhole, its top corner bent like a page.
+    o = slab([(0.0, 0.0), (1.45, 0.0), (1.47, 2.4), (1.3, 2.58), (0.02, 2.55)], 0.08)
+    turned(o, None, (0, 0, 0))
+    panels = []
+    for (x0, y0, x1, y1) in [(0.2, 0.25, 1.25, 1.15), (0.2, 1.4, 1.25, 2.3)]:
+        p = slab([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0.03)
+        turned(p, None, (0, 0, 0.05))
+        panels.append(p)
+    knob = Meta(res=0.02).ball((1.25, 1.25, 0.1), 0.09).ball((1.25, 1.25, -0.1), 0.09).mesh()
+    hole = Meta(res=0.015).ell((1.25, 1.08, 0.06), (0.03, 0.06, 0.02)).mesh()
+    return join(o, *panels, knob, hole), 300, 30
+
+
+def chair():
+    # A dream chair: spindly legs far too long and bending, a little round seat, a tall
+    # leaning back with a curl at its top. Origin at the feet; seat at 0.95.
+    seat = lathe([(1.0, 0.0), (1.0, 0.3), (0.96, 0.34), (0.9, 0.3), (0.9, 0.0)], 16)
+    legs = []
+    for k, (x, z) in enumerate([(-0.22, -0.2), (0.22, -0.2), (-0.22, 0.2), (0.22, 0.2)]):
+        bendy = 0.08 * (1 if k % 2 else -1)
+        legs.append(sweep([(x, 0.92, z), (x * 1.2 + bendy, 0.5, z * 1.3), (x * 1.5, 0.0, z * 1.5)], lambda u: 0.035 - 0.012 * u, 5))
+    back = []
+    for sd in (-1, 1):
+        back.append(sweep([(sd * 0.2, 0.98, -0.22), (sd * 0.22, 1.5, -0.3), (sd * 0.17, 2.0, -0.36)], lambda u: 0.035, 5))
+    curl = []
+    for i in range(18):
+        a = i / 17 * TAU * 1.1
+        r = 0.14 * (1 - i / 22)
+        curl.append((-0.22 + i / 17 * 0.44, 2.0 + r * math.sin(a) + 0.04, -0.36 - r * math.cos(a) * 0.3))
+    top = sweep(curl, lambda u: 0.04, 5)
+    rails = [sweep([(-0.2, y, -0.22 - (y - 1) * 0.12), (0.2, y, -0.22 - (y - 1) * 0.12)], lambda u: 0.022, 4) for y in (1.3, 1.6)]
+    return join(seat, *legs, *back, top, *rails), 600, 35
+
+
+def lamp():
+    # A floor lamp whose stem is an S that has gone soft, on a round foot; the shade hangs
+    # from its top (see LampShade) at (0.35, 2.75, 0).
+    foot = lathe([(0.12, 0.0), (0.1, 0.22), (0.04, 0.3), (0.0, 0.32)], 16)
+    path = [(0, 0.1, 0), (0.08, 0.7, 0), (-0.08, 1.4, 0.02), (0.05, 2.1, 0.0), (0.22, 2.7, 0.0), (0.35, 2.85, 0.0), (0.42, 2.78, 0.0)]
+    stem = sweep(path, lambda u: 0.035, 6)
+    knot = Meta(res=0.02).ball((-0.06, 1.35, 0.02), 0.06).mesh()
+    return join(foot, stem, knot), 300, 35
+
+
+def lamp_shade():
+    # A drooping shade with a tasselled fringe, hung from the origin, 0.5 tall.
+    def shape(th, y, r, u):
+        sag = -0.06 * (0.5 + 0.5 * math.sin(th * 2 + 0.6))
+        tassel = -0.05 * max(0.0, math.cos(th * 10)) ** 6 if u > 0.8 else 0.0
+        return r * (1.0 + 0.05 * math.cos(th * 10) * u), y + sag * u + tassel, 0.0
+    prof = [(0.0, 0.05), (-0.04, 0.14), (-0.2, 0.26), (-0.42, 0.38), (-0.5, 0.42), (-0.46, 0.38), (-0.28, 0.24), (-0.08, 0.1)]
+    return lathe(prof, 30, shape, True, False), 500, 40
+
+
+def clock_face():
+    # A soft clock, face towards +Z, radius 1: a thick rim and dial whose bottom has begun
+    # to melt and drip, with bumps where the hours are.
+    o = Meta(res=0.03)
+    o.ell((0, 0, 0), (1.0, 1.0, 0.1))
+    for k in range(12):
+        a = k / 12 * TAU
+        o.ball((math.sin(a) * 0.82, math.cos(a) * 0.82, 0.08), 0.06 if k % 3 else 0.09)
+    me = o.mesh()
+    rim = tube_ring(1.0, 0.08, 0, 8, 40)
+    turned(rim, rot_x(math.pi / 2))
+    me = join(me, rim)
+
+    def melt(p):
+        drip = smoothstep(-0.2, -1.0, p.y)
+        long = 0.6 * drip * (0.6 + 0.4 * math.sin(p.x * 5.0 + 1.0)) * smoothstep(0.9, 0.2, abs(p.x))
+        return Vector((p.x * (1.0 - 0.15 * drip), p.y - long, p.z + 0.2 * drip * drip))
+    deform(me, melt)
+    return me, 900, 35
+
+
+# ---------------------------------------------------------------------------------
+# The leviathan's extras (head units `hs`): fins and a lure, so it reads head-on.
+# ---------------------------------------------------------------------------------
+
+
+def lev_fin():
+    # A pectoral fin, root at the origin, sweeping out along +X and back along -Z: webbed
+    # between bony rays, its trailing edge scalloped. The game mirrors it.
+    pts = [(0.0, 1.0), (2.5, 1.6), (5.0, 1.0), (7.5, -1.0), (8.2, -3.2), (7.0, -3.6), (6.2, -2.6), (5.2, -3.8), (4.2, -2.8),
+           (3.2, -3.9), (2.2, -2.7), (1.0, -2.6), (0.0, -1.4)]
+    o = slab([(x, z) for x, z in pts], 0.35)
+    turned(o, rot_x(math.pi / 2))
+    remesh(o, 0.3)
+    deform(o, lambda p: p + Vector((0, 0.25 * math.sin(p.x * 0.9) + 0.06 * p.x, 0)))
+    rays = []
+    for k, tip in enumerate([(7.6, -1.0), (7.6, -3.4), (5.4, -3.6), (3.4, -3.7), (1.3, -2.5)]):
+        rays.append(sweep([(0.2, 0.25, 0), (tip[0] * 0.5, 0.35 + 0.25 * math.sin(tip[0] * 0.45), tip[1] * 0.5), (tip[0], 0.25 * math.sin(tip[0] * 0.9) + 0.06 * tip[0] + 0.15, tip[1])],
+                          lambda u: 0.32 * (1 - u) + 0.08, 5))
+    return join(o, *rays), 600, 35
+
+
+def lev_lure():
+    # A lure on a long stalk rising from its brow and arching out over the snout, like a
+    # deep-sea angler's. Origin at the root; the bulb the game lights sits at (0, 7.2, 11.5).
+    path = []
+    for i in range(16):
+        u = i / 15
+        a = u * math.pi * 0.85
+        path.append((0.3 * math.sin(u * 6), 0.4 + 6.8 * math.sin(a) + 0.5 * u, 11.5 * (1 - math.cos(a * 0.9)) / (1 - math.cos(math.pi * 0.85 * 0.9))))
+    stalk = sweep(path, lambda u: 0.45 * (1 - u) + 0.12, 6)
+    cup = lathe([(0.0, 0.0), (-0.3, 0.55), (-0.9, 0.8), (-1.0, 0.7), (-0.4, 0.3)], 10, None, True, False)
+    turned(cup, None, (path[-1][0], path[-1][1] + 0.4, path[-1][2]))
+    return join(stalk, cup), 300, 35
+
+
+# ---------------------------------------------------------------------------------
+# Hidden effects you can wear: what lies waiting, and what you see of it once worn.
+# ---------------------------------------------------------------------------------
+
+
+def fx_umbrella():
+    # An open umbrella, the shaft along Y from the hook (y 0) to the tip (y 1.2): a scalloped
+    # eight-panel canopy with a curly handle. Worn, it hangs over your head.
+    def shape(th, y, r, u):
+        panel = (0.5 + 0.5 * math.cos(th * 8)) ** 0.5
+        return r * (0.92 + 0.08 * panel), y - 0.06 * (1 - panel) * u, 0.0
+    canopy = lathe([(1.2, 0.0), (1.15, 0.25), (1.02, 0.5), (0.86, 0.68), (0.76, 0.74), (0.8, 0.6), (0.92, 0.46), (1.08, 0.22)], 48, shape, True, False)
+    shaft = sweep([(0, 1.25, 0), (0, 0.15, 0)], lambda u: 0.02, 5, tip=False)
+    hook = []
+    for i in range(12):
+        a = i / 11 * math.pi * 1.1
+        hook.append((0.0, 0.15 - 0.09 * math.sin(a), 0.09 - 0.09 * math.cos(a)))
+    handle = sweep(hook, lambda u: 0.028, 6)
+    return join(canopy, shaft, handle), 600, 35
+
+
+def fx_lantern():
+    # A little hand lantern, origin at its base, 0.55 tall: a cap with a ring to carry it by,
+    # a caged glass belly and a round foot.
+    body = lathe([(0.55, 0.0), (0.5, 0.06), (0.46, 0.14), (0.42, 0.12), (0.4, 0.1), (0.35, 0.13), (0.25, 0.15), (0.12, 0.12),
+                  (0.08, 0.1), (0.06, 0.13), (0.0, 0.13)], 12)
+    bars = ring_of(6, 0.13, 0.0, lambda p, a: sweep([p + Vector((0, 0.07, 0)), p * 1.12 + Vector((0, 0.24, 0)), p + Vector((0, 0.4, 0))], lambda u: 0.01, 4))
+    ring = tube_ring(0.07, 0.012, 0, 5, 14)
+    turned(ring, rot_z(math.pi / 2), (0, 0.63, 0))
+    return join(body, ring, *bars), 400, 35
+
+
+def fx_bicycle():
+    # A penny-farthing, side-on along Z: a great front wheel, a tiny back one, a curving
+    # spine, a saddle and handlebars that curl. Origin on the ground under the big wheel.
+    parts = []
+    for c, r in [((0, 0.65, 0.25), 0.65), ((0, 0.18, -0.85), 0.18)]:
+        t = tube_ring(r, 0.03, 0, 5, 32)
+        turned(t, rot_z(math.pi / 2), c)
+        parts.append(t)
+        for k in range(8 if r > 0.3 else 5):
+            a = k / (8 if r > 0.3 else 5) * math.pi
+            d = Vector((0, math.cos(a), math.sin(a))) * r
+            parts.append(sweep([Vector(c) - d, Vector(c) + d], lambda u: 0.008, 3))
+    spine = sweep([(0, 1.32, 0.12), (0, 1.38, -0.1), (0, 1.1, -0.5), (0, 0.6, -0.75), (0, 0.2, -0.85)], lambda u: 0.035, 6)
+    fork = sweep([(0, 1.36, 0.18), (0, 0.65, 0.25)], lambda u: 0.03, 5)
+    saddle = Meta(res=0.03).ell((0, 1.45, -0.08), (0.1, 0.05, 0.16)).mesh()
+    bars = sweep([(-0.32, 1.52, 0.2), (-0.22, 1.42, 0.2), (0, 1.4, 0.2), (0.22, 1.42, 0.2), (0.32, 1.52, 0.2), (0.34, 1.58, 0.14)], lambda u: 0.02, 5)
+    return join(*parts, spine, fork, saddle, bars), 900, 40
+
+
+def fx_cat():
+    # A cat mask with tall ears and whiskers, centred, facing +Z.
+    m = Meta(res=0.02)
+    m.ell((0, 0, 0), (0.24, 0.2, 0.12))
+    m.ell((0, -0.02, -0.06), (0.21, 0.17, 0.1), neg=True)
+    for sd in (-1, 1):
+        m.ell((sd * 0.09, 0.03, 0.1), (0.05, 0.025, 0.04), rot_z(sd * -0.3), neg=True)
+    m.ball((0, -0.06, 0.12), 0.03)
+    o = m.mesh()
+    ears = [cone((sd * 0.13, 0.12, 0.0), (sd * 0.2, 0.36, -0.01), 0.09, 4) for sd in (-1, 1)]
+    wh = []
+    for sd in (-1, 1):
+        for k in range(3):
+            wh.append(sweep([(sd * 0.12, -0.07 + k * 0.025, 0.11), (sd * 0.36, -0.1 + k * 0.05, 0.08)], lambda u: 0.004, 3))
+    return join(o, *ears, *wh), 400, 35
+
+
+def fx_mushroom():
+    # A little spotted mushroom with a bite out of its cap (eat it and you shrink).
+    m = Meta(res=0.02)
+    m.cap((0, 0.0, 0), (0, 0.3, 0), 0.08)
+    m.ell((0, 0.36, 0), (0.28, 0.16, 0.28))
+    m.ell((0, 0.28, 0), (0.24, 0.06, 0.24), neg=True)
+    m.ball((0.3, 0.45, 0.14), 0.09, neg=True)  # the bite
+    for k in range(6):
+        a = k * 1.1
+        m.ball((math.sin(a) * 0.17, 0.48 - 0.02 * (k % 2), math.cos(a) * 0.17), 0.035)
+    return m.mesh(), 400, 40
+
+
+def fx_frog():
+    # A frog sitting, origin under it, facing +Z: bulgy eyes, a wide mouth, folded legs.
+    m = Meta(res=0.02)
+    m.ell((0, 0.18, 0), (0.22, 0.16, 0.24), rot_x(-0.35))
+    for sd in (-1, 1):
+        m.ball((sd * 0.1, 0.35, 0.12), 0.08)  # eye bulges
+        m.ball((sd * 0.12, 0.37, 0.19), 0.03, neg=True)  # pupils
+        m.ell((sd * 0.2, 0.09, -0.05), (0.11, 0.09, 0.16))  # haunches
+        m.ell((sd * 0.13, 0.04, 0.17), (0.07, 0.04, 0.08))  # front feet
+    o = m.mesh()
+    deform(o, lambda p: p - Vector((0, 0, 0.02)) * smoothstep(0.012, 0.0, abs(p.y - 0.17 - 0.3 * p.x * p.x)) * (p.z > 0.12))
+    return o, 450, 40
+
+
+# ---------------------------------------------------------------------------------
+# The Gray Man.
+# ---------------------------------------------------------------------------------
+
+
+def gray_coat():
+    # A long coat that flares, shoulders a little too high, arms hanging straight with
+    # long hands. Origin at the feet; collar at 2.45.
+    prof = [(2.48, 0.0), (2.46, 0.16), (2.38, 0.42), (2.25, 0.44), (1.8, 0.34), (1.2, 0.36), (0.6, 0.44), (0.12, 0.52), (0.08, 0.5), (0.08, 0.0)]
+    body = lathe(prof, 24, robe_shape(5, 0.04, 0.0, 4.0))
+    deform(body, lambda p: Vector((p.x, p.y, p.z * 0.75)))
+    arms = []
+    for sd in (-1, 1):
+        arms.append(sweep([(sd * 0.48, 2.3, 0.0), (sd * 0.52, 1.6, 0.02), (sd * 0.52, 0.9, 0.04)], lambda u: 0.11 - 0.03 * u, 7))
+        arms.append(Meta(res=0.025).ell((sd * 0.52, 0.78, 0.05), (0.05, 0.16, 0.08)).mesh())
+    legs = [sweep([(sd * 0.14, 0.1, 0), (sd * 0.14, 0.5, 0)], lambda u: 0.07, 6) for sd in (-1, 1)]
+    return join(body, *arms, *legs), 700, 35
+
+
+def gray_head():
+    # A smooth faceless egg on a long neck, origin at the collar.
+    m = Meta(res=0.02)
+    m.cap((0, -0.05, 0), (0, 0.18, 0), 0.07)
+    m.ell((0, 0.38, 0.02), (0.18, 0.25, 0.19))
+    return m.mesh(), 300, 40
+
+
+def gray_hat():
+    # A hat a little too tall, its crown leaning, the brim curling. Origin under the brim.
+    brim = lathe([(0.03, 0.0), (0.0, 0.42), (-0.03, 0.43), (-0.02, 0.38), (0.01, 0.0)], 24,
+                 lambda th, y, r, u: (r, y + 0.04 * math.cos(th * 2) * smoothstep(0.3, 0.43, r), 0.0))
+    crown = lathe([(0.62, 0.0), (0.6, 0.21), (0.4, 0.22), (0.12, 0.23), (0.1, 0.25), (0.0, 0.25)], 20)
+    deform(crown, lambda p: p + Vector((0.08 * (p.y / 0.62) ** 2, 0, 0)))
+    return join(brim, crown), 300, 35
+
+
+# ---------------------------------------------------------------------------------
+# Rare sightings.
+# ---------------------------------------------------------------------------------
+
+
+def whale_body():
+    # A sky whale, centred, nose to +Z, two units long: a round head, grooved belly, long
+    # pectoral fins, and a tiny house with a tree on its back.
+    m = Meta(res=0.035)
+    m.ell((0, 0, 0.15), (0.36, 0.32, 0.85))
+    m.ell((0, -0.05, 0.6), (0.34, 0.3, 0.38))  # big head
+    m.cap((0, 0, -0.5), (0, 0.05, -1.0), 0.14)  # tail stock
+    m.ell((0, 0.08, 0.95), (0.04, 0.03, 0.06), neg=True)  # blowhole
+    for sd in (-1, 1):
+        m.ball((sd * 0.3, -0.02, 0.78), 0.04, neg=True)  # small eyes
+    o = m.mesh()
+    deform(o, lambda p: p - Vector((0, 0.012, 0)) * (math.sin(p.x * 60) > 0.3) * smoothstep(-0.15, -0.28, p.y))  # belly grooves
+    fins = []
+    for sd in (-1, 1):
+        pts = [(0.0, 0.08), (0.25, 0.0), (0.45, -0.16), (0.42, -0.22), (0.18, -0.12), (0.0, -0.08)]
+        f = slab([(x, z) for x, z in pts], 0.035)
+        turned(f, rot_x(math.pi / 2), (0, 0, 0))
+        if sd < 0:
+            deform(f, lambda p: Vector((-p.x, p.y, p.z)))
+        turned(f, rot_z(sd * -0.4), (sd * 0.28, -0.18, 0.5))
+        fins.append(f)
+    house = slab([(-0.13, 0.0), (0.13, 0.0), (0.13, 0.16), (0.0, 0.28), (-0.13, 0.16)], 0.2)
+    turned(house, rot_y(0.4), (0.0, 0.27, 0.2))
+    chim = slab([(0.05, 0.18), (0.1, 0.18), (0.1, 0.32), (0.05, 0.32)], 0.05)
+    turned(chim, rot_y(0.4), (0.0, 0.27, 0.2))
+    tree = Meta(res=0.02).cap((0.08, 0.28, -0.12), (0.08, 0.45, -0.12), 0.02).ball((0.08, 0.52, -0.12), 0.09).mesh()
+    return join(o, *fins, house, chim, tree), 1200, 35
+
+
+def whale_tail():
+    # The flukes, root at the origin, spreading behind along -Z and to both sides.
+    pts = [(0.0, 0.05), (0.25, -0.05), (0.55, -0.25), (0.6, -0.4), (0.4, -0.3), (0.15, -0.28), (0.0, -0.18)]
+    full = [(x, z) for x, z in pts] + [(-x, z) for x, z in reversed(pts[1:-1])]
+    o = slab(full, 0.05)
+    turned(o, rot_x(math.pi / 2))
+    deform(o, lambda p: p + Vector((0, 0.08 * p.x * p.x, 0)))
+    return o, 160, 30
+
+
+def train_car():
+    # An old carriage, centred, 2.4 wide, 2.6 tall, 5 long along Z: a curved roof that
+    # overhangs, window dents down each side, bogies with wheels below.
+    body = slab([(-1.1, -1.0), (1.1, -1.0), (1.15, 0.8), (0.9, 1.2), (0.0, 1.32), (-0.9, 1.2), (-1.15, 0.8)], 4.8, 0.06)
+    wins = []
+    for sd in (-1, 1):
+        for k in range(5):
+            z = -1.9 + k * 0.95
+            wins.append(Meta(res=0.05).ell((sd * 1.12, 0.35, z), (0.05, 0.38, 0.32)).mesh())
+    wheels = []
+    for z in (-1.7, -1.1, 1.1, 1.7):
+        for sd in (-1, 1):
+            w = tube_ring(0.24, 0.07, 0, 5, 12)
+            turned(w, rot_z(math.pi / 2), (sd * 0.95, -1.12, z))
+            wheels.append(w)
+    lamp = Meta(res=0.05).ball((0, 1.3, 2.5), 0.12).mesh()
+    return join(body, *wins, *wheels, lamp), 700, 30
+
+
+def tiny_house():
+    # A crooked little cottage, origin at its doorstep, facing +Z: a steep leaning roof,
+    # a bent chimney, a round window and a door.
+    walls = slab([(-0.7, 0.0), (0.7, 0.0), (0.72, 1.0), (-0.68, 1.02)], 1.2, 0.03)
+    roof = slab([(-0.9, 0.95), (0.95, 0.95), (0.1, 1.85)], 1.4, 0.04)
+    deform(roof, lambda p: p + Vector((0.08 * (p.y - 0.95), 0, 0)))
+    chim = sweep([(0.4, 1.2, -0.2), (0.45, 1.75, -0.2), (0.55, 1.95, -0.2)], lambda u: 0.09, 4)
+    door = slab([(-0.15, 0.0), (0.15, 0.0), (0.15, 0.48), (0.0, 0.56), (-0.15, 0.48)], 0.06)
+    turned(door, None, (0.25, 0, 0.62))
+    win = tube_ring(0.13, 0.03, 0, 5, 14)
+    turned(win, rot_x(math.pi / 2), (-0.3, 0.6, 0.62))
+    o = join(walls, roof, chim, door, win)
+    deform(o, lambda p: p + Vector((0.05 * p.y * p.y, 0, 0)))
+    return o, 400, 30
+
+
+def bus_stop():
+    # A bus stop whose pole has gone wobbly, a round sign on top, and a little bench with
+    # curly legs beside it. Origin at the foot of the pole.
+    pole = sweep([(0, 0, 0), (0.06, 0.9, 0), (-0.05, 1.8, 0), (0.08, 2.5, 0)], lambda u: 0.05, 6)
+    sign = lathe([(0.03, 0.0), (0.03, 0.42), (-0.03, 0.42), (-0.03, 0.0)], 20)
+    turned(sign, rot_x(math.pi / 2), (0.08, 2.75, 0))
+    bench = slab([(-1.1, 0.42), (1.1, 0.42), (1.1, 0.5), (-1.1, 0.5)], 0.5)
+    turned(bench, None, (1.6, 0, 0))
+    legs = []
+    for x in (-0.9, 0.9):
+        path = []
+        for i in range(12):
+            a = i / 11 * TAU * 0.9
+            path.append((1.6 + x + 0.08 * math.sin(a), 0.42 - i / 11 * 0.35 + 0.04 * math.cos(a), 0))
+        legs.append(sweep(path, lambda u: 0.035, 5))
+    return join(pole, sign, bench, *legs), 400, 30
+
+
+def paper_bird():
+    # An origami crane, centred, beak to +Z: a folded body, a pointed neck and tail, and two
+    # wings raised in a V. Thin but closed, so it shows from both sides.
+    parts = []
+    body = slab([(0.0, 0.08), (0.12, 0.0), (0.0, -0.06), (-0.12, 0.0)], 0.03)
+    turned(body, rot_y(math.pi / 2))
+    neck = slab([(0.0, 0.0), (0.42, 0.22), (0.44, 0.3), (0.38, 0.24), (0.0, 0.05)], 0.02)
+    turned(neck, rot_y(-math.pi / 2), (0, 0, 0.05))
+    tail = slab([(0.0, 0.0), (-0.38, 0.2), (-0.36, 0.24), (0.0, 0.05)], 0.02)
+    turned(tail, rot_y(-math.pi / 2), (0, 0, -0.05))
+    for sd in (-1, 1):
+        w = slab([(0.0, -0.12), (0.5, 0.1), (0.0, 0.16)], 0.015)
+        turned(w, rot_x(math.pi / 2))
+        if sd < 0:
+            deform(w, lambda p: Vector((-p.x, p.y, p.z)))
+        turned(w, rot_z(sd * 0.45), (0, 0.04, 0))
+        parts.append(w)
+    return join(body, neck, tail, *parts), 160, 20
+
+
+# ---------------------------------------------------------------------------------
+# The basement: the music box and the furniture of its rooms.
+# ---------------------------------------------------------------------------------
+
+
+def music_box():
+    # The music box, origin at its foot, 0.8 wide: a bowed lacquered box with a scalloped
+    # rim, sitting on four ball-and-claw feet, a crank on one side.
+    body = Meta(res=0.02)
+    body.box((0, 0.19, 0), (0.33, 0.08, 0.2), 0.06)
+    body.box((0, 0.3, 0), (0.37, 0.005, 0.24), 0.02)  # the rim it closes on
+    o = body.mesh()
+    deform(o, lambda p: Vector((p.x * (1.0 + 0.12 * math.sin(min(max(p.y - 0.06, 0), 0.24) / 0.24 * math.pi)), p.y, p.z)))
+    rim = None
+    feet = [Meta(res=0.012).ball((sx * 0.34, 0.06, sz * 0.2), 0.055).mesh() for sx in (-1, 1) for sz in (-1, 1)]
+    crank = sweep([(0.38, 0.19, 0), (0.5, 0.19, 0), (0.5, 0.27, 0.06), (0.56, 0.27, 0.06)], lambda u: 0.014, 4)
+    return join(o, rim, *feet, crank), 600, 35
+
+
+def music_lid():
+    # The lid, hinged along the back edge (the origin), opening upward: a curved panel with
+    # a mirror oval inside.
+    o = slab([(-0.42, 0.0), (0.42, 0.0), (0.42, 0.5), (0.3, 0.56), (-0.3, 0.56), (-0.42, 0.5)], 0.04)
+    deform(o, lambda p: p + Vector((0, 0, -0.03 * (p.x / 0.42) ** 2)))
+    mirror = Meta(res=0.015).ell((0, 0.28, 0.025), (0.18, 0.13, 0.01)).mesh()
+    return join(o, mirror), 200, 30
+
+
+def dancer():
+    # A tiny ballerina on one toe, origin at the toe, 0.3 tall: tutu, arms in a ring overhead.
+    m = Meta(res=0.008)
+    m.cap((0, 0.0, 0), (0, 0.12, 0), 0.008)  # standing leg
+    m.cap((0, 0.11, 0), (0.03, 0.1, -0.06), 0.007)  # the other leg out behind
+    m.ell((0, 0.17, 0), (0.025, 0.05, 0.02))  # body
+    m.ball((0, 0.235, 0), 0.02)  # head
+    m.ball((0, 0.255, -0.012), 0.01)  # bun
+    for sd in (-1, 1):
+        m.chain([(sd * 0.02, 0.2, 0), (sd * 0.05, 0.25, 0), (sd * 0.025, 0.29, 0)], 0.006, 0.005)
+    o = m.mesh()
+    tutu2 = lathe([(0.003, 0.065), (-0.003, 0.065), (-0.003, 0.02), (0.003, 0.02)], 20)
+    turned(tutu2, None, (0, 0.13, 0))
+    return join(o, tutu2), 300, 40
+
+
+def plinth():
+    # A fluted pedestal that bulges at its waist, origin at its foot, 0.9 tall, 1.2 across.
+    prof = [(0.9, 0.0), (0.9, 0.6), (0.85, 0.62), (0.8, 0.5), (0.55, 0.42), (0.35, 0.48), (0.12, 0.52), (0.08, 0.62), (0.0, 0.62)]
+    def shape(th, y, r, u):
+        return r * (1.0 - 0.05 * max(0.0, math.cos(th * 10)) ** 2 * smoothstep(0.1, 0.2, y) * smoothstep(0.8, 0.7, y)), y, 0.0
+    o = lathe(prof, 30, shape)
+    deform(o, lambda p: p + Vector((0.04 * p.y * p.y, 0, 0)))  # a touch of lean
+    return o, 400, 35
+
+
+def armchair():
+    # A squashy wingback armchair, slightly lopsided, on stubby turned feet. Origin at the
+    # floor, facing +Z; seat at 0.5, back to 1.35.
+    m = Meta(res=0.04)
+    m.ell((0, 0.4, 0.05), (0.55, 0.18, 0.48))  # seat cushion
+    m.ell((0, 0.85, -0.38), (0.5, 0.5, 0.14), rot_x(-0.12))  # back
+    m.ball((0, 1.3, -0.42), 0.26)  # the rounded top
+    for sd in (-1, 1):
+        m.ell((sd * 0.5, 0.55, 0.05), (0.13, 0.22, 0.45))  # arms
+        m.ball((sd * 0.5, 0.75, 0.42), 0.15)  # scrolled arm fronts
+        m.ell((sd * 0.48, 1.05, -0.25), (0.1, 0.3, 0.2))  # wings
+    o = m.mesh()
+    deform(o, lambda p: p + Vector((0.04 * p.y, 0, 0)))
+    feet = [lathe([(0.3, 0.06), (0.2, 0.08), (0.1, 0.05), (0.0, 0.07)], 8) for _ in range(4)]
+    for f, (sx, sz) in zip(feet, [(-1, -1), (1, -1), (-1, 1), (1, 1)]):
+        turned(f, None, (sx * 0.45, 0, sz * 0.38))
+    return join(o, *feet), 700, 35
+
+
+MORE = {
+    # Foes.
+    "PacerTop": pacer_top,
+    "StalkerBody": stalker_body,
+    "StalkerHead": stalker_head,
+    "MimicBody": mimic_body,
+    "SentryTower": sentry_tower,
+    "DrifterBell": drifter_bell,
+    "DrifterFrill": drifter_frill,
+    "JesterBody": jester_body,
+    "JesterHat": jester_hat,
+    "ToothBody": tooth_body,
+    "ToothFang": tooth_fang,
+    "WeeperBody": weeper_body,
+    "WeeperHead": weeper_head,
+    "LullabyBox": lullaby_box,
+    "LullabyKey": lullaby_key,
+    "MothBody": moth_body,
+    "MothWing": moth_wing,
+    "MaskFace": mask_face,
+    "MaskCloak": mask_cloak,
+    "LeechBody": leech_body,
+    # Props.
+    "ColumnDrum": column_drum,
+    "ColumnCap": column_cap,
+    "StairSlab": stair_slab,
+    "BloomPetal": bloom_petal,
+    "BloomHeart": bloom_heart,
+    "TotemHead": totem_head,
+    "TotemWing": totem_wing,
+    "DoorFrame": door_frame,
+    "DoorLeaf": door_leaf,
+    "Chair": chair,
+    "Lamp": lamp,
+    "LampShade": lamp_shade,
+    "ClockFace": clock_face,
+    # The leviathan's extras.
+    "LevFin": lev_fin,
+    "LevLure": lev_lure,
+    # Effects.
+    "FxUmbrella": fx_umbrella,
+    "FxLantern": fx_lantern,
+    "FxBicycle": fx_bicycle,
+    "FxCat": fx_cat,
+    "FxMushroom": fx_mushroom,
+    "FxFrog": fx_frog,
+    # The Gray Man.
+    "GrayCoat": gray_coat,
+    "GrayHead": gray_head,
+    "GrayHat": gray_hat,
+    # Sightings.
+    "WhaleBody": whale_body,
+    "WhaleTail": whale_tail,
+    "TrainCar": train_car,
+    "TinyHouse": tiny_house,
+    "BusStop": bus_stop,
+    "PaperBird": paper_bird,
+    # The basement.
+    "MusicBox": music_box,
+    "MusicLid": music_lid,
+    "Dancer": dancer,
+    "Plinth": plinth,
+    "Armchair": armchair,
+}
+
+
+# ---------------------------------------------------------------------------------
 
 PARTS = {
     "LevSkull": lev_skull,
@@ -837,6 +1907,7 @@ PARTS = {
     "FlutterWing": flutter_wing,
     "CrawlerBody": crawler_body,
     "CrawlerShell": crawler_shell,
+    **MORE,
 }
 
 

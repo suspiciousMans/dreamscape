@@ -1196,6 +1196,85 @@ impl Dreamscape {
                         }
                     }
                 }
+                // Debug: DREAMSCAPE_FOES=Pacer,Stalker,... stands those foes in a row ahead of you,
+                // facing you and held still, for close-ups. DREAMSCAPE_PROPS=Pillar,Clock,... does
+                // the same with props, and DREAMSCAPE_WEAR=Umbrella puts on an effect.
+                if std::env::var("DREAMSCAPE_FOES").is_ok() || std::env::var("DREAMSCAPE_PROPS").is_ok() {
+                    // Clear a patch of open floor ahead to stand them on.
+                    if let Some(sim) = f.sim.as_mut() {
+                        let (cx, cz) = crate::sim::cell_of(sim.p.pos.x, sim.p.pos.z);
+                        let (w, h) = (sim.dream.grid.w as i32, sim.dream.grid.h as i32);
+                        for x in (cx - 7).max(0)..(cx + 8).min(w) {
+                            for z in (cz - 8).max(0)..(cz + 2).min(h) {
+                                sim.dream.grid.set(x as usize, z as usize, crate::dream::Cell::Floor);
+                                sim.dream.props.retain(|(q, _)| *q != (x as usize, z as usize));
+                            }
+                        }
+                    }
+                }
+                if let Ok(v) = std::env::var("DREAMSCAPE_FOES") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let kinds: Vec<_> = v.split(',').filter_map(|n| crate::dream::ALL_FOES.iter().copied().find(|k| format!("{k:?}").eq_ignore_ascii_case(n.trim()))).collect();
+                        let dist = std::env::var("DREAMSCAPE_FOES_AT").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(6.0);
+                        let spread = if kinds.len() > 1 { 9.0 / (kinds.len() - 1) as f32 } else { 0.0 };
+                        let p0 = sim.p.pos;
+                        sim.foes = kinds
+                            .iter()
+                            .enumerate()
+                            .map(|(i, k)| {
+                                let x = (i as f32 - (kinds.len() - 1) as f32 * 0.5) * spread.min(3.2);
+                                let at = p0 + dust_engine::glam::Vec3::new(x, if *k == crate::dream::FoeKind::Drifter || *k == crate::dream::FoeKind::Moths { 1.0 } else { 0.0 }, -dist);
+                                crate::sim::debug_foe(*k, at)
+                            })
+                            .collect();
+                        sim.hold_foes = true;
+                    }
+                }
+                if let Ok(v) = std::env::var("DREAMSCAPE_PROPS") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let names: Vec<String> = v.split(',').map(|n| n.trim().to_string()).collect();
+                        let (cx, cz) = crate::sim::cell_of(sim.p.pos.x, sim.p.pos.z);
+                        let n = names.len() as i32;
+                        for (i, nm) in names.iter().enumerate() {
+                            if let Some(pr) = crate::dream::ALL_PROPS.iter().copied().find(|k| format!("{k:?}").eq_ignore_ascii_case(nm)) {
+                                let c = ((cx + (i as i32 * 2 - (n - 1))).max(0) as usize, (cz - 4).max(0) as usize);
+                                sim.dream.props.retain(|(q, _)| *q != c);
+                                sim.dream.props.push((c, pr));
+                            }
+                        }
+                    }
+                }
+                // DREAMSCAPE_FX=Umbrella lays that hidden effect three cells ahead of you.
+                if let Ok(v) = std::env::var("DREAMSCAPE_FX") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let (cx, cz) = crate::sim::cell_of(sim.p.pos.x, sim.p.pos.z);
+                        if let Some(e) = crate::effects::ALL.iter().copied().find(|e| format!("{e:?}").eq_ignore_ascii_case(&v)) {
+                            sim.effect_at = Some((e, (cx.max(0) as usize, (cz - 2).max(0) as usize)));
+                            sim.effect_taken = false;
+                        }
+                    }
+                }
+                // DREAMSCAPE_GRAY_AT=metres stands the Gray Man that far ahead (-Z), walking in;
+                // DREAMSCAPE_SIGHT_NOW=i shows sighting i ahead, halfway through.
+                if let Some(d) = std::env::var("DREAMSCAPE_GRAY_AT").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let mut g = crate::gray::GrayMan::new(sim.p.pos + dust_engine::glam::Vec3::new(0.0, 0.0, -d));
+                        g.t = 3.0;
+                        sim.gray = Some(g);
+                    }
+                }
+                if let Some(i) = std::env::var("DREAMSCAPE_SIGHT_NOW").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(sim) = f.sim.as_mut() {
+                        let all = crate::sightings::ALL;
+                        let back = std::env::var("DREAMSCAPE_SIGHT_AGE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(5.0);
+                        sim.sighting = Some((all[i % all.len()], sim.p.pos + dust_engine::glam::Vec3::new(0.0, 0.0, -30.0), sim.t - back));
+                    }
+                }
+                if let Ok(v) = std::env::var("DREAMSCAPE_WEAR") {
+                    if let Some(sim) = f.sim.as_mut() {
+                        sim.effect = crate::effects::ALL.iter().copied().find(|e| format!("{e:?}").eq_ignore_ascii_case(&v));
+                    }
+                }
                 // Debug: take every errand, and stand a little way from the first one's mark.
                 if std::env::var("DREAMSCAPE_ERRAND").is_ok() {
                     if let Some(sim) = f.sim.as_mut() {
