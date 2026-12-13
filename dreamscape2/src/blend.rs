@@ -32,6 +32,23 @@ parts!(
     PersonRobe, PersonHead, PersonHair,
     // Critters.
     WispFlame, HopperBody, GrazerBody, GrazerHead, FlutterWing, CrawlerBody, CrawlerShell,
+    // Nightmare foes.
+    PacerTop, StalkerBody, StalkerHead, MimicBody, SentryTower, DrifterBell, DrifterFrill,
+    JesterBody, JesterHat, ToothBody, ToothFang, WeeperBody, WeeperHead, LullabyBox, LullabyKey,
+    MothBody, MothWing, MaskFace, MaskCloak, LeechBody,
+    // Props.
+    ColumnDrum, ColumnCap, StairSlab, BloomPetal, BloomHeart, TotemHead, TotemWing,
+    DoorFrame, DoorLeaf, Chair, Lamp, LampShade, ClockFace,
+    // The leviathan's fins and lure.
+    LevFin, LevLure,
+    // Hidden effects.
+    FxUmbrella, FxLantern, FxBicycle, FxCat, FxMushroom, FxFrog,
+    // The Gray Man.
+    GrayCoat, GrayHead, GrayHat,
+    // Rare sightings.
+    WhaleBody, WhaleTail, TrainCar, TinyHouse, BusStop, PaperBird,
+    // The basement.
+    MusicBox, MusicLid, Dancer, Plinth, Armchair,
 );
 
 const SRC: &str = include_str!("../assets/models/dreamscape.obj");

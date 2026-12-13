@@ -3,6 +3,7 @@
 //! spiral stairs, broken columns). Every recipe is a few draw calls so whole
 //! dreams stay light enough for the web build.
 
+use crate::blend::Part::*;
 use crate::gfx::*;
 use dust_engine::glam::Vec3;
 use dust_engine::glow;
@@ -62,11 +63,12 @@ impl<'a> Kit<'a> {
             let ww = w * (1.0 - fi * 0.13) * (0.8 + 0.4 * k);
             let yaw = t * (0.15 + 0.1 * fi) * if i % 2 == 0 { 1.0 } else { -1.0 } + k * 6.0;
             let c = lerp3(col, acc, fi / n as f32 * 0.6);
-            let m = [Mesh::Gem, Mesh::Cube, Mesh::Octahedron, Mesh::Cylinder][((k * 4.0) as usize + i) % 4];
+            // Carved faces (sculpted in Blender) stacked with plainer shapes between them,
+            // each one turned to look somewhere else.
+            let m = [Mesh::Blend(TotemHead), Mesh::Gem, Mesh::Blend(TotemWing), Mesh::Blend(TotemHead), Mesh::Octahedron][((k * 5.0) as usize + i) % 5];
             let s = match m {
-                Mesh::Cube => Vec3::new(ww * 0.75, step * 0.7, ww * 0.75),
-                Mesh::Cylinder => Vec3::new(ww, step * 0.5, ww),
-                _ => Vec3::new(ww, step * 0.95, ww),
+                Mesh::Blend(_) => Vec3::new(ww * 1.05, step * 1.1, ww * 1.05),
+                _ => Vec3::new(ww * 0.8, step * 0.9, ww * 0.8),
             };
             self.d(m, at + Vec3::Y * (y + 0.12 * (t * 0.9 + fi).sin()), s, yaw, 0.0, (k - 0.5) * 0.3, &Look::flat(c));
             if i % 2 == 1 {
@@ -95,7 +97,7 @@ impl<'a> Kit<'a> {
             let fi = i as f32;
             let a = fi * 0.6 + t * 0.1;
             let p = at + Vec3::new(a.cos() * r, h * fi / n as f32 + 0.05 * (t + fi).sin(), a.sin() * r);
-            self.d(Mesh::Cube, p, Vec3::new(r * 0.9, 0.14, 0.5), -a, 0.0, 0.0, &Look::flat(lerp3(col, acc, fi / n as f32 * 0.4)));
+            self.d(Mesh::Blend(StairSlab), p, Vec3::new(r * 0.9, 0.42, 0.6), -a, 0.0, 0.06 * (t * 0.6 + fi).sin(), &Look::flat(lerp3(col, acc, fi / n as f32 * 0.4)));
         }
         self.d(Mesh::Helix, at + Vec3::Y * h * 0.5, Vec3::new(r * 0.7, h, r * 0.7), t * 0.3, 0.0, 0.0, &Look::glow(acc, 0.8));
     }
@@ -109,7 +111,9 @@ impl<'a> Kit<'a> {
             let k = rnd(seed, fi);
             let y = seg * (fi + 0.5) + fi * 0.18 + 0.1 * (t * 0.7 + fi * 1.7).sin() * fi;
             let off = Vec3::new((k - 0.5) * 0.15 * fi, 0.0, (rnd(seed, fi + 5.0) - 0.5) * 0.15 * fi);
-            self.d(Mesh::Cylinder, at + off + Vec3::Y * y, Vec3::new(r * 2.0, seg * 0.82, r * 2.0), k * 6.0 + t * 0.05 * fi, (k - 0.5) * 0.12 * fi, 0.0, &Look::flat(col));
+            // Fluted, chipped drums sculpted in Blender, the top one a scrolled capital.
+            let m = if i == n - 1 { Mesh::Blend(ColumnCap) } else { Mesh::Blend(ColumnDrum) };
+            self.d(m, at + off + Vec3::Y * y, Vec3::new(r * 2.0, seg * 0.82, r * 2.0), k * 6.0 + t * 0.05 * fi, (k - 0.5) * 0.12 * fi, 0.0, &Look::flat(col));
         }
         self.d(Mesh::Torus, at + Vec3::Y * h * 0.62, Vec3::new(r * 4.0, r * 4.0, 0.12), t * 0.4, FRAC_PI_2 + 0.25 * (t * 0.5).sin(), 0.0, &Look::glow(acc, 0.9));
         self.d(Mesh::Gem, at + Vec3::Y * (h + 0.9 + 0.15 * (t * 1.3).sin()), Vec3::splat(r * 1.1), t * 0.8, 0.0, 0.0, &Look::glow(acc, 1.2));
@@ -121,15 +125,16 @@ impl<'a> Kit<'a> {
         self.d(inner, at, Vec3::splat(s * 0.55), -t * 0.9, t * 0.5, 0.0, inner_look);
     }
 
-    /// Flower-like bloom: petals of stretched spheres round a spiked heart.
+    /// Flower-like bloom: curled petals (sculpted in Blender) that open and close round a
+    /// fuzzy heart of stamens.
     pub fn bloom(&self, at: Vec3, s: f32, n: usize, t: f32, petal: [f32; 3], heart: [f32; 3]) {
         for i in 0..n {
             let a = i as f32 / n as f32 * TAU + t * 0.2;
-            let open = 0.9 + 0.2 * (t * 1.5 + i as f32).sin();
-            let o = Vec3::new(a.cos(), 0.35, a.sin()) * s * 0.55;
-            self.d(Mesh::Sphere, at + o, Vec3::new(s * 0.22, s * 0.08, s * 0.5 * open), -a + FRAC_PI_2, -0.5, 0.0, &Look::glow(petal, 0.5));
+            let open = 0.5 + 0.25 * (t * 1.5 + i as f32).sin();
+            let o = Vec3::new(a.cos(), 0.0, a.sin()) * s * 0.12 + Vec3::Y * s * 0.15;
+            self.d(Mesh::Blend(BloomPetal), at + o, Vec3::splat(s * 0.62), a.cos().atan2(a.sin()), -open, 0.0, &Look::glow(petal, 0.5));
         }
-        self.d(Mesh::Spiky, at + Vec3::Y * s * 0.25, Vec3::splat(s * 0.45), t, 0.0, 0.0, &Look::glow(heart, 1.4));
+        self.d(Mesh::Blend(BloomHeart), at + Vec3::Y * s * 0.2, Vec3::splat(s * 0.8), t * 0.5, 0.0, 0.0, &Look::glow(heart, 1.4));
     }
 }
 

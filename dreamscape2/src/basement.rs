@@ -9,6 +9,7 @@
 //! takes you down and back up.
 
 use crate::dream::{Cell, Dream, Grid, Pos, Theme, ALL_THEMES, CELL};
+use crate::blend::Part;
 use crate::gfx::Mesh;
 use crate::lore::{self, Lore};
 use crate::place::{self, PlaceProp};
@@ -422,6 +423,14 @@ fn scale(a: [f32; 3], k: f32) -> [f32; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
 }
 
+/// A floor lamp whose stem has gone soft, its shade drooping, and the light it gives.
+fn lamp(f: &mut Furniture, at: Vec3, light: [f32; 3], reach: f32) {
+    f.items.push(item(Mesh::Blend(Part::Lamp), at, Vec3::ONE, [0.18, 0.14, 0.14], 0.0));
+    let top = at + Vec3::new(0.42, 2.78, 0.0);
+    f.items.push(item(Mesh::Blend(Part::LampShade), top, Vec3::splat(1.2), light, 0.9));
+    f.lights.push((top - Vec3::Y * 0.3, reach, light));
+}
+
 /// What shape a note's object is, drawn small and floating on its plinth.
 pub fn object_shape(object: &str) -> (Mesh, Vec3, f32) {
     let o = object;
@@ -482,9 +491,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.1, c.z), Vec3::new(4.6, 0.08, 4.6), [0.6, 0.3, 0.22], 0.15));
             for z in [c.z - 7.5, c.z + 7.5] {
                 let at = Vec3::new(c.x + 1.0, 0.0, z);
-                f.items.push(item(Mesh::Cylinder, at + Vec3::Y * 1.3, Vec3::new(0.1, 2.6, 0.1), [0.18, 0.14, 0.14], 0.0));
-                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.7, 0.6, 0.7), light, 0.9));
-                f.lights.push((at + Vec3::Y * 2.8, 11.0, light));
+                lamp(&mut f, at, light, 11.0);
             }
             // The stairs up: a doorway of light in the west wall.
             let door = Vec3::new(4.15, 0.0, SPINE as f32 * CELL + CELL * 0.5);
@@ -502,11 +509,17 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             f.place.push((PlaceProp { cell: (12, 21), motif: info.motifs[1], yaw: pi }, 0.35));
             // The ledger: how much of you is down here.
             let at = Vec3::new(c.x + 6.5, 0.0, c.z);
-            f.items.push(item(Mesh::Cylinder, at + Vec3::Y * 0.6, Vec3::new(0.6, 1.2, 0.6), [0.3, 0.22, 0.2], 0.0));
+            f.items.push(item(Mesh::Blend(Part::Plinth), at, Vec3::new(0.5, 1.33, 0.5), [0.3, 0.22, 0.2], 0.0));
             let mut book = item(Mesh::Cube, at + Vec3::Y * 1.4, Vec3::new(0.9, 0.08, 0.65), [1.0, 0.92, 0.75], 0.5);
             book.pitch = -0.35;
             f.items.push(book);
             f.lights.push((at + Vec3::Y * 2.0, 6.0, WARM));
+            // Two armchairs on the rug, turned toward each other as if for a talk.
+            for (dz, yaw) in [(-2.6f32, 0.25f32), (2.6, pi - 0.25)] {
+                let mut chair = item(Mesh::Blend(Part::Armchair), Vec3::new(c.x + 1.5, 0.1, c.z + dz), Vec3::splat(1.35), [0.5, 0.24, 0.2], 0.1);
+                chair.yaw = yaw;
+                f.items.push(chair);
+            }
             f.pins.push(Pin { kind: PinKind::Ledger, at: at + Vec3::new(-1.4, 0.0, 0.0), label: "the ledger".into(), sub: format!("{} of {} rooms · {} dreamers", plan.own.len(), OWN_ROOMS, plan.dreamers.len()) });
             // Each collected dreamer's alcove: a plinth, a card, a small light in their weight's colour.
             for al in &layout.alcoves {
@@ -514,7 +527,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
                 let col = weight_colour(dr.weight);
                 let cx = (al.x0 + al.x1 + 1) as f32 * CELL * 0.5;
                 let (zc, back, face) = if al.north { ((al.z0) as f32 * CELL + 1.6, al.z0 as f32 * CELL + 0.1, 0.0) } else { ((al.z1 + 1) as f32 * CELL - 1.6, (al.z1 + 1) as f32 * CELL - 0.1, pi) };
-                f.items.push(item(Mesh::Cylinder, Vec3::new(cx, 0.45, zc), Vec3::new(0.9, 0.9, 0.9), [0.3, 0.22, 0.22], 0.0));
+                f.items.push(item(Mesh::Blend(Part::Plinth), Vec3::new(cx, 0.0, zc), Vec3::splat(0.75), [0.3, 0.22, 0.22], 0.0));
                 let mut gem = item(Mesh::Gem, Vec3::new(cx, 1.55, zc), Vec3::splat(0.7), col, 1.1);
                 gem.bob = 0.12;
                 gem.spin = 0.8;
@@ -540,9 +553,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             f.lights.push((c + Vec3::Y * 4.5, 14.0, light));
             for (sx, sz) in [(-1.0, -1.0), (1.0, 1.0)] {
                 let at = c + Vec3::new(sx * (w * 0.5 - 1.6), 0.0, sz * (d * 0.5 - 1.6));
-                f.items.push(item(Mesh::Cylinder, at + Vec3::Y * 1.3, Vec3::new(0.1, 2.6, 0.1), [0.18, 0.14, 0.14], 0.0));
-                f.items.push(item(Mesh::Sphere, at + Vec3::Y * 2.8, Vec3::new(0.65, 0.55, 0.65), light, 0.9));
-                f.lights.push((at + Vec3::Y * 2.8, 9.0, light));
+                lamp(&mut f, at, light, 9.0);
             }
             f.place.push((PlaceProp { cell: (r.x0 + 4, r.z0 + 1), motif: info.motifs[(a as usize) % 3], yaw: 0.0 }, place::coherence(a as usize)));
             f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.03, Vec3::new(8.0, 0.06, 8.0), mixc(light, [0.25, 0.18, 0.2], 0.78), 0.1));
@@ -580,7 +591,7 @@ f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.04, Vec3::new((w.min(d)) * 0.6
             f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.06, Vec3::new((w.min(d)) * 0.62, 0.1, (w.min(d)) * 0.62), scale(mixc(spec.floor, [0.45, 0.25, 0.2], 0.65), 0.7), 0.05));
             // The object, floating over a plinth.
             let (mesh, size, pitch) = object_shape(note.object);
-            f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.45, Vec3::new(1.2, 0.9, 1.2), [0.28, 0.2, 0.2], 0.0));
+            f.items.push(item(Mesh::Blend(Part::Plinth), c, Vec3::ONE, [0.28, 0.2, 0.2], 0.0));
             f.items.push(item(Mesh::Torus, c + Vec3::Y * 0.92, Vec3::new(1.35, 1.35, 0.1), acc, 0.9));
             let mut obj = item(mesh, c + Vec3::Y * 2.3, size * 1.5, mixc(acc, [1.0, 0.96, 0.88], 0.35), 0.9);
             obj.pitch = pitch;
@@ -625,9 +636,12 @@ f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.04, Vec3::new((w.min(d)) * 0.6
             }
             // A lamp in the corner by the door.
             let lamp = Vec3::new(r.x0 as f32 * CELL + 1.4, 0.0, r.z1 as f32 * CELL + 0.2);
-            f.items.push(item(Mesh::Cylinder, lamp + Vec3::Y * 1.2, Vec3::new(0.09, 2.4, 0.09), [0.18, 0.14, 0.14], 0.0));
-            f.items.push(item(Mesh::Sphere, lamp + Vec3::Y * 2.5, Vec3::new(0.6, 0.5, 0.6), light, 0.9));
-            f.lights.push((lamp + Vec3::Y * 2.5, 8.0, light));
+            self::lamp(&mut f, lamp, light, 8.0);
+            // A squashy armchair beside it, turned to the thing on the plinth.
+            let seat = lamp + Vec3::new(1.6, 0.0, -1.4);
+            let mut chair = item(Mesh::Blend(Part::Armchair), seat, Vec3::splat(1.3), mixc(acc, [0.35, 0.22, 0.2], 0.6), 0.08);
+            chair.yaw = yaw_to(seat, c);
+            f.items.push(chair);
             // The note, pinned to the far wall, readable again.
             let (pos, size, face, stand) = match r.pin_side {
                 Side::N => (Vec3::new(c.x, 1.9, r.z0 as f32 * CELL + 0.12), Vec3::new(1.5, 1.9, 0.06), 0.0, Vec3::new(c.x, 0.0, r.z0 as f32 * CELL + 2.6)),

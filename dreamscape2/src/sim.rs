@@ -484,6 +484,8 @@ pub struct Sim {
     /// The dreamer ran out of lucidity and is waking up.
     pub woke: bool,
     pub freeze: f32,
+    /// Debug close-ups: foes stand where they were put.
+    pub hold_foes: bool,
     pub call: f32,
     pub time_limit: Option<f32>,
     pub loop_t: f32,
@@ -694,7 +696,7 @@ impl Sim {
         let mut s = Sim {
             mods, p, foes, boss, t: 0.0, shard_taken: false, pad_cd: 0.0, shard_pos, sigils_taken: vec![false; sigil_n],
             tiles: vec![-1.0; n], exempt, motes: vec![], trail: VecDeque::new(), events: vec![], stats: DreamStats::default(),
-            reached: false, woke: false, freeze: 0.0, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
+            reached: false, woke: false, freeze: 0.0, hold_foes: false, call: 0.0, time_limit: limit, loop_t: 0.0, field: vec![], field_cell: (usize::MAX, 0),
             field_age: 9.0, portal_was_open: false, rng, stutter: 0.0, last_view: Vec2::new(0.0, -1.0), idle_t: 0.0, reading: false, tears: vec![], slow_t: 0.0, veil_t: 0.0, haste_t: 0.0, echo_t: 0.0, decoy_t: 0.0, anchor: None,
             pieces_taken: vec![false; dream.pieces.len()], caches_open: vec![false; dream.caches.len()], tokens_taken: vec![false; dream.tokens.len()], wish_done: false,
             visited: vec![false; dream.districts.len()], district: None, checkpoint: start, seen: vec![false; n], seen_t: 9.0, seen_floor: 0,
@@ -2693,6 +2695,12 @@ impl Sim {
     }
 
     fn update_foes(&mut self, dt: f32) {
+        if self.hold_foes {
+            for f in self.foes.iter_mut() {
+                f.t += dt;
+            }
+            return;
+        }
         let frozen_all = self.freeze > 0.0;
         let diff = self.mods.foe_speed * (1.0 + 0.3 * self.fray()) * if self.slow_t > 0.0 { 0.5 } else { 1.0 };
         let ppos = self.p.pos;
@@ -3706,6 +3714,16 @@ fn make_foe(s: Spawn, elite: Elite) -> Foe {
         stagger: 0.0, alert: 0.0, moving: false, seen: false, elite, dead: false, unravel: 0.0, calm: 0.0, cool: 0.0, face: 0.0, beam: s.phase,
         st: 0, stt: 0.0, aim: 0.0, dir: Vec2::new(0.0, 1.0),
     }
+}
+
+/// A foe stood at `at` facing +Z, for debug close-ups.
+pub fn debug_foe(kind: FoeKind, at: Vec3) -> Foe {
+    let s = Spawn { kind, plane: 0, cell: (0, 0), to: (0, 0), phase: at.x };
+    let mut f = make_foe(s, Elite::None);
+    f.pos = at;
+    f.home = at;
+    f.to = at;
+    f
 }
 
 /// Moths come four to a flock; everything else comes alone.

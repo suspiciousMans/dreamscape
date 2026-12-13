@@ -423,6 +423,12 @@ pub enum Prop {
     RingGate,
 }
 
+/// Every prop, for debug close-ups (`DREAMSCAPE_PROPS`).
+pub const ALL_PROPS: [Prop; 22] = [
+    Prop::Pillar, Prop::Orb, Prop::Spire, Prop::Crystal, Prop::Mushroom, Prop::Doorway, Prop::Clock, Prop::Book, Prop::Hoop, Prop::Desk, Prop::Partition,
+    Prop::Tree, Prop::Hedge, Prop::Machine, Prop::Pipe, Prop::Bench, Prop::Lamp, Prop::Bookshelf, Prop::CloudPuff, Prop::Moon, Prop::FloatingStairs, Prop::RingGate,
+];
+
 #[derive(Clone, Copy, Debug)]
 pub struct Mood {
     /// Breathing walls (0..1).
