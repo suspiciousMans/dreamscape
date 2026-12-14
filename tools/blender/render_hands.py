@@ -44,7 +44,7 @@ def finger(m, base, ang, lens, rs, curl, side_lean):
     return p
 
 
-def build_hand(fingers, t, wriggle):
+def build_hand(fingers, t, wriggle, curl=0.0, point=False, thumb_in=0.0, spread=1.0):
     """A right hand: x to its thumb side, y up the fingers, palm towards +z."""
     m = bm.Meta(res=0.0018)
     m.ell((0.0, 0.05, 0.0), (0.044, 0.05, 0.015))  # palm
@@ -65,17 +65,18 @@ def build_hand(fingers, t, wriggle):
         rs = (r0, r0 * 0.88, r0 * 0.78)
         if n == 4 and i == 0:
             rs = tuple(r * 0.86 for r in rs)
-        fan = (s - 0.5) * 0.55
+        fan = (s - 0.5) * 0.55 * spread
         wob = wriggle * math.sin(t * math.tau + i * 1.9)
-        curl = [0.1 + 0.14 * max(0.0, wob), 0.08 + 0.16 * max(0.0, wob), 0.06]
+        c = 0.0 if point and i == n - 1 else curl
+        curl_j = [0.1 + 0.14 * max(0.0, wob) + c * 1.25, 0.08 + 0.16 * max(0.0, wob) + c * 1.45, 0.06 + c * 1.0]
         lean = wriggle * 0.03 * math.cos(t * math.tau + i)
-        finger(m, (x, 0.093, 0.0), fan + wob * 0.07, lens[i], rs, curl, lean)
+        finger(m, (x, 0.093, 0.0), (fan + wob * 0.07) * (1.0 - 0.6 * min(c, 1.0)), lens[i], rs, curl_j, lean)
     # Thumb: from the heel, out to the side, curling slightly across.
     tw = wriggle * math.sin(t * math.tau + 4.0)
     a = Vector((0.036, 0.022, 0.006))
     b = a + Vector((0.026, 0.026, 0.008))
-    c = b + Vector((0.016 + 0.004 * tw, 0.024, 0.006))
-    d = c + Vector((0.008, 0.02, 0.004))
+    c = b + Vector((0.016 + 0.004 * tw - 0.036 * thumb_in, 0.024 - 0.006 * thumb_in, 0.006 + 0.016 * thumb_in))
+    d = c + Vector((0.008 - 0.03 * thumb_in, 0.02 - 0.012 * thumb_in, 0.004 + 0.008 * thumb_in))
     m.cap(a, b, 0.0125)
     m.cap(b, c, 0.0105)
     m.cap(c, d, 0.0092)
@@ -140,7 +141,9 @@ def lumpy(o, amp=0.0006, freq=70.0):
     bm.deform(o, f)
 
 
-def light(kind, loc, energy, color, size=0.05):
+def light(kind, loc, energy, color, size=0.05, back=False):
+    if back:
+        loc = (-loc[0], loc[1], -loc[2])
     d = bpy.data.lights.new(kind + "l", kind)
     d.energy = energy
     d.color = color
@@ -152,9 +155,9 @@ def light(kind, loc, energy, color, size=0.05):
     o.rotation_euler = (Vector((0, 0.06, 0)) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
 
 
-def render(fingers, t, wriggle, path):
+def render(fingers, t, wriggle, path, back=False, **pose):
     bm.reset()
-    hand, sleeve = build_hand(fingers, t, wriggle)
+    hand, sleeve = build_hand(fingers, t, wriggle, **pose)
     for o in (hand, sleeve):
         bpy.ops.object.select_all(action="DESELECT")
         o.select_set(True)
@@ -169,11 +172,15 @@ def render(fingers, t, wriggle, path):
     cam.data.type = "ORTHO"
     cam.data.ortho_scale = 0.27
     cam.location = (0.006, 0.07, 0.5)
+    if back:
+        # Seen from behind, as you hold your hand out in front of you: knuckles towards your eyes.
+        cam.location = (-0.006, -0.06, -0.48)
+        cam.rotation_euler = (Vector((-0.006, 0.07, 0.0)) - Vector(cam.location)).to_track_quat("-Z", "Y").to_euler()
     sc.collection.objects.link(cam)
     sc.camera = cam
-    light("AREA", (-0.25, 0.35, 0.35), 2.0, (1.0, 0.9, 0.78), 0.08)  # warm key, upper left
-    light("AREA", (0.3, -0.1, 0.25), 0.25, (0.55, 0.6, 1.0), 0.3)  # cool fill from low right
-    light("AREA", (0.05, 0.3, -0.25), 1.8, (0.75, 0.7, 1.0), 0.1)  # rim from behind
+    light("AREA", (-0.25, 0.35, 0.35), 2.0, (1.0, 0.9, 0.78), 0.08, back)  # warm key, upper left
+    light("AREA", (0.3, -0.1, 0.25), 0.25, (0.55, 0.6, 1.0), 0.3, back)  # cool fill from low right
+    light("AREA", (0.05, 0.3, -0.25), 1.8, (0.75, 0.7, 1.0), 0.1, back)  # rim from behind
     sc.world = bpy.data.worlds.new("w")
     sc.world.use_nodes = True
     sc.world.node_tree.nodes["Background"].inputs[0].default_value = (0.02, 0.018, 0.03, 1)
@@ -245,11 +252,22 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     tmp = "/tmp/hand_renders"
     os.makedirs(tmp, exist_ok=True)
-    jobs = [(6, i / 4.0, 1.0, f"six_{i}") for i in range(4)] + [(5, i / 2.0, 0.12, f"five_{i}") for i in range(2)]
+    jobs = [(6, i / 4.0, 1.0, f"six_{i}", {}) for i in range(4)] + [(5, i / 2.0, 0.12, f"five_{i}", {}) for i in range(2)]
+    # Backs of the hand, for walking, striking, reaching and grabbing.
+    jobs += [
+        (5, 0.0, 0.0, "rest", dict(back=True, curl=0.3, spread=0.6)),
+        (5, 0.0, 0.0, "half", dict(back=True, curl=0.7, spread=0.4, thumb_in=0.4)),
+        (5, 0.0, 0.0, "fist", dict(back=True, curl=1.25, spread=0.2, thumb_in=1.0)),
+        (5, 0.0, 0.0, "open", dict(back=True, curl=0.0, spread=1.3)),
+        (5, 0.0, 0.0, "point", dict(back=True, curl=1.2, spread=0.3, thumb_in=0.9, point=True)),
+    ]
     raws, outs = [], []
-    for fingers, t, wr, name in jobs:
+    for fingers, t, wr, name, pose in jobs:
         raw = os.path.join(tmp, name + ".png")
-        render(fingers, t, wr, raw)
+        render(fingers, t, wr, raw, **pose)
+        if pose.get("back"):
+            # The camera's up is the arm, so turn the picture the right way round.
+            Image.open(raw).rotate(180).save(raw)
         raws.append(raw)
         outs.append(os.path.join(OUT, name + ".png"))
     pixelate(raws, outs)

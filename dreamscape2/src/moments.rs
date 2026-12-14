@@ -139,27 +139,29 @@ const HAND_PNGS: [&[u8]; 6] = [
 ];
 
 thread_local! {
-    static HAND_TEX: std::cell::RefCell<Option<[TextureHandle; 6]>> = const { std::cell::RefCell::new(None) };
+    static HAND_TEX: std::cell::RefCell<std::collections::HashMap<&'static str, Vec<TextureHandle>>> = std::cell::RefCell::new(Default::default());
 }
 
-/// The hand frames, uploaded on first use.
-fn hand_textures(p: &Painter) -> [(TextureId, Vec2); 6] {
+/// A set of hand pictures as textures (pixel-sharp), uploaded the first time `key` is asked for.
+pub fn load_hand_textures(p: &Painter, key: &'static str, pngs: &[&[u8]]) -> Vec<(TextureId, Vec2)> {
     HAND_TEX.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        let tex = cell.get_or_insert_with(|| {
-            HAND_PNGS.map(|png| {
-                let img = image::load_from_memory(png).expect("hand png").to_rgba8();
-                let size = [img.width() as usize, img.height() as usize];
-                let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-                p.ctx().load_texture("hand", ci, TextureOptions::NEAREST)
-            })
+        let mut map = cell.borrow_mut();
+        let tex = map.entry(key).or_insert_with(|| {
+            pngs.iter()
+                .map(|png| {
+                    let img = image::load_from_memory(png).expect("hand png").to_rgba8();
+                    let size = [img.width() as usize, img.height() as usize];
+                    let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                    p.ctx().load_texture(key, ci, TextureOptions::NEAREST)
+                })
+                .collect()
         });
-        std::array::from_fn(|i| (tex[i].id(), tex[i].size_vec2()))
+        tex.iter().map(|t| (t.id(), t.size_vec2())).collect()
     })
 }
 
-/// One photo hand, turned `roll` radians about the middle of its wrist edge.
-fn hand_quad(p: &Painter, tex: TextureId, wrist: Pos2, w: f32, h: f32, roll: f32, mirror: bool, tint: Color32) {
+/// One hand picture, its wrist edge at `wrist`, turned `roll` radians about the middle of its wrist edge.
+pub fn hand_quad(p: &Painter, tex: TextureId, wrist: Pos2, w: f32, h: f32, roll: f32, mirror: bool, tint: Color32) {
     let (s, c) = roll.sin_cos();
     let at = |x: f32, y: f32| Pos2::new(wrist.x + x * c - y * s, wrist.y + x * s + y * c);
     let mut mesh = Mesh::with_texture(tex);
@@ -185,7 +187,7 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     let dim = 0.35 * fall;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
     // Your hands, held up from the bottom of the screen: pixel art at a whole-number scale.
-    let texs = hand_textures(p);
+    let texs = load_hand_textures(p, "palms", &HAND_PNGS);
     let lift = rise * fall;
     let frame = if clear > 0.0 { 4 + ((t * 2.0) as usize % 2) } else { (t * 9.0) as usize % 4 };
     let (tex, size) = texs[frame];

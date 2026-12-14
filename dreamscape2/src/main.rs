@@ -31,6 +31,7 @@ mod meta;
 mod packs;
 mod pack_ui;
 mod moments;
+mod fphands;
 mod models;
 mod blend;
 mod pacts;
@@ -136,6 +137,8 @@ struct Dreamscape {
     menu_sim: Option<(Sim, usize)>,
     wall: f32,
     frame: u32,
+    /// Your hands at the bottom of the screen (fphands.rs).
+    fp: fphands::Hands,
     flash: f32,
     last_screen: Screen,
     bot: Bot,
@@ -163,7 +166,7 @@ impl Dreamscape {
         scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
-            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
+            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(),
             frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
         }
@@ -1714,7 +1717,15 @@ impl Game for Dreamscape {
                 // Debug: DREAMSCAPE_STRIKE=1 swings just before the shot, to see the flash.
                 let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
                 let talk = std::env::var("DREAMSCAPE_NPC_TALK").is_ok() && self.frame == 10;
-                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
+                let view = Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos());
+                if std::env::var("DREAMSCAPE_HANDS_DEMO").is_ok() {
+                    if self.frame == 395 {
+                        self.fp.poke_point();
+                    }
+                    fphands::demo_input(self.frame, view)
+                } else {
+                    Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view, ..Input::default() }
+                }
             } else {
                 let mut inp = self.game_input(ctx);
                 // Through your own eyes: the mouse (captured while you play), the right stick,
@@ -1752,6 +1763,9 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            if let Some(sim) = self.flow.sim.as_ref() {
+                self.fp.update(&inp, sim, dt);
+            }
             // Talking to someone, you turn to look at them.
             if let Some(at) = self.flow.sim.as_ref().and_then(|s| s.talk.as_ref().map(|tk| (s.p.pos, s.npcs[tk.npc].pos + Vec3::Y * 1.5))) {
                 if !bot {
@@ -2048,6 +2062,7 @@ impl Game for Dreamscape {
         self.fonts_ready = true;
         let flow = &self.flow;
         let wall = self.wall;
+        let fp = &self.fp;
         let vignette_k = settings.vignette;
         let out = es.run(size, |c| {
             if install {
@@ -2066,6 +2081,7 @@ impl Game for Dreamscape {
             match flow.screen {
                 Screen::Title => ui::draw_title(&p, &m, flow, wall),
                 Screen::Playing => {
+                    fp.draw(&p, &m, wall);
                     ui::draw_hud(&p, &m, flow, wall);
                     if let Some(sim) = flow.sim.as_ref() {
                         moments::draw_hands(&p, &m, &sim.p.lucid, wall);
@@ -2118,6 +2134,10 @@ impl Game for Dreamscape {
             self.keep_postcard(&px, size);
         }
 
+        // Debug: DREAMSCAPE_REC=dir also saves every frame before the shot, for a video.
+        if let (Some(dir), Some(_)) = (std::env::var("DREAMSCAPE_REC").ok(), &self.opts.shot) {
+            save_png(gl, size, &format!("{dir}/{:05}.png", self.frame))?;
+        }
         if let Some(path) = &self.opts.shot {
             if self.frame >= self.opts.shot_at {
                 save_png(gl, size, path)?;
