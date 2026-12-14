@@ -64,6 +64,15 @@ parts!(
     WallPanel, WallPanel2, WallColumn, WallCapstone, WallGumdrop, WallHouse, WallRoof, WallTwist,
     // Trees and plants.
     TreeTrunk, TreePad, TreeCrystal, TreeBlade, Reeds, Mushrooms,
+    // Other dreamers: shoulders, arms, hands, trade tools and the weights they carry.
+    PersonMantle, PersonArm, PersonHand,
+    PropLantern, PropLanternGlass, PropBook, PropTray, PropWrench, PropStems, PropBloom, PropSatchel,
+    PropHeadset, PropClipboard, PropBucket, PropViolin, PropBrush, PropBrushTip,
+    PropStone, PropStackBook, PropGlass, PropMoon, PropHeartHalf,
+    // The shadow you.
+    ShadowBody,
+    // Far sky pieces.
+    SkyCottage, SkyCottageRoof, SkyArch, SkySpire, BalloonToy, SkyLantern, SkyLanternFrame, SkySpirit,
 );
 
 const SRC: &str = include_str!("../assets/models/dreamscape.obj");

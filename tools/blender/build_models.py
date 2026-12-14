@@ -2695,6 +2695,374 @@ BATCH2 = {
 }
 
 
+# ---------------------------------------------------------------------------------
+# Other dreamers (meet.rs): shoulders, arms, hands, the tools of their trades and the
+# weights they carry. Props have their origin at the grip, +Z the way the person faces.
+# ---------------------------------------------------------------------------------
+
+
+def person_mantle():
+    # A shawl over the shoulders, unit sphere space (the game scales it like the old
+    # sphere): a soft collar, folds falling front and back.
+    prof = [(0.5, 0.0), (0.48, 0.12), (0.4, 0.22), (0.3, 0.38), (0.1, 0.48), (-0.15, 0.5), (-0.35, 0.47), (-0.5, 0.42)]
+    def shape(th, y, r, u):
+        fold = 0.03 * math.sin(th * 9) * smoothstep(0.0, -0.4, y)
+        hem = -0.06 * (0.5 + 0.5 * math.cos(th * 2)) if u > 0.95 else 0.0
+        return r + fold, y + hem, 0.0
+    o = lathe(prof, 28, shape, cap_bottom=False)
+    collar = tube_ring(0.16, 0.06, 0.47, 6, 16)
+    return join(o, collar), 360, 40
+
+
+def person_arm():
+    # A sleeved arm, unit like a limb cylinder (y -0.5 at the shoulder to 0.5 at the wrist,
+    # radius 0.5): a puffed upper sleeve, an elbow crease, a flared cuff.
+    prof = [(-0.5, 0.0), (-0.5, 0.42), (-0.3, 0.5), (-0.05, 0.42), (0.02, 0.36), (0.1, 0.4), (0.35, 0.45), (0.46, 0.6), (0.5, 0.62), (0.5, 0.0)]
+    o = lathe([(y, r) for y, r in reversed(prof)], 10, lambda th, y, r, u: (r * (1 + 0.06 * math.sin(th * 5 + y * 6)), y, 0.0))
+    return o, 220, 40
+
+
+def person_hand():
+    # A relaxed hand, about a fist's size (unit 1 = the old 0.17 sphere): a mitten-like
+    # palm, curled fingers, a thumb.
+    m = Meta(res=0.05)
+    m.ell((0, 0.05, 0), (0.32, 0.38, 0.2))
+    for k, x in enumerate((-0.2, -0.07, 0.07, 0.2)):
+        m.cap((x, 0.35, 0.02), (x * 1.05, 0.6, 0.15), 0.09)
+        m.cap((x * 1.05, 0.6, 0.15), (x * 1.05, 0.55, 0.3), 0.08)
+    m.cap((0.28, 0.0, 0.08), (0.42, 0.3, 0.2), 0.1)
+    o = m.mesh()
+    turned(o, rot_x(math.pi), (0, 0, 0))  # fingers hang down
+    return o, 260, 40
+
+
+def prop_lantern():
+    # A hand lantern: a ring handle, a pierced cap, four posts and a base; glass is PropLanternGlass.
+    handle = tube_ring(0.06, 0.012, 0.0, 5, 14)
+    turned(handle, rot_z(math.pi / 2), (0, 0.0, 0))
+    cap = lathe([(-0.05, 0.0), (-0.07, 0.06), (-0.11, 0.13), (-0.13, 0.13), (-0.13, 0.0)], 8)
+    posts = [rod((math.sin(a) * 0.1, -0.13, math.cos(a) * 0.1), (math.sin(a) * 0.1, -0.4, math.cos(a) * 0.1), 0.012, 4) for a in (0.785, 2.356, 3.927, 5.498)]
+    base = lathe([(-0.4, 0.13), (-0.43, 0.13), (-0.45, 0.1), (-0.45, 0.0)], 8)
+    return join(handle, cap, *posts, base), 260, 30
+
+
+def prop_lantern_glass():
+    g = lathe([(-0.13, 0.0), (-0.14, 0.08), (-0.27, 0.11), (-0.39, 0.08), (-0.4, 0.0)], 8)
+    return g, 60, 30
+
+
+def prop_book():
+    # An open book held flat in one hand, its pages fanned a little.
+    cover = box((0, 0.0, 0.1), (0.2, 0.012, 0.15), 0.006)
+    deform(cover, lambda p: Vector((p.x, p.y - 0.12 * p.x * p.x + 0.0, p.z)))
+    pages = []
+    for sd in (-1, 1):
+        pg = box((sd * 0.09, 0.025, 0.1), (0.085, 0.015, 0.14), 0.004)
+        deform(pg, lambda p, sd=sd: Vector((p.x, p.y + 0.05 * (1 - (abs(p.x) - 0.09) ** 2 / 0.008) * 0.3, p.z)))
+        pages.append(pg)
+    ribbon = box((0.02, 0.0, -0.08), (0.006, 0.001, 0.06))
+    return join(cover, *pages, ribbon), 140, 30
+
+
+def prop_tray():
+    # A round tray with a raised lip, a teapot and a cup on it.
+    tray = lathe([(0.03, 0.0), (0.03, 0.34), (0.06, 0.36), (0.05, 0.37), (0.0, 0.35), (0.0, 0.0)], 20)
+    pot = lathe([(0.32, 0.0), (0.3, 0.03), (0.26, 0.05), (0.22, 0.1), (0.14, 0.12), (0.06, 0.08), (0.03, 0.0)], 12)
+    spout = sweep([(0.1, 0.1, 0.0), (0.18, 0.15, 0.0), (0.22, 0.22, 0.0)], lambda u: 0.022 - 0.01 * u, 5)
+    handle = tube_ring(0.05, 0.01, 0.0, 4, 10)
+    turned(handle, rot_x(math.pi / 2), (-0.13, 0.17, 0))
+    teapot = join(pot, spout, handle)
+    turned(teapot, None, (-0.08, 0.0, 0.05))
+    cup = lathe([(0.12, 0.045), (0.04, 0.035), (0.03, 0.02), (0.03, 0.0)], 10, cap_top=False)
+    turned(cup, None, (0.18, 0, -0.1))
+    return join(tray, teapot, cup), 300, 35
+
+
+def prop_wrench():
+    # A big adjustable spanner, held at the middle: handle down, jaws up.
+    handle = box((0, -0.05, 0), (0.025, 0.3, 0.012), 0.008)
+    head = slab([(-0.08, 0.22), (0.07, 0.22), (0.09, 0.3), (0.04, 0.38), (0.02, 0.32), (-0.02, 0.32), (-0.04, 0.38), (-0.09, 0.3)], 0.03)
+    eye = Meta(res=0.012).ball((0, -0.32, 0), 0.035).mesh()
+    knurl = sweep([(0, 0.2, 0.02), (0, 0.2, -0.02)], lambda u: 0.018, 8)
+    return join(handle, head, eye, knurl), 140, 30
+
+
+def prop_stems():
+    # Three flower stems with leaves, bunched in the hand; the blooms are PropBloom.
+    parts = []
+    for k in range(3):
+        o = (k - 1) * 0.1
+        parts.append(sweep([(0, -0.08, 0), (o * 0.5, 0.25, 0.01), (o * 2.0, 0.5, 0.0)], lambda u: 0.012, 4))
+        leaf = slab([(0.0, 0.0), (0.06, 0.04), (0.1, 0.0), (0.06, -0.02)], 0.006)
+        turned(leaf, rot_z(0.4 * (1 if k % 2 else -1)), (o * 0.8, 0.22 + k * 0.03, 0.0))
+        parts.append(leaf)
+    wrap = lathe([(0.08, 0.07), (0.0, 0.05), (-0.1, 0.03), (-0.12, 0.0)], 8, cap_top=False)
+    return join(*parts, wrap), 160, 30
+
+
+def prop_bloom():
+    # One bloom, centred: five round petals round a domed heart.
+    parts = [Meta(res=0.02).ell((0, 0.02, 0), (0.05, 0.035, 0.05)).mesh()]
+    for k in range(5):
+        a = k / 5 * TAU
+        p = Meta(res=0.02).ell((math.sin(a) * 0.07, 0.0, math.cos(a) * 0.07), (0.05, 0.015, 0.05)).mesh()
+        parts.append(p)
+    return join(*parts), 160, 40
+
+
+def prop_satchel():
+    # A leather satchel hanging at the hip: a flap with a buckle, a gusset, stitching.
+    body = box((0, 0, 0), (0.09, 0.2, 0.24), 0.04, segs=2)
+    flap = box((0.1, 0.08, 0), (0.012, 0.14, 0.235), 0.01)
+    deform(flap, lambda p: Vector((p.x + 0.04 * (0.2 - p.y) ** 2, p.y, p.z)))
+    buckle = box((0.115, -0.04, 0), (0.008, 0.035, 0.03), 0.004)
+    return join(body, flap, buckle), 160, 30
+
+
+def prop_headset():
+    # Headphones and a mic boom, sized for the person's head, origin at the head centre.
+    band = sweep([(math.sin(a) * 0.3, 0.05 + math.cos(a) * 0.3, 0) for a in [i / 12 * math.pi - math.pi / 2 for i in range(13)]], lambda u: 0.025, 6, tip=False, base=False)
+    cups = []
+    for sd in (-1, 1):
+        c = lathe([(0.04, 0.0), (0.04, 0.1), (0.02, 0.12), (-0.04, 0.12), (-0.04, 0.0)], 12)
+        turned(c, rot_z(math.pi / 2), (sd * 0.3, 0.0, 0))
+        cups.append(c)
+    boom = sweep([(-0.3, -0.02, 0.05), (-0.25, -0.12, 0.18), (-0.12, -0.14, 0.22)], lambda u: 0.012, 5)
+    return join(band, *cups, boom), 280, 30
+
+
+def prop_clipboard():
+    # A clipboard with a sheaf of paper and a sprung clip.
+    board = box((0, 0, 0), (0.17, 0.23, 0.008), 0.006)
+    paper = box((0, -0.02, 0.012), (0.15, 0.2, 0.003))
+    deform(paper, lambda p: Vector((p.x, p.y, p.z + (0.02 * (p.y + 0.2) ** 2 if p.x > 0.1 else 0.0))))
+    clip = box((0, 0.21, 0.02), (0.06, 0.025, 0.012), 0.006)
+    lines = [box((-0.02, 0.12 - k * 0.04, 0.016), (0.11 - 0.02 * (k % 3), 0.004, 0.001)) for k in range(7)]
+    return join(board, paper, clip, *lines), 160, 30
+
+
+def prop_bucket():
+    # A tin bucket hanging from a wire bail, a little dented, a rag over the rim.
+    body = lathe([(-0.15, 0.18), (-0.15, 0.16), (-0.45, 0.13), (-0.47, 0.13), (-0.47, 0.0)], 16, cap_top=False)
+    rims = [tube_ring(0.175, 0.012, -0.15, 4, 16), tube_ring(0.15, 0.008, -0.3, 4, 16)]
+    bail = sweep([(math.sin(a) * 0.18, -0.15 + math.cos(a) * 0.15, 0) for a in [i / 10 * math.pi - math.pi / 2 for i in range(11)]], lambda u: 0.008, 4, tip=False, base=False)
+    rag = box((0.12, -0.16, 0.04), (0.06, 0.01, 0.06), 0.005)
+    deform(rag, lambda p: Vector((p.x, p.y - 0.4 * max(0.0, p.x - 0.15), p.z)))
+    o = join(body, *rims, bail, rag)
+    deform(o, lambda p: p - Vector((0.012 * math.exp(-((p.z - 0.13) ** 2 + (p.y + 0.35) ** 2) * 80), 0, 0)))
+    return o, 300, 30
+
+
+def prop_violin():
+    # A fiddle held at the neck, body hanging below: waisted body, f-holes, scroll.
+    m = Meta(res=0.02)
+    m.ell((0, -0.25, 0), (0.12, 0.1, 0.035))
+    m.ell((0, -0.05, 0), (0.1, 0.08, 0.035))
+    for sd in (-1, 1):
+        m.ball((sd * 0.12, -0.15, 0), 0.05, neg=True)
+    body = m.mesh()
+    neck = box((0, 0.17, 0.01), (0.018, 0.17, 0.012), 0.006)
+    scroll = tube_ring(0.025, 0.012, 0.0, 4, 10)
+    turned(scroll, rot_z(math.pi / 2), (0, 0.36, 0.01))
+    bridge = box((0, -0.17, 0.04), (0.035, 0.012, 0.004))
+    return join(body, neck, scroll, bridge), 300, 35
+
+
+def prop_brush():
+    # A long paintbrush, the handle tapering to a tip; the bristles are PropBrushTip.
+    h = lathe([(0.45, 0.0), (0.44, 0.012), (0.2, 0.018), (-0.18, 0.012), (-0.2, 0.0)], 6)
+    ferrule = lathe([(0.52, 0.0), (0.52, 0.022), (0.44, 0.02), (0.44, 0.0)], 8)
+    return join(h, ferrule), 80, 30
+
+
+def prop_brush_tip():
+    return lathe([(0.0, 0.0), (0.0, 0.03), (0.06, 0.035), (0.14, 0.015), (0.18, 0.0)], 8), 50, 40
+
+
+def prop_stone():
+    # A worn stone, pierced for a cord (guilt).
+    m = Meta(res=0.03)
+    m.ell((0, 0, 0), (0.5, 0.38, 0.33))
+    m.ell((0.15, 0.12, 0.1), (0.25, 0.2, 0.2))
+    m.ball((0, 0.22, 0), 0.07, neg=True)
+    o = m.mesh()
+    lumps(o, 0.04, 4.0, 8.0)
+    return o, 200, 30
+
+
+def prop_stack_book():
+    # One book of a teetering stack (pressure): spine, boards, a page block.
+    o = box((0, 0, 0), (0.5, 0.5, 0.5), 0.05)
+    pages = box((0.04, 0, 0), (0.48, 0.38, 0.48))
+    for v in pages.data.vertices:
+        v.co.x += 0.03
+    return join(o, pages), 60, 30
+
+
+def prop_glass():
+    # A wine glass of light (loneliness), unit height: a bowl, a stem, a foot.
+    return lathe([(0.5, 0.0), (0.5, 0.28), (0.3, 0.26), (0.12, 0.12), (0.06, 0.03), (-0.4, 0.03), (-0.48, 0.2), (-0.5, 0.22), (-0.5, 0.0)], 14, cap_top=False), 120, 40
+
+
+def prop_moon():
+    # A thin crescent moon (insomnia), unit across, flat-sided.
+    pts = []
+    for i in range(17):
+        a = -math.pi / 2 + i / 16 * math.pi
+        pts.append((math.cos(a) * 0.5, math.sin(a) * 0.5))
+    for i in range(16, -1, -1):
+        a = -math.pi / 2 + i / 16 * math.pi
+        pts.append((math.cos(a) * 0.3 + 0.04, math.sin(a) * 0.42))
+    o = slab([(x - 0.15, y) for x, y in pts], 0.08, 0.02)
+    return o, 160, 30
+
+
+def prop_heart_half():
+    # The left half of a split heart-gem (heartbreak), faceted, a jagged break down x 0.
+    pts = [(0.0, -0.5), (-0.28, -0.15), (-0.45, 0.15), (-0.4, 0.38), (-0.22, 0.48), (-0.05, 0.38), (0.0, 0.3), (0.04, 0.15), (-0.03, 0.0), (0.04, -0.2)]
+    o = slab(pts, 0.25, 0.08)
+    return o, 80, 15
+
+
+# ---------------------------------------------------------------------------------
+# The shadow you: a hooded figure with smeared, trailing edges, no face. Origin at the
+# feet, about 1.9 m, facing +Z.
+# ---------------------------------------------------------------------------------
+
+
+def shadow_body():
+    prof = [(1.95, 0.0), (1.9, 0.12), (1.75, 0.2), (1.55, 0.22), (1.45, 0.17), (1.35, 0.26), (1.0, 0.32), (0.5, 0.4), (0.15, 0.47), (0.0, 0.5)]
+    def shape(th, y, r, u):
+        smear = 0.0
+        if y < 0.45:
+            smear = 0.12 * max(0.0, noise.noise(Vector((math.cos(th) * 3, math.sin(th) * 3, 0.0))) + 0.2)
+        hood = 0.05 if (y > 1.5 and math.cos(th) > 0.6) else 0.0
+        y2 = y - smear * (1.0 if y < 0.2 else 0.0) * 1.5
+        return r + smear * 0.4, y2, -hood
+    body = lathe(prof, 24, shape, cap_bottom=False)
+    # The face: a dark hollow in the hood.
+    face = Meta(res=0.03).ell((0, 1.62, 0.12), (0.13, 0.16, 0.06)).mesh()
+    arms = []
+    for sd in (-1, 1):
+        path = [(sd * 0.3, 1.38, 0.0), (sd * 0.4, 1.0, 0.08), (sd * 0.42, 0.65, 0.12), (sd * 0.4, 0.35, 0.1), (sd * 0.38, 0.12, 0.06)]
+        arms.append(sweep(path, lambda u: 0.09 * (1 - u) ** 1.4 + 0.008, 6))
+    o = join(body, face, *arms)
+    lumps(o, 0.02, 4.0, 3.0)
+    return o, 700, 40
+
+
+# ---------------------------------------------------------------------------------
+# Far sky pieces: silhouette first, very light. Origin at the centre, unit size.
+# ---------------------------------------------------------------------------------
+
+
+def sky_cottage():
+    # A cottage (drawn upside down in the sky): walls with windows, a door, a chimney, and
+    # the patch of garden it stood on with a fence and a tree.
+    walls = box((0, 0.0, 0), (0.5, 0.35, 0.4), 0.02)
+    wins = [box((x, 0.05, 0.41), (0.1, 0.1, 0.01)) for x in (-0.28, 0.28)] + [box((0, -0.12, 0.41), (0.09, 0.22, 0.01))]
+    chim = box((0.3, 0.6, -0.1), (0.07, 0.2, 0.07), 0.01)
+    ground = lathe([(-0.33, 0.0), (-0.33, 0.85), (-0.4, 0.8), (-0.55, 0.5), (-0.7, 0.0)], 10)
+    fence = [rod((math.sin(a) * 0.78, -0.33, math.cos(a) * 0.78), (math.sin(a) * 0.78, -0.18, math.cos(a) * 0.78), 0.015, 4) for a in [i / 14 * TAU for i in range(14)]]
+    tree = Meta(res=0.05).ball((-0.6, -0.05, 0.3), 0.18).cap((-0.6, -0.33, 0.3), (-0.6, -0.1, 0.3), 0.04).mesh()
+    return join(walls, *wins, chim, ground, *fence, tree), 400, 30
+
+
+def sky_cottage_roof():
+    o = slab([(-0.6, 0.35), (0.6, 0.35), (0.0, 0.8)], 0.95, 0.02)
+    deform(o, lambda p: Vector((p.x, p.y - 0.04 * math.sin(p.z * 3) ** 2, p.z)))
+    return o, 60, 30
+
+
+def sky_arch():
+    # A ruined arch: two worn piers and half a voussoir arc, a fallen block at its foot.
+    piers = [box((sx * 0.35, -0.2, 0), (0.1, 0.3, 0.1), 0.02) for sx in (-1, 1)]
+    arc = []
+    for i in range(6):
+        a = math.pi - i / 9 * math.pi
+        arc.append(box((math.cos(a) * 0.35, 0.1 + math.sin(a) * 0.32, 0), (0.08, 0.05, 0.1), 0.01, rot_z(a - math.pi / 2)))
+    fallen = box((0.15, -0.46, 0.25), (0.08, 0.05, 0.1), 0.01, rot_y(0.6))
+    o = join(*piers, *arc, fallen)
+    lumps(o, 0.012, 6.0, 5.0)
+    return o, 300, 30
+
+
+def sky_spire():
+    # A tall eroded rock needle, unit like a cone (y -0.5..0.5): ledges, a lean, a notch.
+    prof = [(0.5, 0.0), (0.38, 0.06), (0.3, 0.1), (0.22, 0.09), (0.1, 0.16), (-0.05, 0.2), (-0.25, 0.28), (-0.4, 0.4), (-0.5, 0.45), (-0.5, 0.0)]
+    o = lathe(prof, 10, lambda th, y, r, u: (r * (1 + 0.25 * noise.noise(Vector((math.cos(th) * 2, math.sin(th) * 2, y * 4)))), y, 0.06 * (y + 0.5) ** 2))
+    return o, 160, 25
+
+
+def balloon_toy():
+    # A toy balloon, unit: a teardrop with a tied knot and a highlight dimple.
+    prof = [(0.5, 0.0), (0.46, 0.22), (0.36, 0.38), (0.2, 0.45), (0.0, 0.42), (-0.2, 0.32), (-0.36, 0.15), (-0.42, 0.05), (-0.46, 0.04), (-0.5, 0.06), (-0.52, 0.0)]
+    return lathe(prof, 16), 220, 60
+
+
+def sky_lantern():
+    # A paper lantern, unit: a ribbed, bellied paper body (the glowing part).
+    prof = [(0.38, 0.0), (0.38, 0.18), (0.3, 0.38), (0.1, 0.48), (-0.1, 0.48), (-0.3, 0.38), (-0.38, 0.18), (-0.38, 0.0)]
+    o = lathe(prof, 20, lambda th, y, r, u: (r * (1 - 0.04 * (abs(math.sin(th * 6)) ** 8)), y + 0.015 * math.sin(th * 6) * 0, 0.0))
+    deform(o, lambda p: Vector((p.x, p.y + 0.01 * math.sin(p.y * 60), p.z)))
+    return o, 300, 60
+
+
+def sky_lantern_frame():
+    # Its dark caps, ribs and hanging cord and tassel.
+    caps = [lathe([(y0 + 0.06, 0.0), (y0 + 0.06, 0.22), (y0, 0.24), (y0, 0.0)], 12) for y0 in (0.36, -0.42)]
+    ribs = [tube_ring(0.5 * math.cos(math.asin(min(0.95, abs(y) / 0.5))) * 0.98 + 0.004, 0.008, y, 4, 20) for y in (-0.25, 0.0, 0.25)]
+    cord = rod((0, 0.42, 0), (0, 0.75, 0), 0.01)
+    tassel = lathe([(-0.42, 0.0), (-0.45, 0.03), (-0.7, 0.05), (-0.72, 0.0)], 8)
+    return join(*caps, *ribs, cord, tassel), 320, 30
+
+
+def sky_spirit():
+    # A drifting spirit, unit: a veiled body narrowing to a wisp, long sleeves hanging, a
+    # small mask of a face.
+    prof = [(0.5, 0.0), (0.46, 0.1), (0.36, 0.17), (0.2, 0.22), (0.0, 0.28), (-0.2, 0.3), (-0.35, 0.22), (-0.45, 0.1), (-0.5, 0.0)]
+    body = lathe(prof, 16, lambda th, y, r, u: (r * (1 + (0.15 * math.sin(th * 3 + y * 5) if y < -0.1 else 0.0)), y, 0.0))
+    deform(body, lambda p: Vector((p.x + 0.12 * min(0.0, p.y + 0.1) ** 2 * 3, p.y, p.z)))
+    sleeves = [sweep([(sd * 0.22, 0.15, 0.0), (sd * 0.34, -0.05, 0.05), (sd * 0.3, -0.3, 0.08)], lambda u: 0.05 + 0.05 * u, 6) for sd in (-1, 1)]
+    mask = Meta(res=0.02).ell((0, 0.32, 0.17), (0.07, 0.09, 0.03)).mesh()
+    return join(body, *sleeves, mask), 300, 40
+
+
+BATCH3 = {
+    "PersonMantle": person_mantle,
+    "PersonArm": person_arm,
+    "PersonHand": person_hand,
+    "PropLantern": prop_lantern,
+    "PropLanternGlass": prop_lantern_glass,
+    "PropBook": prop_book,
+    "PropTray": prop_tray,
+    "PropWrench": prop_wrench,
+    "PropStems": prop_stems,
+    "PropBloom": prop_bloom,
+    "PropSatchel": prop_satchel,
+    "PropHeadset": prop_headset,
+    "PropClipboard": prop_clipboard,
+    "PropBucket": prop_bucket,
+    "PropViolin": prop_violin,
+    "PropBrush": prop_brush,
+    "PropBrushTip": prop_brush_tip,
+    "PropStone": prop_stone,
+    "PropStackBook": prop_stack_book,
+    "PropGlass": prop_glass,
+    "PropMoon": prop_moon,
+    "PropHeartHalf": prop_heart_half,
+    "ShadowBody": shadow_body,
+    "SkyCottage": sky_cottage,
+    "SkyCottageRoof": sky_cottage_roof,
+    "SkyArch": sky_arch,
+    "SkySpire": sky_spire,
+    "BalloonToy": balloon_toy,
+    "SkyLantern": sky_lantern,
+    "SkyLanternFrame": sky_lantern_frame,
+    "SkySpirit": sky_spirit,
+}
+
+
 MORE = {
     # Foes.
     "PacerTop": pacer_top,
@@ -2802,6 +3170,7 @@ PARTS = {
     **_place_parts(),
     **FLOOR,
     **BATCH2,
+    **BATCH3,
 }
 
 
