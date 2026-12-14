@@ -1804,6 +1804,548 @@ def armchair():
     return join(o, *feet), 700, 35
 
 
+# ---------------------------------------------------------------------------------
+# Hard-surface helpers for the third batch: real objects, a little soft at the edges.
+# ---------------------------------------------------------------------------------
+
+
+def box(c, half, bevel=0.0, rot=None, segs=1):
+    """A box centred on `c` with half-extents `half`, its edges bevelled by `bevel`."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        v.co = Vector((v.co.x * half[0] * 2, v.co.y * half[1] * 2, v.co.z * half[2] * 2))
+    if bevel > 0:
+        bmesh.ops.bevel(bm, geom=list(bm.edges) + list(bm.verts), offset=min(bevel, min(half) * 0.9), segments=segs, affect="EDGES", profile=0.5)
+    o = from_bmesh(bm)
+    turned(o, rot, c)
+    return o
+
+
+def rod(a, b, r, sides=6):
+    """A plain round bar from a to b."""
+    return sweep([a, b], lambda u: r, sides)
+
+
+def sag(o, k, w=1.0):
+    """Remembered, not measured: tops droop a little and verticals lean."""
+    return deform(o, lambda p: p + Vector((k * 0.6 * p.y * p.y / max(w, 0.1), -k * 0.5 * (p.x / max(w, 0.1)) ** 2, 0)))
+
+
+# ---------------------------------------------------------------------------------
+# The recurring real place (place.rs). Each motif is split by tone so the game can colour
+# it: base (the place's colour), D dark, A accent, L light. Origin on the floor at the
+# motif's centre, facing +Z, metres. Sized to match the old primitive stacks.
+# ---------------------------------------------------------------------------------
+
+
+def pl_seats():
+    # Two bus seats: padded cushions and backs on a moulded shell, a grab pole beside them.
+    cush = []
+    for x in (-0.5, 0.5):
+        cush.append(box((x, 0.58, 0.02), (0.4, 0.08, 0.37), 0.06, segs=2))
+        b = box((x, 1.08, -0.36), (0.4, 0.42, 0.07), 0.06, rot_x(-0.12), segs=2)
+        cush.append(b)
+    base = join(*cush)
+    lumps(base, 0.012, 6.0, 1.0)
+    shell = []
+    for x in (-0.5, 0.5):
+        shell.append(box((x, 0.47, 0.0), (0.42, 0.04, 0.4), 0.02))
+        shell.append(box((x, 1.08, -0.45), (0.42, 0.46, 0.03), 0.02, rot_x(-0.12)))
+        shell.append(box((x, 0.22, 0.05), (0.06, 0.22, 0.06), 0.02))
+    shell.append(box((0, 0.03, 0.05), (0.95, 0.03, 0.12), 0.01))
+    dark = join(*shell)
+    acc = [rod((1.05, 0.0, 0.4), (1.05, 2.3, 0.4), 0.04, 8)]
+    for x in (-0.5, 0.5):
+        acc.append(sweep([(x - 0.2, 1.48, -0.5), (x - 0.18, 1.62, -0.48), (x + 0.18, 1.62, -0.48), (x + 0.2, 1.48, -0.5)], lambda u: 0.025, 6))
+    acc.append(box((1.05, 1.0, 0.4), (0.05, 0.05, 0.05), 0.02))
+    accent = join(*acc)
+    return {"": (base, 500), "D": (dark, 260), "A": (accent, 220)}
+
+
+def pl_sign():
+    # A bus-stop flag: a tapered post with a collar, a rounded panel with a timetable case,
+    # and a roundel on top.
+    post = join(sweep([(0, 0, 0), (0, 3.3, 0)], lambda u: 0.07 - 0.02 * u, 8), box((0, 0.06, 0), (0.14, 0.06, 0.14), 0.03), box((0, 2.45, 0), (0.1, 0.04, 0.1), 0.02))
+    case = box((0, 1.4, 0.07), (0.3, 0.4, 0.03), 0.02)
+    dark = join(post, case)
+    panel = box((0, 2.9, 0.0), (0.6, 0.42, 0.04), 0.08, segs=2)
+    base = join(panel, box((0, 1.4, 0.1), (0.26, 0.36, 0.01)))
+    rnd = lathe([(0.05, 0.0), (0.05, 0.38), (0.03, 0.44), (-0.03, 0.44), (-0.05, 0.38), (-0.05, 0.0)], 24)
+    turned(rnd, rot_x(math.pi / 2), (0, 3.62, 0))
+    bar = box((0, 3.62, 0), (0.5, 0.08, 0.07), 0.02)
+    light = join(rnd, bar)
+    return {"": (base, 200), "D": (dark, 240), "L": (light, 200)}
+
+
+def pl_machines():
+    # Two front-loading washers: rounded bodies, a control strip with dials, round doors.
+    bodies, darks, glass = [], [], []
+    for x in (-0.55, 0.55):
+        bodies.append(box((x, 0.82, 0.0), (0.46, 0.76, 0.44), 0.06, segs=2))
+        darks.append(box((x, 1.45, 0.45), (0.4, 0.08, 0.02), 0.01))
+        for dx in (-0.25, 0.22):
+            d = lathe([(0.04, 0.0), (0.04, 0.06), (0.0, 0.06)], 12)
+            turned(d, rot_x(math.pi / 2), (x + dx, 1.45, 0.47))
+            darks.append(d)
+        rim = tube_ring(0.3, 0.05, 0.0, 8, 28)
+        turned(rim, rot_x(math.pi / 2), (x, 0.82, 0.46))
+        darks.append(rim)
+        darks.append(box((x + 0.3, 0.82, 0.5), (0.03, 0.08, 0.03), 0.01))
+        for fx in (-0.38, 0.38):
+            darks.append(box((x + fx, 0.03, 0.34), (0.05, 0.03, 0.05), 0.01))
+        dome = lathe([(0.0, 0.0), (0.04, 0.12), (0.07, 0.2), (0.09, 0.27), (0.07, 0.3)], 20, cap_top=False)
+        turned(dome, rot_x(math.pi / 2), (x, 0.82, 0.42))
+        glass.append(dome)
+    return {"": (join(*bodies), 300), "D": (join(*darks), 500), "A": (join(*glass), 260)}
+
+
+def pl_shelves():
+    # A shop shelving unit: uprights, four shelves with lips, and goods: boxes, jars, tins.
+    fr = [box((sx * 0.92, 1.1, 0), (0.04, 1.1, 0.24), 0.01) for sx in (-1, 1)]
+    fr.append(box((0, 1.1, -0.23), (0.92, 1.1, 0.015)))
+    for y in (0.08, 0.45, 1.1, 1.75):
+        fr.append(box((0, y, 0), (0.9, 0.025, 0.24), 0.01))
+        fr.append(box((0, y + 0.04, 0.23), (0.9, 0.04, 0.01)))
+    dark = join(*fr)
+    a_goods, b_goods = [], []
+    k = 0
+    for y in (0.45, 1.1, 1.75):
+        x = -0.8
+        while x < 0.75:
+            k += 1
+            w = 0.1 + 0.06 * ((k * 7) % 3)
+            h = 0.18 + 0.05 * ((k * 5) % 4)
+            if k % 3 == 0:
+                g = lathe([(h, 0.0), (h, w * 0.6), (h * 0.85, w * 0.7), (0.0, w * 0.7)], 10)
+                turned(g, None, (x + w * 0.5, y + 0.03, 0.02))
+            else:
+                g = box((x + w * 0.5, y + 0.03 + h * 0.5, 0.02), (w * 0.45, h * 0.5, 0.15), 0.01)
+            (a_goods if k % 2 else b_goods).append(g)
+            x += w + 0.03
+    return {"D": (dark, 300), "": (join(*b_goods), 500), "A": (join(*a_goods), 500)}
+
+
+def pl_lift():
+    # Brushed lift doors in a heavy surround, a call panel and the floor arrow overhead.
+    fr = [box((sx * 0.7, 1.2, 0), (0.1, 1.2, 0.15), 0.02) for sx in (-1, 1)]
+    fr.append(box((0, 2.45, 0), (0.8, 0.1, 0.15), 0.02))
+    fr.append(box((1.05, 1.2, 0.1), (0.1, 0.25, 0.03), 0.02))
+    for y in (1.12, 1.28):
+        b = lathe([(0.02, 0.0), (0.02, 0.04), (0.0, 0.04)], 10)
+        turned(b, rot_x(math.pi / 2), (1.05, y, 0.13))
+        fr.append(b)
+    fr.append(box((0, 2.75, 0.06), (0.3, 0.14, 0.03), 0.02))
+    dark = join(*fr)
+    leaves = [box((sx * 0.31, 1.1, 0.05), (0.3, 1.1, 0.04), 0.008) for sx in (-1, 1)]
+    for sx in (-1, 1):
+        for y in (0.6, 1.6):
+            leaves.append(box((sx * 0.31, y, 0.09), (0.26, 0.005, 0.005)))
+    base = join(*leaves)
+    arrow = slab([(-0.12, 2.68), (0.12, 2.68), (0.0, 2.84)], 0.02)
+    turned(arrow, None, (0, 0, 0.1))
+    return {"": (base, 160), "D": (dark, 300), "L": (arrow, 20)}
+
+
+def pl_stairs():
+    # Five concrete steps with metal nosings, a side stringer and a handrail on posts.
+    steps = []
+    for i in range(5):
+        h = 0.3 + 0.3 * i
+        steps.append(box((0, h * 0.5, -0.8 + 0.4 * i), (0.7, h * 0.5, 0.2), 0.015))
+    base = join(*steps)
+    lumps(base, 0.01, 4.0, 3.0)
+    nos = [box((0, 0.3 + 0.3 * i, -0.62 + 0.4 * i), (0.68, 0.02, 0.025), 0.005) for i in range(5)]
+    accent = join(*nos)
+    dk = [box((0.74, 0.8, 0.0), (0.04, 0.8, 1.0), 0.01)]
+    rail_pts = []
+    for i in range(5):
+        z = -0.8 + 0.4 * i
+        top = 0.3 + 0.3 * i
+        dk.append(rod((0.74, top, z), (0.74, top + 0.9, z), 0.025))
+        rail_pts.append((0.74, top + 0.92, z))
+    dk.append(sweep([(0.74, 1.05, -1.1)] + rail_pts + [(0.74, 2.42, 0.95)], lambda u: 0.035, 6))
+    return {"": (base, 200), "A": (accent, 60), "D": (join(*dk), 300)}
+
+
+def pl_booth():
+    # A diner booth: two tufted benches with rolled tops facing over a table on a pedestal,
+    # a mug, a napkin box and a menu on it.
+    bench = []
+    for sz in (-1, 1):
+        bench.append(box((0, 0.45, sz * 0.72), (0.8, 0.12, 0.3), 0.08, segs=2))
+        bench.append(box((0, 0.95, sz * 0.98), (0.8, 0.45, 0.09), 0.08, segs=2))
+        roll = sweep([(-0.8, 1.42, sz * 0.98), (0.8, 1.42, sz * 0.98)], lambda u: 0.1, 10)
+        bench.append(roll)
+        for x in (-0.5, 0.0, 0.5):
+            bench.append(Meta(res=0.03).ball((x, 0.95, sz * 0.89), 0.03).mesh())
+    base = join(*bench)
+    dk = [box((0, 0.84, 0), (0.7, 0.03, 0.36), 0.02)]
+    dk.append(lathe([(0.81, 0.04), (0.6, 0.05), (0.08, 0.06), (0.02, 0.2), (0.0, 0.26)], 12))
+    for sz in (-1, 1):
+        dk.append(box((0, 0.17, sz * 0.72), (0.78, 0.17, 0.26), 0.01))
+    dark = join(*dk)
+    mug = lathe([(0.0, 0.0), (0.0, 0.06), (0.16, 0.06), (0.16, 0.045), (0.02, 0.045)], 12, cap_top=False)
+    handle = tube_ring(0.04, 0.012, 0.0, 5, 10)
+    turned(handle, rot_z(math.pi / 2), (0.065, 0.08, 0))
+    m = join(mug, handle)
+    turned(m, None, (0.35, 0.87, 0.08))
+    nap = box((-0.3, 0.94, -0.1), (0.08, 0.07, 0.05), 0.01)
+    menu = box((-0.05, 0.88, 0.15), (0.14, 0.008, 0.2), 0.004, rot_y(0.3))
+    return {"": (base, 600), "D": (dark, 200), "A": (join(m, nap, menu), 180)}
+
+
+def pl_bench():
+    # A park bench: wooden slats on cast-iron ends with scrolled arms.
+    sl = []
+    for i in range(4):
+        sl.append(box((0, 0.48, -0.2 + i * 0.13), (0.95, 0.025, 0.05), 0.012))
+    for i in range(3):
+        sl.append(box((0, 0.72 + i * 0.13, -0.3 - i * 0.03), (0.95, 0.05, 0.022), 0.012, rot_x(-0.18)))
+    base = join(*sl)
+    lumps(base, 0.006, 9.0, 5.0)
+    ends = []
+    for x in (-0.82, 0.82):
+        leg = [(x, 0.0, 0.25), (x, 0.25, 0.18), (x, 0.46, 0.05), (x, 0.46, -0.25), (x, 0.7, -0.3), (x, 1.05, -0.38)]
+        ends.append(sweep(leg, lambda u: 0.035, 6))
+        ends.append(sweep([(x, 0.0, -0.25), (x, 0.25, -0.2), (x, 0.46, -0.18)], lambda u: 0.035, 6))
+        arm = []
+        for i in range(16):
+            a = i / 15 * TAU * 0.85
+            r = 0.07 * (1 - i / 22)
+            arm.append((x, 0.62 + (0.05 if i == 0 else 0) + r * math.sin(a), 0.2 - i / 15 * 0.35 + r * math.cos(a) * 0.6))
+        ends.append(sweep([(x, 0.47, 0.18), (x, 0.62, 0.22)] + arm[1:], lambda u: 0.028, 6))
+    return {"": (base, 220), "D": (join(*ends), 360)}
+
+
+def pl_lamp():
+    # A street lamp: a fluted post on a stepped base, a crook arm and a lantern hood; the
+    # glass glows.
+    post = lathe([(3.1, 0.06), (1.0, 0.07), (0.6, 0.09), (0.5, 0.14), (0.25, 0.14), (0.2, 0.2), (0.0, 0.2)], 10)
+    arm = sweep([(0, 3.05, 0), (0, 3.4, 0), (0.08, 3.6, 0), (0.0, 3.85, 0)], lambda u: 0.05, 6)
+    hood = lathe([(4.05, 0.0), (4.0, 0.08), (3.82, 0.42), (3.76, 0.4), (3.74, 0.0)], 8)
+    cage = [rod((math.sin(a) * 0.3, 3.0, math.cos(a) * 0.3), (math.sin(a) * 0.38, 3.75, math.cos(a) * 0.38), 0.015, 4) for a in (0.4, 2.0, 3.5, 5.1)]
+    dark = join(post, arm, hood, *cage, box((0, 2.98, 0), (0.24, 0.03, 0.24), 0.02))
+    glass = lathe([(3.74, 0.36), (3.4, 0.33), (3.05, 0.27), (3.0, 0.0)], 8, cap_bottom=True)
+    return {"D": (dark, 360), "L": (glass, 60)}
+
+
+def pl_railing():
+    # A railing: round handrail and mid rail between posts with ball finials.
+    rails = join(sweep([(-1.15, 1.0, 0), (1.15, 1.0, 0)], lambda u: 0.04, 8), sweep([(-1.1, 0.55, 0), (1.1, 0.55, 0)], lambda u: 0.025, 6))
+    posts = []
+    for x in (-1.0, 0.0, 1.0):
+        posts.append(lathe([(1.0, 0.04), (0.08, 0.04), (0.04, 0.08), (0.0, 0.1)], 8))
+        turned(posts[-1], None, (x, 0, 0))
+        posts.append(Meta(res=0.02).ball((x, 1.06, 0), 0.06).mesh())
+    for x in (-0.75, -0.5, -0.25, 0.25, 0.5, 0.75):
+        posts.append(rod((x, 0.04, 0), (x, 1.0, 0), 0.012, 4))
+    return {"A": (rails, 100), "D": (join(*posts), 340)}
+
+
+def pl_lockers():
+    # A bank of three school lockers: dented doors, vent slots, number plates and handles.
+    doors = []
+    for i in range(3):
+        x = (i - 1) * 0.62
+        d = box((x, 1.0, 0.0), (0.29, 0.98, 0.25), 0.015)
+        deform(d, lambda p, x=x, i=i: p + Vector((0, 0, -0.02 * math.exp(-((p.x - x - 0.05) ** 2 + (p.y - 0.8 - i * 0.2) ** 2) * 30) if p.z > 0.2 else 0)))
+        doors.append(d)
+    base = join(*doors)
+    dk = [box((0, 2.02, 0), (0.95, 0.03, 0.27), 0.01), box((0, 0.03, 0), (0.95, 0.03, 0.27), 0.01)]
+    for i in range(3):
+        x = (i - 1) * 0.62
+        for k in range(4):
+            dk.append(box((x, 1.72 + k * 0.06, 0.255), (0.14, 0.012, 0.008)))
+        dk.append(box((x, 1.48, 0.258), (0.07, 0.04, 0.006)))
+    acc = []
+    for i in range(3):
+        x = (i - 1) * 0.62
+        acc.append(box((x + 0.2, 1.0, 0.27), (0.02, 0.1, 0.02), 0.008))
+    return {"": (base, 300), "D": (join(*dk), 300), "A": (join(*acc), 60)}
+
+
+def pl_door():
+    # A fire door: deep frame, a panelled leaf with a wired-glass window, a push bar.
+    fr = join(box((-0.6, 1.1, 0), (0.07, 1.12, 0.15), 0.02), box((0.6, 1.1, 0), (0.07, 1.12, 0.15), 0.02), box((0, 2.25, 0), (0.67, 0.07, 0.15), 0.02), box((0, 2.42, 0.08), (0.25, 0.08, 0.03), 0.02))
+    leaf = box((0, 1.1, 0), (0.53, 1.05, 0.045), 0.012)
+    pans = [box((0, 0.55, 0.05), (0.38, 0.35, 0.01), 0.01)]
+    base = join(leaf, *pans)
+    bar = join(sweep([(-0.4, 1.0, 0.07), (-0.4, 1.0, 0.14), (0.4, 1.0, 0.14), (0.4, 1.0, 0.07)], lambda u: 0.022, 6), box((0.42, 1.1, 0.06), (0.03, 0.12, 0.02), 0.01))
+    win = box((0, 1.7, 0.03), (0.25, 0.2, 0.02))
+    wires = [box((x, 1.7, 0.055), (0.004, 0.2, 0.003)) for x in (-0.12, 0.0, 0.12)] + [box((0, y, 0.055), (0.25, 0.004, 0.003)) for y in (1.6, 1.8)]
+    return {"D": (join(fr, *wires), 260), "": (base, 120), "A": (bar, 100), "L": (win, 12)}
+
+
+def pl_pillar():
+    # A tiled station column: a moulded plinth, a round shaft with a seam every so often,
+    # a coloured band at head height and a flared top.
+    shaft = lathe([(3.1, 0.3), (3.0, 0.36), (2.85, 0.3), (2.85, 0.28), (0.25, 0.28), (0.2, 0.3), (0.2, 0.0)], 16, lambda th, y, r, u: (r * (1.0 - 0.015 * (abs(math.sin(th * 8)) > 0.95)), y, 0.0))
+    lumps(shaft, 0.004, 5.0, 2.0)
+    base = lathe([(0.22, 0.0), (0.22, 0.45), (0.17, 0.42), (0.12, 0.36), (0.0, 0.36)], 16, cap_top=False)
+    deform(base, lambda p: Vector((p.x * (1 + 0.15 * abs(math.sin(math.atan2(p.x, p.z) * 2)) ** 4), p.y, p.z * (1 + 0.15 * abs(math.sin(math.atan2(p.x, p.z) * 2)) ** 4))))
+    band = lathe([(1.35, 0.3), (1.35, 0.31), (1.05, 0.31), (1.05, 0.3)], 16, cap_top=False, cap_bottom=False)
+    return {"": (shaft, 300), "D": (base, 200), "A": (band, 64)}
+
+
+def pl_clock():
+    # A station clock on a post: a deep round case, numerals as ticks, hands at ten to six.
+    post = join(sweep([(0, 0, 0), (0, 2.2, 0)], lambda u: 0.06, 8), box((0, 2.2, 0), (0.08, 0.06, 0.08), 0.02), lathe([(0.0, 0.18), (0.08, 0.16), (0.12, 0.0)], 10))
+    case = lathe([(0.11, 0.0), (0.11, 0.5), (0.08, 0.53), (-0.08, 0.53), (-0.11, 0.5), (-0.11, 0.0)], 32)
+    turned(case, rot_x(math.pi / 2), (0, 2.7, 0))
+    ticks = []
+    for k in range(12):
+        a = k / 12 * TAU
+        L = 0.07 if k % 3 == 0 else 0.04
+        ticks.append(box((math.sin(a) * 0.4, 2.7 + math.cos(a) * 0.4, 0.12), (0.012 if k % 3 else 0.02, L, 0.006), 0, rot_z(-a)))
+    hands = [box((0.0, 2.7 + 0.16, 0.13), (0.015, 0.16, 0.006), 0, None), box((0.12, 2.7 - 0.06, 0.13), (0.018, 0.13, 0.006), 0, rot_z(math.radians(-110)))]
+    turned(hands[0], None, (0, 0, 0))
+    dark = join(post, case, *ticks, *hands)
+    face = lathe([(0.005, 0.0), (0.005, 0.49), (-0.005, 0.49), (-0.005, 0.0)], 32)
+    turned(face, rot_x(math.pi / 2), (0, 2.7, 0.11))
+    return {"D": (dark, 400), "A": (face, 70)}
+
+
+def pl_barrier():
+    # A car-park barrier: a squat cabinet with a hood, the striped boom resting on a fork.
+    cab = join(box((-1.0, 0.55, 0), (0.18, 0.55, 0.18), 0.03), box((-1.0, 1.12, 0), (0.22, 0.04, 0.22), 0.02), box((-0.8, 1.1, 0), (0.05, 0.08, 0.06), 0.02))
+    fork = join(rod((1.0, 0.0, 0), (1.0, 1.0, 0), 0.03), sweep([(0.92, 1.2, 0), (0.95, 1.06, 0), (1.05, 1.06, 0), (1.08, 1.2, 0)], lambda u: 0.02, 5))
+    dark = join(cab, fork)
+    stripes = [[], []]
+    for i in range(6):
+        x0 = -0.78 + i * 0.32
+        s = box((x0 + 0.16, 1.12, 0), (0.16, 0.055, 0.045), 0.01)
+        stripes[i % 2].append(s)
+    return {"D": (dark, 260), "": (join(*stripes[0]), 80), "A": (join(*stripes[1]), 80)}
+
+
+def pl_desk():
+    # A school desk: a sloped lid with a pencil groove, steel legs, a book, and a little
+    # anglepoise lamp whose shade glows.
+    top = box((0, 0.8, 0), (0.8, 0.035, 0.4), 0.015, rot_x(0.06))
+    groove = box((0, 0.83, -0.33), (0.7, 0.012, 0.02), 0)
+    bx = box((0, 0.65, -0.05), (0.75, 0.1, 0.33), 0.01)
+    base = join(top, bx)
+    legs = [rod((sx * 0.72, 0.0, sz * 0.34), (sx * 0.7, 0.6, sz * 0.32), 0.022) for sx in (-1, 1) for sz in (-1, 1)]
+    legs += [rod((sx * 0.72, 0.12, -0.34), (sx * 0.72, 0.12, 0.34), 0.016) for sx in (-1, 1)]
+    stem = sweep([(-0.5, 0.82, -0.1), (-0.5, 1.02, -0.15), (-0.42, 1.22, -0.05), (-0.45, 1.3, 0.05)], lambda u: 0.015, 5)
+    foot = lathe([(0.84, 0.0), (0.84, 0.08), (0.82, 0.09), (0.0, 0.09)], 10)
+    turned(foot, None, (-0.5, 0.0, -0.1))
+    dark = join(*legs, stem, foot, groove)
+    shade = lathe([(1.38, 0.03), (1.34, 0.08), (1.24, 0.14), (1.24, 0.0)], 10)
+    turned(shade, None, (-0.45, 0, 0.05))
+    book = join(box((0.25, 0.87, 0.02), (0.22, 0.02, 0.16), 0.006, rot_y(-0.2)), box((0.22, 0.9, 0.0), (0.2, 0.012, 0.15), 0.006, rot_y(-0.35)))
+    return {"": (base, 140), "D": (dark, 300), "L": (shade, 50), "A": (book, 40)}
+
+
+def pl_tree():
+    # A park tree: a gnarled trunk splitting into branches, and lumpy canopy clumps.
+    tr = [sweep([(0, 0, 0), (0.05, 0.8, 0.02), (-0.05, 1.6, 0.0), (0.0, 2.1, 0.0)], lambda u: 0.32 - 0.14 * u, 8)]
+    for a, L in ((0.4, 1.1), (2.4, 0.9), (4.2, 1.2)):
+        tr.append(sweep([(0, 1.9, 0), (math.sin(a) * L * 0.5, 2.4, math.cos(a) * L * 0.5), (math.sin(a) * L, 2.9, math.cos(a) * L)], lambda u: 0.14 - 0.1 * u, 6))
+    roots = []
+    for a in (0.3, 1.9, 3.6, 5.0):
+        roots.append(sweep([(0, 0.4, 0), (math.sin(a) * 0.4, 0.1, math.cos(a) * 0.4), (math.sin(a) * 0.6, -0.02, math.cos(a) * 0.6)], lambda u: 0.14 - 0.1 * u, 5))
+    trunk = join(*tr, *roots)
+    lumps(trunk, 0.03, 3.0, 4.0)
+    m = Meta(res=0.12)
+    for (x, y, z, r) in ((0.0, 2.8, 0.0, 1.2), (0.6, 3.2, 0.3, 0.9), (-0.7, 3.0, -0.3, 0.9), (0.2, 3.6, -0.4, 0.8), (-0.3, 2.6, 0.7, 0.7), (0.7, 2.6, -0.6, 0.7)):
+        m.ball((x, y, z), r)
+    can = m.mesh()
+    lumps(can, 0.18, 1.6, 7.0)
+    return {"D": (trunk, 260), "": (can, 500)}
+
+
+PLACE_MOTIFS = [
+    ("Seats", pl_seats), ("Sign", pl_sign), ("Machines", pl_machines), ("Shelves", pl_shelves),
+    ("Lift", pl_lift), ("Stairs", pl_stairs), ("Booth", pl_booth), ("Bench", pl_bench),
+    ("Lamp", pl_lamp), ("Railing", pl_railing), ("Lockers", pl_lockers), ("Door", pl_door),
+    ("Pillar", pl_pillar), ("Clock", pl_clock), ("Barrier", pl_barrier), ("Desk", pl_desk),
+    ("Tree", pl_tree),
+]
+
+
+PLACE_TONES = {
+    "Seats": "_DA", "Sign": "_DL", "Machines": "_DA", "Shelves": "_DA", "Lift": "_DL", "Stairs": "_AD",
+    "Booth": "_DA", "Bench": "_D", "Lamp": "DL", "Railing": "AD", "Lockers": "_DA", "Door": "_ADL",
+    "Pillar": "_DA", "Clock": "DA", "Barrier": "_DA", "Desk": "_ADL", "Tree": "_D",
+}
+
+
+def _place_parts():
+    """One PARTS entry per motif and tone: PlSeats (base), PlSeatsD (dark), PlSeatsA (accent),
+    PlLampL (light). A motif is built once; each tone is its own object."""
+    cache = {}
+    out = {}
+    for motif, fn in PLACE_MOTIFS:
+        for t in PLACE_TONES[motif]:
+            key = "" if t == "_" else t
+
+            def build(motif=motif, fn=fn, key=key):
+                if motif not in cache:
+                    cache[motif] = fn()
+                obj, tris = cache[motif][key]
+                return obj, tris, 30
+
+            out[f"Pl{motif}{key}"] = build
+    return out
+
+
+# ---------------------------------------------------------------------------------
+# Floating island floors: tile tops (for the tiled dreams) and hanging undersides.
+# Tiles are unit size like Mesh::Cube (x, z -0.5..0.5, y -0.5..0.5), walkable top at
+# y 0.5 kept flat. Undersides hang from y 0.5 to a tip at y -0.5, radius 0.5.
+# ---------------------------------------------------------------------------------
+
+
+def _tile_base(chip, seed):
+    o = box((0, 0, 0), (0.5, 0.5, 0.5), 0.0)
+    remesh(o, 0.04)
+    def f(p, seed=seed):
+        # Chip the edges a little, never the walking surface.
+        e = max(abs(p.x), abs(p.z))
+        n = noise.noise(p * 5.0 + Vector((seed, seed * 2, 0)))
+        k = smoothstep(0.42, 0.5, e) * chip * (0.5 + n)
+        q = Vector((p.x * (1 - k * 0.15), p.y, p.z * (1 - k * 0.15)))
+        if p.y > 0.45:
+            q.y = 0.5 - k * 0.25 * smoothstep(0.46, 0.5, e)
+        return q
+    return deform(o, f)
+
+
+def tile_stone():
+    # Worn flagstone, split into four slabs with sunk joints and a crack across one.
+    o = _tile_base(0.6, 1.0)
+    def f(p):
+        if p.y > 0.45:
+            j = min(abs(p.x), abs(p.z))
+            d = 0.04 * smoothstep(0.03, 0.0, j)
+            crack = 0.03 * smoothstep(0.02, 0.0, abs(p.z - 0.25 - 0.15 * math.sin(p.x * 9))) * (p.x > 0)
+            return Vector((p.x, p.y - d - crack, p.z))
+        return p
+    deform(o, f)
+    return o, 260, 25
+
+
+def tile_floor():
+    # Square tiles with grout lines (the uncanny and trippy dreams: lino, waiting rooms).
+    o = _tile_base(0.25, 2.0)
+    def f(p):
+        if p.y > 0.45:
+            gx = abs(((p.x + 0.5) * 3) % 1 - 0.5)
+            gz = abs(((p.z + 0.5) * 3) % 1 - 0.5)
+            d = 0.03 * max(smoothstep(0.43, 0.49, gx), smoothstep(0.43, 0.49, gz))
+            return Vector((p.x, p.y - d, p.z))
+        return p
+    deform(o, f)
+    return o, 320, 25
+
+
+def tile_soft():
+    # A cushion of cloud-felt: puffed sides, a quilted dimple, the top only just domed.
+    o = _tile_base(0.0, 3.0)
+    def f(p):
+        e = max(abs(p.x), abs(p.z))
+        side = 1.0 + 0.06 * math.cos(p.y * math.pi)
+        y = p.y
+        if p.y > 0.45:
+            y = 0.5 + 0.03 * (1 - smoothstep(0.0, 0.5, e)) - 0.04 * smoothstep(0.08, 0.0, Vector((p.x, 0, p.z)).length)
+        return Vector((p.x * side, y, p.z * side))
+    deform(o, f)
+    smooth(o, 0.4, 2)
+    return o, 260, 50
+
+
+def tile_earth():
+    # Packed earth bound by roots: roots creep over the edges and down the sides.
+    o = _tile_base(0.8, 4.0)
+    lumps(o, 0.02, 4.0, 4.0, mask=lambda c: 1.0 if c.y < 0.45 else 0.0)
+    roots = []
+    for k, (x, z, dx, dz) in enumerate(((-0.5, -0.2, 1, 0.3), (0.5, 0.3, -1, -0.2), (0.1, 0.5, 0.2, -1))):
+        path = []
+        for i in range(8):
+            u = i / 7
+            path.append((x + dx * u * 0.25 + 0.03 * math.sin(i * 1.7), 0.5 - 0.6 * (1 - u) ** 2 + 0.015, z + dz * u * 0.25))
+        path.reverse()
+        roots.append(sweep(path, lambda u: 0.025 + 0.01 * u, 5))
+    return join(o, *roots), 360, 30
+
+
+def under_rock():
+    # A stalactite cluster: a broad rocky cone splitting into hanging points.
+    m = Meta(res=0.05)
+    m.ell((0, 0.35, 0), (0.5, 0.2, 0.5))
+    for k, (x, z, L, r) in enumerate(((0.0, 0.0, 1.0, 0.24), (0.22, 0.15, 0.6, 0.14), (-0.2, 0.18, 0.7, 0.13), (0.1, -0.25, 0.5, 0.13), (-0.25, -0.12, 0.45, 0.1))):
+        m.cap((x, 0.3, z), (x * 0.8, 0.5 - L, z * 0.8), r)
+    o = m.mesh()
+    deform(o, lambda p: Vector((p.x, min(p.y, 0.5), p.z)))
+    lumps(o, 0.05, 3.0, 2.0)
+    return o, 300, 30
+
+
+def under_rock2():
+    # Layered strata: stepped ledges narrowing to a single long point.
+    prof = [(0.5, 0.5), (0.38, 0.48), (0.34, 0.38), (0.22, 0.36), (0.18, 0.26), (0.02, 0.24), (-0.05, 0.15), (-0.25, 0.12), (-0.5, 0.0)]
+    o = lathe(prof, 12, lambda th, y, r, u: (r * (1 + 0.15 * noise.noise(Vector((math.cos(th) * 2, math.sin(th) * 2, y * 3)))), y, 0.0))
+    deform(o, lambda p: Vector((p.x + 0.08 * (0.5 - p.y) ** 2, p.y, p.z)))
+    return o, 260, 25
+
+
+def under_roots():
+    # A root ball: earth hanging in a clump, roots trailing out of it, one long one.
+    m = Meta(res=0.05)
+    m.ell((0, 0.3, 0), (0.5, 0.25, 0.5))
+    m.ell((0.05, 0.05, -0.02), (0.3, 0.25, 0.3))
+    o = m.mesh()
+    deform(o, lambda p: Vector((p.x, min(p.y, 0.5), p.z)))
+    lumps(o, 0.04, 4.0, 5.0)
+    roots = []
+    for k in range(7):
+        a = k * 0.9
+        L = 0.45 + 0.35 * ((k * 3) % 4) / 3 + (0.5 if k == 2 else 0)
+        path = [(math.sin(a) * 0.3, 0.2, math.cos(a) * 0.3)]
+        for i in range(1, 7):
+            u = i / 6
+            path.append((math.sin(a) * (0.3 + 0.1 * u) + 0.04 * math.sin(i * 2 + k), 0.2 - L * u, math.cos(a) * (0.3 + 0.1 * u) + 0.04 * math.cos(i * 2 + k)))
+        roots.append(sweep(path, lambda u: 0.04 * (1 - u) + 0.006, 5))
+    return join(o, *roots), 420, 30
+
+
+def under_found():
+    # Concrete foundations that just stop: a slab, a stub column with bent rebar, a pipe.
+    o = box((0, 0.3, 0), (0.48, 0.2, 0.48), 0.02)
+    col = box((0.1, -0.05, -0.05), (0.2, 0.25, 0.2), 0.01)
+    deform(col, lambda p: Vector((p.x, p.y - (0.12 * (noise.noise(p * 6) + 0.5) if p.y < -0.2 else 0.0), p.z)))
+    bars = []
+    for (x, z, bx) in ((0.0, -0.2, -0.06), (0.22, -0.2, 0.08), (0.0, 0.1, -0.1), (0.22, 0.12, 0.05)):
+        bars.append(sweep([(x, -0.2, z), (x, -0.38, z), (x + bx, -0.5, z + 0.03)], lambda u: 0.012, 4))
+    pipe = sweep([(-0.3, 0.1, 0.25), (-0.3, -0.25, 0.25), (-0.25, -0.32, 0.3)], lambda u: 0.04, 8, tip=False)
+    return join(o, col, *bars, pipe), 260, 30
+
+
+def under_cloud():
+    # Soft stuff: a heap of cloud lobes, flat on top.
+    m = Meta(res=0.05)
+    for (x, y, z, r) in ((0, 0.25, 0, 0.42), (0.25, 0.15, 0.2, 0.25), (-0.25, 0.1, 0.15, 0.25), (0.15, 0.05, -0.25, 0.25), (-0.18, 0.0, -0.2, 0.22), (0.0, -0.2, 0.0, 0.22), (0.05, -0.38, 0.05, 0.12)):
+        m.ball((x, y, z), r)
+    o = m.mesh()
+    deform(o, lambda p: Vector((p.x, min(p.y, 0.5), p.z)))
+    return o, 300, 60
+
+
+FLOOR = {
+    "TileStone": tile_stone,
+    "TileFloor": tile_floor,
+    "TileSoft": tile_soft,
+    "TileEarth": tile_earth,
+    "UnderRock": under_rock,
+    "UnderRock2": under_rock2,
+    "UnderRoots": under_roots,
+    "UnderFound": under_found,
+    "UnderCloud": under_cloud,
+}
+
+
 MORE = {
     # Foes.
     "PacerTop": pacer_top,
@@ -1908,6 +2450,8 @@ PARTS = {
     "CrawlerBody": crawler_body,
     "CrawlerShell": crawler_shell,
     **MORE,
+    **_place_parts(),
+    **FLOOR,
 }
 
 

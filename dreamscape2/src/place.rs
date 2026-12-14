@@ -42,125 +42,30 @@ pub struct Part {
     pub pitch: f32,
 }
 
-fn part(mesh: Mesh, x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, tone: u8) -> Part {
-    Part { mesh, off: Vec3::new(x, y, z), size: Vec3::new(sx, sy, sz), tone, pitch: 0.0 }
-}
-fn cube(x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, tone: u8) -> Part {
-    part(Mesh::Cube, x, y, z, sx, sy, sz, tone)
-}
-fn cyl(x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, tone: u8) -> Part {
-    part(Mesh::Cylinder, x, y, z, sx, sy, sz, tone)
-}
-fn ball(x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, tone: u8) -> Part {
-    part(Mesh::Sphere, x, y, z, sx, sy, sz, tone)
-}
-fn ring(x: f32, y: f32, z: f32, r: f32, tone: u8) -> Part {
-    Part { mesh: Mesh::Torus, off: Vec3::new(x, y, z), size: Vec3::new(r, r, 0.12), tone, pitch: FRAC_PI_2 }
-}
-
-/// A few primitives that read as the thing, when nothing is warped.
+/// The thing, sculpted in Blender (blend.rs), as one piece per tone so each takes the
+/// place's colours. Warped, the pieces drift apart from one another.
 pub fn parts(m: Motif) -> Vec<Part> {
-    match m {
-        Motif::Seats => {
-            let mut v = vec![cyl(1.05, 1.15, 0.4, 0.05, 2.3, 0.05, 1)];
-            for x in [-0.5f32, 0.5] {
-                v.push(cube(x, 0.55, 0.0, 0.85, 0.25, 0.8, 0));
-                v.push(cube(x, 1.05, -0.38, 0.85, 0.95, 0.18, 0));
-                v.push(cyl(x, 0.27, 0.1, 0.1, 0.54, 0.1, 2));
-            }
-            v
-        }
-        Motif::Sign => vec![cyl(0.0, 1.5, 0.0, 0.08, 3.0, 0.08, 2), cube(0.0, 2.9, 0.0, 1.2, 0.9, 0.1, 0), ring(0.0, 2.9, 0.08, 0.7, 3)],
-        Motif::Machines => {
-            let mut v = vec![];
-            for x in [-0.55f32, 0.55] {
-                v.push(cube(x, 0.8, 0.0, 0.95, 1.6, 0.9, 0));
-                v.push(ring(x, 0.85, 0.46, 0.7, 2));
-                v.push(ball(x, 0.85, 0.46, 0.55, 0.55, 0.1, 1));
-                v.push(cube(x, 1.45, 0.46, 0.8, 0.15, 0.05, 2));
-            }
-            v
-        }
-        Motif::Shelves => {
-            let mut v = vec![part(Mesh::Frame, 0.0, 1.1, 0.0, 1.9, 2.2, 0.5, 2)];
-            for (i, y) in [0.45f32, 1.1, 1.75].iter().enumerate() {
-                v.push(cube(0.0, *y, 0.0, 1.8, 0.06, 0.46, 2));
-                for j in 0..4 {
-                    let x = -0.65 + j as f32 * 0.43;
-                    v.push(cube(x, y + 0.2, 0.0, 0.3, 0.34 - 0.04 * ((i + j) % 3) as f32, 0.3, if (i + j) % 2 == 0 { 0 } else { 1 }));
-                }
-            }
-            v
-        }
-        Motif::Lift => vec![
-            cube(-0.7, 1.2, 0.0, 0.2, 2.4, 0.3, 2),
-            cube(0.7, 1.2, 0.0, 0.2, 2.4, 0.3, 2),
-            cube(0.0, 2.45, 0.0, 1.6, 0.2, 0.3, 2),
-            cube(-0.33, 1.1, 0.05, 0.64, 2.2, 0.1, 0),
-            cube(0.33, 1.1, 0.05, 0.64, 2.2, 0.1, 0),
-            cube(1.05, 1.2, 0.1, 0.2, 0.5, 0.06, 2),
-            cube(0.0, 2.75, 0.1, 0.5, 0.25, 0.05, 3),
-        ],
-        Motif::Stairs => (0..5).map(|i| cube(0.0, 0.15 + 0.15 * i as f32, -0.8 + 0.4 * i as f32, 1.4, 0.3 + 0.3 * i as f32, 0.4, if i % 2 == 0 { 0 } else { 1 })).collect(),
-        Motif::Booth => vec![
-            cube(0.0, 0.9, -1.0, 1.6, 0.9, 0.18, 0),
-            cube(0.0, 0.45, -0.7, 1.6, 0.35, 0.6, 0),
-            cube(0.0, 0.9, 1.0, 1.6, 0.9, 0.18, 0),
-            cube(0.0, 0.45, 0.7, 1.6, 0.35, 0.6, 0),
-            cube(0.0, 0.85, 0.0, 1.4, 0.08, 0.7, 2),
-            cyl(0.0, 0.42, 0.0, 0.12, 0.84, 0.12, 2),
-            cyl(0.4, 1.0, 0.0, 0.1, 0.22, 0.1, 1),
-        ],
-        Motif::Bench => vec![
-            cube(0.0, 0.5, 0.0, 1.9, 0.1, 0.55, 0),
-            cube(0.0, 0.88, -0.27, 1.9, 0.4, 0.08, 0),
-            cube(-0.8, 0.25, 0.0, 0.1, 0.5, 0.45, 2),
-            cube(0.8, 0.25, 0.0, 0.1, 0.5, 0.45, 2),
-        ],
-        Motif::Lamp => vec![cyl(0.0, 1.6, 0.0, 0.07, 3.2, 0.07, 2), ball(0.0, 3.3, 0.0, 0.42, 0.34, 0.42, 3), part(Mesh::Cone, 0.0, 3.65, 0.0, 0.7, 0.3, 0.7, 2)],
-        Motif::Railing => {
-            let mut v = vec![cube(0.0, 1.0, 0.0, 2.2, 0.07, 0.07, 1), cube(0.0, 0.55, 0.0, 2.2, 0.05, 0.05, 1)];
-            for x in [-1.0f32, 0.0, 1.0] {
-                v.push(cyl(x, 0.5, 0.0, 0.08, 1.0, 0.08, 2));
-            }
-            v
-        }
-        Motif::Lockers => {
-            let mut v = vec![];
-            for i in 0..3 {
-                let x = (i as f32 - 1.0) * 0.62;
-                v.push(cube(x, 1.0, 0.0, 0.58, 2.0, 0.5, 0));
-                v.push(cube(x, 1.6, 0.26, 0.3, 0.12, 0.02, 2));
-                v.push(cube(x + 0.18, 1.0, 0.26, 0.05, 0.25, 0.03, 1));
-            }
-            v
-        }
-        Motif::Door => vec![cube(-0.6, 1.1, 0.0, 0.14, 2.2, 0.3, 2), cube(0.6, 1.1, 0.0, 0.14, 2.2, 0.3, 2), cube(0.0, 2.25, 0.0, 1.34, 0.14, 0.3, 2), cube(0.0, 1.1, 0.0, 1.06, 2.1, 0.1, 0), ball(0.35, 1.05, 0.08, 0.1, 0.1, 0.1, 1), cube(0.0, 1.7, 0.07, 0.5, 0.4, 0.03, 3)],
-        Motif::Pillar => vec![cube(0.0, 0.1, 0.0, 0.9, 0.2, 0.9, 2), cyl(0.0, 1.6, 0.0, 0.55, 3.0, 0.55, 0), cube(0.0, 1.2, 0.0, 0.62, 0.25, 0.62, 1)],
-        Motif::Clock => {
-            let mut c = ball(0.0, 2.7, 0.0, 0.9, 0.9, 0.1, 1);
-            c.pitch = 0.0;
-            vec![cyl(0.0, 1.3, 0.0, 0.07, 2.6, 0.07, 2), c, ring(0.0, 2.7, 0.0, 1.0, 2), cube(0.0, 2.82, 0.08, 0.06, 0.42, 0.03, 2), cube(0.16, 2.7, 0.08, 0.3, 0.06, 0.03, 2)]
-        }
-        Motif::Barrier => {
-            let mut v = vec![cube(-1.0, 0.6, 0.0, 0.3, 1.2, 0.3, 2)];
-            for i in 0..4 {
-                v.push(cube(-0.5 + i as f32 * 0.5, 1.15, 0.0, 0.5, 0.12, 0.1, if i % 2 == 0 { 0 } else { 1 }));
-            }
-            v
-        }
-        Motif::Desk => vec![
-            cube(0.0, 0.8, 0.0, 1.6, 0.08, 0.8, 0),
-            cube(-0.7, 0.4, -0.3, 0.08, 0.8, 0.08, 2),
-            cube(0.7, 0.4, -0.3, 0.08, 0.8, 0.08, 2),
-            cube(-0.7, 0.4, 0.3, 0.08, 0.8, 0.08, 2),
-            cube(0.7, 0.4, 0.3, 0.08, 0.8, 0.08, 2),
-            cyl(-0.5, 1.05, 0.0, 0.05, 0.5, 0.05, 2),
-            ball(-0.5, 1.35, 0.0, 0.3, 0.22, 0.3, 3),
-            cube(0.2, 0.88, 0.0, 0.5, 0.06, 0.35, 1),
-        ],
-        Motif::Tree => vec![cyl(0.0, 1.0, 0.0, 0.35, 2.0, 0.35, 2), ball(0.0, 2.7, 0.0, 1.9, 1.5, 1.9, 0), ball(0.6, 3.1, 0.3, 1.2, 1.0, 1.2, 0)],
-    }
+    use crate::blend::Part as B;
+    let set: &[(B, u8)] = match m {
+        Motif::Seats => &[(B::PlSeats, 0), (B::PlSeatsD, 2), (B::PlSeatsA, 1)],
+        Motif::Sign => &[(B::PlSign, 0), (B::PlSignD, 2), (B::PlSignL, 3)],
+        Motif::Machines => &[(B::PlMachines, 0), (B::PlMachinesD, 2), (B::PlMachinesA, 1)],
+        Motif::Shelves => &[(B::PlShelvesD, 2), (B::PlShelves, 0), (B::PlShelvesA, 1)],
+        Motif::Lift => &[(B::PlLiftD, 2), (B::PlLift, 0), (B::PlLiftL, 3)],
+        Motif::Stairs => &[(B::PlStairs, 0), (B::PlStairsA, 1), (B::PlStairsD, 2)],
+        Motif::Booth => &[(B::PlBooth, 0), (B::PlBoothD, 2), (B::PlBoothA, 1)],
+        Motif::Bench => &[(B::PlBench, 0), (B::PlBenchD, 2)],
+        Motif::Lamp => &[(B::PlLampD, 2), (B::PlLampL, 3)],
+        Motif::Railing => &[(B::PlRailingD, 2), (B::PlRailingA, 1)],
+        Motif::Lockers => &[(B::PlLockers, 0), (B::PlLockersD, 2), (B::PlLockersA, 1)],
+        Motif::Door => &[(B::PlDoorD, 2), (B::PlDoor, 0), (B::PlDoorA, 1), (B::PlDoorL, 3)],
+        Motif::Pillar => &[(B::PlPillar, 0), (B::PlPillarD, 2), (B::PlPillarA, 1)],
+        Motif::Clock => &[(B::PlClockD, 2), (B::PlClockA, 1)],
+        Motif::Barrier => &[(B::PlBarrierD, 2), (B::PlBarrier, 0), (B::PlBarrierA, 1)],
+        Motif::Desk => &[(B::PlDesk, 0), (B::PlDeskD, 2), (B::PlDeskA, 1), (B::PlDeskL, 3)],
+        Motif::Tree => &[(B::PlTreeD, 2), (B::PlTree, 0)],
+    };
+    set.iter().map(|&(b, tone)| Part { mesh: Mesh::Blend(b), off: Vec3::ZERO, size: Vec3::ONE, tone, pitch: 0.0 }).collect()
 }
 
 /// A place: what it is called in the notes, the three things that stand for it,

@@ -731,7 +731,20 @@ impl Scene {
                             let s = ((sim.t * 0.55 + h).sin() - 0.7).max(0.0);
                             drop = -s * 1.5;
                         }
-                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: if sim.basement.is_some() { 0.0 } else { style.pattern() }, breathe: false });
+                        // A sculpted tile (blend.rs) in the dream's style, turned a random quarter so
+                        // the same chips and cracks do not line up.
+                        let tile_mesh = if sim.basement.is_some() {
+                            Part::TileStone
+                        } else {
+                            match style {
+                                Style::Vast => Part::TileStone,
+                                Style::Playful => Part::TileSoft,
+                                Style::Spirit => Part::TileEarth,
+                                Style::Uncanny | Style::Trippy => Part::TileFloor,
+                            }
+                        };
+                        let quarter = ((hash2(cx + 11, cz + 7) * 4.0) as i32) as f32 * std::f32::consts::FRAC_PI_2;
+                        g.draw(gl, Mesh::Blend(tile_mesh), &xform_rot(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile), quarter, 0.0, 0.0), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: if sim.basement.is_some() { 0.0 } else { style.pattern() }, breathe: false });
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Wall => {
@@ -786,24 +799,25 @@ impl Scene {
         let h = if edge { 2.0 + k * 5.0 } else { 3.0 + k * 3.0 };
         let (wx, wz) = (wx + (hash2(cx + 5, cz) - 0.5) * 1.2, wz + (hash2(cx, cz + 5) - 0.5) * 1.2);
         let base = scale3(spec.floor, 0.42);
-        let pi = std::f32::consts::PI;
+        // Sculpted in Blender (blend.rs): unit size, top at y 0.5, hanging down to y -0.5.
+        let yaw = k * 6.28;
         match style {
             Style::Playful => {
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, -0.8 - h * 0.25, wz), Vec3::new(CELL * 1.1, h * 0.6, CELL * 1.1)), &Look::flat(mix(base, spec.accent, 0.25)));
+                // Soft heaps of cloud.
+                g.draw(gl, Mesh::Blend(Part::UnderCloud), &xform_rot(Vec3::new(wx, -0.2 - h * 0.3, wz), Vec3::new(CELL * 1.1, h * 0.6, CELL * 1.1), yaw, 0.0, 0.0), &Look::flat(mix(base, spec.accent, 0.25)));
             }
             Style::Uncanny => {
-                // Square foundations that just stop.
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9)), &Look::flat(scale3(base, 0.8)));
+                // Square foundations that just stop: a stub column, bent rebar, a cut pipe.
+                g.draw(gl, Mesh::Blend(Part::UnderFound), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), (k * 4.0).floor() * std::f32::consts::FRAC_PI_2, 0.0, 0.0), &Look::flat(scale3(base, 0.8)));
             }
             Style::Spirit => {
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 1.05, h, CELL * 1.05), k * 3.0, pi, 0.0), &Look::flat(mix(base, [0.2, 0.15, 0.1], 0.4)));
-                if edge && k > 0.6 {
-                    // A root, or a rope, trailing down.
-                    g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx + 0.4, -h - 1.5, wz), Vec3::new(0.08, h * 1.2, 0.08)), &Look::flat([0.25, 0.2, 0.15]));
-                }
+                // A root ball, roots trailing down.
+                g.draw(gl, Mesh::Blend(Part::UnderRoots), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 1.05, h, CELL * 1.05), yaw, 0.0, 0.0), &Look::flat(mix(base, [0.2, 0.15, 0.1], 0.4)));
             }
             _ => {
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.95, h, CELL * 0.95), k * 3.0, pi, 0.0), &Look::flat(base));
+                // Rock: stalactite clusters, or stepped strata to one long point.
+                let m = if hash2(cx + 2, cz + 9) > 0.5 { Part::UnderRock } else { Part::UnderRock2 };
+                g.draw(gl, Mesh::Blend(m), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.95, h, CELL * 0.95), yaw, 0.0, 0.0), &Look::flat(base));
             }
         }
     }
