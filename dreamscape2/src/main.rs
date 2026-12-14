@@ -21,6 +21,7 @@ mod flow;
 mod gfx;
 mod journal;
 mod look;
+mod plate;
 mod mood;
 mod lucid;
 mod ground;
@@ -2032,7 +2033,10 @@ impl Game for Dreamscape {
         renderer.set_trails(trails);
         renderer.set_color_grade(grade.to_engine());
         // Blur and colour drift have no slot in the engine's grade: they ride in the overlay table.
-        renderer.set_overlay(grade.to_ring().map(|ring_alpha| ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
+        // The print amount rides there too (slot 9), so the overlay is always on.
+        let mut ring_alpha = grade.to_ring().unwrap_or([0.0; look::RING]);
+        ring_alpha[look::PRINT_SLOT] = mood.print();
+        renderer.set_overlay(Some(ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
         renderer.set_bloom(gl, Some(BloomSettings { intensity: BLOOM.intensity + 0.55 * grade.bloom, threshold: BLOOM.threshold - 0.3 * grade.bloom, ..BLOOM }));
         let dither = 0.5 + settings.grain * 0.8;
         let post = PostParams { color_levels: mood.color_levels(26.0), dither_strength: dither, tint_color: tint, tint_strength };

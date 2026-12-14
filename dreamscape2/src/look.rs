@@ -6,6 +6,8 @@ use dust_engine::renderer::ColorGrade;
 
 /// Numbers in the overlay table that still carries blur and drift (the engine's VIGNETTE_RINGS).
 pub const RING: usize = 11;
+/// The slot of that table that carries how much of the house print shows (post.frag).
+pub const PRINT_SLOT: usize = 9;
 
 /// What the composite shader is told (see assets/shaders/post.frag).
 #[derive(Clone, Copy, Debug, PartialEq)]

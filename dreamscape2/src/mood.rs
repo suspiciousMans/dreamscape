@@ -80,6 +80,20 @@ impl Mood {
         self.mode != Mode::Dream && self.k > 0.0
     }
 
+    /// How much of the house print (ink tone, paper, ink lines: post.frag) shows under this look.
+    /// The game's own look is all print; the retro looks keep their own character.
+    pub fn print(&self) -> f32 {
+        let own = match self.mode {
+            Mode::Dream | Mode::Lightmapped => 1.0,
+            Mode::Noir => 0.85,
+            Mode::Toon => 0.75,
+            Mode::Psx => 0.55,
+            Mode::Pixel => 0.35,
+        };
+        let k = if self.is_on() { self.k.clamp(0.0, 1.0) } else { 0.0 };
+        1.0 + (own - 1.0) * k
+    }
+
     /// The `uStyle` value for the mesh shaders.
     pub fn shader_mode(&self) -> i32 {
         if self.is_on() { self.mode as i32 } else { 0 }

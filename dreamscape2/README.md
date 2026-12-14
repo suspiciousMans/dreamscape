@@ -132,3 +132,13 @@ cargo test --release     # storyscript tests check the script loads and answers
 
 Oxidized has no string methods, only free functions (`starts_with(s, p)`, `replace(s, a, b)`), and a script `ui_text`
 answer with a missing slot is treated as no answer.
+
+## House style: the night-printed journal
+Every dream is drawn like an engraving pulled on warm paper, and every screen is set like the journal it is
+printed in. Shaders: `mesh.frag` cuts shadows with screen-space hatching (cross-hatched in deep shade) and inks
+the contours of props and beings; `sky.frag` rules the sky with lines of latitude and outlines the clouds;
+`post.frag` lays the frame between one ink and one paper, inks edges, adds paper tooth and a plate-mark vignette
+(amount in overlay slot `look::PRINT_SLOT`, from `Mood::print()`; the retro looks keep their own character).
+Interface: `src/plate.rs` holds the inks (bone, night, rubric red, ochre, verdigris, madder), the type (IM Fell
+English roman, italic and small caps; IBM Plex Mono for keys only, both OFL) and the pieces (plates, rules,
+lozenges, keycaps, dotted leaders, the engraved eye). Lines written in capitals are set in small capitals.
