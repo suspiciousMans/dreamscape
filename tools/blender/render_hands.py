@@ -3,7 +3,7 @@
     python3 tools/blender/render_hands.py            # writes dreamscape2/assets/hands/*.png
 
 A right hand, palm towards your eyes, is grown from metaballs with jointed fingers, lit in
-Cycles at a small size, then turned into pixel art: a shared skin palette, a Bayer dither
+Cycles as matte plasticine (thumbprint dents, pressed lumps) at a small size, then turned into pixel art: a shared skin palette, a Bayer dither
 and a one-pixel ink outline. The game mirrors it for the left hand (moments.rs).
 
 Frames: six_0..3 are the dream hand (six fingers that will not keep still), five_0..1 the
@@ -61,7 +61,7 @@ def build_hand(fingers, t, wriggle):
         lens = [(0.026 + 0.012 * math.sin(math.pi * i / (n - 1)), 0.02, 0.017) for i in range(n)]
     for i, x in enumerate(xs):
         s = i / (n - 1)
-        r0 = 0.0101 if n == 4 else 0.0088
+        r0 = 0.0113 if n == 4 else 0.0098
         rs = (r0, r0 * 0.88, r0 * 0.78)
         if n == 4 and i == 0:
             rs = tuple(r * 0.86 for r in rs)
@@ -104,17 +104,40 @@ def build_hand(fingers, t, wriggle):
     return o, sleeve
 
 
-def material(name, color, sss=0.0, rough=0.6):
+def material(name, color, rough=0.8, dents=1.0, scale=1.0):
+    """Matte plasticine: no sheen, thumbprint dents and fine smudges pressed into it."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
-    p = mat.node_tree.nodes["Principled BSDF"]
+    nt = mat.node_tree
+    p = nt.nodes["Principled BSDF"]
     p.inputs["Base Color"].default_value = (*color, 1.0)
     p.inputs["Roughness"].default_value = rough
-    if sss > 0:
-        p.inputs["Subsurface Weight"].default_value = sss
-        p.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
-        p.inputs["Subsurface Scale"].default_value = 0.004
+    p.inputs["Specular IOR Level"].default_value = 0.25
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.inputs["Scale"].default_value = 45.0 * scale
+    vor.feature = "SMOOTH_F1"
+    noi = nt.nodes.new("ShaderNodeTexNoise")
+    noi.inputs["Scale"].default_value = 260.0 * scale
+    noi.inputs["Detail"].default_value = 6.0
+    mix = nt.nodes.new("ShaderNodeMath")
+    mix.operation = "MULTIPLY_ADD"
+    mix.inputs[1].default_value = 0.35
+    nt.links.new(noi.outputs["Fac"], mix.inputs[0])
+    nt.links.new(vor.outputs["Distance"], mix.inputs[2])
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.6 * dents
+    bump.inputs["Distance"].default_value = 0.0015
+    nt.links.new(mix.outputs[0], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], p.inputs["Normal"])
     return mat
+
+
+def lumpy(o, amp=0.0006, freq=70.0):
+    """Hand-pressed unevenness, so the hand reads as modelled rather than smooth."""
+    def f(q):
+        return q + Vector((0.6 * bm.noise.noise(q * freq + Vector((7, 3, 1))), 0.0, bm.noise.noise(q * freq))) * amp
+
+    bm.deform(o, f)
 
 
 def light(kind, loc, energy, color, size=0.05):
@@ -137,8 +160,10 @@ def render(fingers, t, wriggle, path):
         o.select_set(True)
         bpy.context.view_layer.objects.active = o
         bpy.ops.object.shade_smooth()
-    hand.data.materials.append(material("skin", (0.8, 0.55, 0.42), sss=0.25, rough=0.5))
-    sleeve.data.materials.append(material("cuff", (0.16, 0.13, 0.24), rough=0.9))
+    lumpy(hand, 0.0011, 45.0)
+    hand.data.materials.append(material("clay", (0.82, 0.42, 0.27), rough=0.85))
+    lumpy(sleeve, 0.0012, 40.0)
+    sleeve.data.materials.append(material("cuffclay", (0.2, 0.15, 0.32), rough=0.9, dents=1.6, scale=0.6))
     sc = bpy.context.scene
     cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
     cam.data.type = "ORTHO"
@@ -146,15 +171,15 @@ def render(fingers, t, wriggle, path):
     cam.location = (0.006, 0.07, 0.5)
     sc.collection.objects.link(cam)
     sc.camera = cam
-    light("AREA", (-0.25, 0.35, 0.35), 1.7, (1.0, 0.86, 0.7), 0.15)  # warm key, upper left
-    light("AREA", (0.3, -0.1, 0.25), 0.35, (0.55, 0.6, 1.0), 0.3)  # cool fill from low right
+    light("AREA", (-0.25, 0.35, 0.35), 2.0, (1.0, 0.9, 0.78), 0.08)  # warm key, upper left
+    light("AREA", (0.3, -0.1, 0.25), 0.25, (0.55, 0.6, 1.0), 0.3)  # cool fill from low right
     light("AREA", (0.05, 0.3, -0.25), 1.8, (0.75, 0.7, 1.0), 0.1)  # rim from behind
     sc.world = bpy.data.worlds.new("w")
     sc.world.use_nodes = True
     sc.world.node_tree.nodes["Background"].inputs[0].default_value = (0.02, 0.018, 0.03, 1)
     sc.render.engine = "CYCLES"
     sc.cycles.device = "CPU"
-    sc.cycles.samples = 48
+    sc.cycles.samples = 64
     sc.render.film_transparent = True
     sc.render.resolution_x, sc.render.resolution_y = W * 2, H * 2
     sc.render.filepath = path
@@ -169,7 +194,7 @@ BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 INK = (34, 20, 30)
 
 
-def pixelate(paths, outs, colors=22):
+def pixelate(paths, outs, colors=18):
     frames = []
     for p in paths:
         im = Image.open(p).convert("RGBA").resize((W, H), Image.BOX)
@@ -198,7 +223,7 @@ def pixelate(paths, outs, colors=22):
                 if not solid[y][x]:
                     continue
                 r, g, b, _ = px[x, y]
-                d = (BAYER[y % 4][x % 4] / 16.0 - 0.5) * 14
+                d = (BAYER[y % 4][x % 4] / 16.0 - 0.5) * 8
                 c = (min(255, max(0, int(r + d))), min(255, max(0, int(g + d))), min(255, max(0, int(b + d))))
                 key = (c[0] >> 2, c[1] >> 2, c[2] >> 2)
                 if key not in cache:
