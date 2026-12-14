@@ -3063,6 +3063,420 @@ BATCH3 = {
 }
 
 
+# ---------------------------------------------------------------------------------
+# Pickups and markers. Metres unless noted; origin at the centre.
+# ---------------------------------------------------------------------------------
+
+
+def pick_shard():
+    # The dream shard, unit like a cube: a long faceted crystal, a smaller one grown out of
+    # its side, chipped facets.
+    main = lathe([(0.5, 0.0), (0.32, 0.22), (-0.3, 0.24), (-0.5, 0.0)], 6)
+    side = lathe([(0.25, 0.0), (0.12, 0.1), (-0.15, 0.11), (-0.25, 0.0)], 5)
+    turned(side, rot_z(0.7), (0.18, -0.08, 0.04))
+    return join(main, side), 120, 15
+
+
+def pick_cage():
+    # A wrought cage for the sealed shard, unit 1 across: hoops and bars with curled tips,
+    # a ring on top to hang from.
+    parts = [tube_ring(0.45, 0.025, y, 5, 20) for y in (-0.5, 0.0, 0.5)]
+    for k in range(6):
+        a = k / 6 * TAU
+        path = [(math.sin(a) * 0.45, -0.55, math.cos(a) * 0.45), (math.sin(a) * 0.5, 0.0, math.cos(a) * 0.5), (math.sin(a) * 0.45, 0.55, math.cos(a) * 0.45), (math.sin(a) * 0.3, 0.7, math.cos(a) * 0.3), (math.sin(a) * 0.36, 0.78, math.cos(a) * 0.36)]
+        parts.append(sweep(path, lambda u: 0.022, 4))
+    top = tube_ring(0.1, 0.02, 0.0, 4, 10)
+    turned(top, rot_x(math.pi / 2), (0, 0.92, 0))
+    return join(*parts, top), 500, 30
+
+
+def pick_splinter():
+    # A shard piece: a thin splinter of crystal, unit like the octahedron it replaces.
+    o = lathe([(0.5, 0.0), (0.1, 0.18), (-0.2, 0.16), (-0.5, 0.0)], 5)
+    deform(o, lambda p: Vector((p.x + 0.08 * p.y, p.y, p.z * 0.7)))
+    return o, 60, 15
+
+
+def pick_letter():
+    # The dream's note: a folded letter, its flap lifted, 0.9 x 1.2 m lying flat.
+    sheet = box((0, 0, 0), (0.45, 0.015, 0.6), 0.004)
+    remesh(sheet, 0.05)
+    deform(sheet, lambda p: Vector((p.x, p.y + 0.04 * math.sin(p.z * 3) + 0.06 * max(0.0, p.x - 0.2), p.z)))
+    flap = slab([(-0.45, 0.0), (0.45, 0.0), (0.0, 0.45)], 0.02)
+    turned(flap, rot_x(-math.pi / 2 + 0.35), (0, 0.03, 0.55))
+    fold = box((0, 0.02, -0.05), (0.44, 0.004, 0.006))
+    return join(sheet, flap, fold), 260, 25
+
+
+def pick_letter_seal():
+    # The wax seal on the flap: a blob with a pressed rim and a sprig.
+    o = lathe([(0.03, 0.0), (0.03, 0.08), (0.01, 0.11), (-0.02, 0.1), (-0.02, 0.0)], 12)
+    turned(o, rot_x(0.35), (0, 0.15, 0.22))
+    return o, 60, 30
+
+
+def pick_chest():
+    # A little travelling chest, 1.0 x 0.7 x 0.8 m, origin at the bottom centre: planked
+    # sides, iron corners and bands, a lock plate. The lid is PickChestLid.
+    body = box((0, 0.3, 0), (0.48, 0.3, 0.38), 0.02)
+    det = []
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            det.append(box((sx * 0.47, 0.3, sz * 0.37), (0.035, 0.31, 0.035), 0.01))
+    for x in (-0.28, 0.28):
+        det.append(box((x, 0.3, 0), (0.03, 0.31, 0.395), 0.005))
+    for y in (0.15, 0.45):
+        for sz in (-1, 1):
+            det.append(box((0, y, sz * 0.385), (0.46, 0.004, 0.006)))
+    det.append(box((0, 0.48, 0.39), (0.07, 0.09, 0.015), 0.01))
+    return join(body, *det), 360, 30
+
+
+def pick_chest_lid():
+    # The domed lid, hinged at its back bottom edge (origin), closed it sits on the chest.
+    rows = []
+    for i in range(9):
+        a = i / 8 * math.pi
+        rows.append((math.cos(a) * 0.4, math.sin(a) * 0.18))
+    pts = [(z, y) for z, y in rows]
+    o = slab([(z, y) for z, y in pts], 1.0, 0.01)
+    turned(o, rot_y(math.pi / 2), (0, 0, 0))
+    bands = []
+    for x in (-0.28, 0.28):
+        b = sweep([(x, math.sin(i / 8 * math.pi) * 0.19, math.cos(i / 8 * math.pi) * 0.41) for i in range(9)], lambda u: 0.02, 4, tip=False, base=False)
+        bands.append(b)
+    hasp = box((0, 0.03, 0.41), (0.05, 0.06, 0.012), 0.006)
+    o = join(o, *bands, hasp)
+    turned(o, None, (0, 0, 0.4))  # hinge at the back edge
+    return o, 260, 30
+
+
+def pick_packet():
+    # A sealed card packet, 0.62 x 0.9 x 0.07 m: a pillowed foil wrapper, a tear strip.
+    o = box((0, 0, 0), (0.31, 0.41, 0.03), 0.02, segs=2)
+    remesh(o, 0.025)
+    deform(o, lambda p: Vector((p.x, p.y, p.z * (1.0 + 0.6 * (1 - (p.y / 0.42) ** 2) * (1 - (p.x / 0.32) ** 2)))))
+    lumps(o, 0.004, 14.0, 2.0)
+    strip = box((0, 0.3, 0.05), (0.31, 0.012, 0.004))
+    return join(o, strip), 300, 35
+
+
+def pick_packet_crimp():
+    # The crimped ends: zigzag seams top and bottom.
+    parts = []
+    for y in (-0.47, 0.47):
+        pts = []
+        for i in range(13):
+            pts.append((-0.33 + i * 0.055, y + (0.03 if i % 2 else -0.03) * (1 if y > 0 else -1) * 0.6))
+        pts += [(0.33, y + (0.04 if y > 0 else -0.04)), (-0.33, y + (0.04 if y > 0 else -0.04))]
+        parts.append(slab(pts, 0.035))
+    return join(*parts), 160, 20
+
+
+def pick_beacon():
+    # One of the hub's four lamp towers, 6.4 m: a tapered tower of stacked stone with
+    # windows, a gallery rail and a lantern cage (the lamp glows in the game).
+    tower = lathe([(5.6, 0.3), (5.5, 0.38), (5.4, 0.38), (5.35, 0.32), (0.3, 0.48), (0.2, 0.6), (0.0, 0.6)], 8)
+    lumps(tower, 0.02, 2.5, 1.0)
+    rail = tube_ring(0.5, 0.025, 5.9, 4, 12)
+    posts = [rod((math.sin(a) * 0.5, 5.5, math.cos(a) * 0.5), (math.sin(a) * 0.5, 5.9, math.cos(a) * 0.5), 0.02, 4) for a in [i / 6 * TAU for i in range(6)]]
+    cage = [rod((math.sin(a) * 0.25, 5.6, math.cos(a) * 0.25), (math.sin(a) * 0.22, 6.5, math.cos(a) * 0.22), 0.025, 4) for a in [i / 4 * TAU + 0.4 for i in range(4)]]
+    cap = lathe([(7.0, 0.0), (6.9, 0.05), (6.5, 0.36), (6.45, 0.0)], 8)
+    wins = [box((math.sin(a) * 0.45, 2.4 + k * 1.6, math.cos(a) * 0.45), (0.08, 0.18, 0.04), 0.01, rot_y(a)) for k in range(2) for a in (0.4, 2.5, 4.4)]
+    return join(tower, rail, *posts, *cage, cap, *wins), 600, 30
+
+
+# ---------------------------------------------------------------------------------
+# Exit doorways, one per door kind (route.rs), standing on the portal. Origin at the
+# foot, facing +Z, about 2.4 m wide and 3.4 m tall; the opening is left empty.
+# ---------------------------------------------------------------------------------
+
+
+def _arch(w, h, thick, spring, sides=4, depth=0.35):
+    """A round-topped surround: two jambs and a half-ring head."""
+    path = [(-w, 0.0, 0)] + [(-w, spring, 0)] + [(-math.cos(a) * w, spring + math.sin(a) * (h - spring), 0) for a in [i / 12 * math.pi for i in range(1, 12)]] + [(w, spring, 0), (w, 0.0, 0)]
+    o = sweep(path, lambda u: thick, sides, tip=True, base=True)
+    deform(o, lambda p: Vector((p.x, p.y, p.z * depth / thick)))
+    return o
+
+
+def exit_plain():
+    # A plain stone arch with a keystone and a step.
+    o = _arch(1.1, 3.3, 0.22, 2.2)
+    key = box((0, 3.35, 0), (0.16, 0.2, 0.2), 0.02)
+    step = box((0, 0.06, 0.2), (1.4, 0.06, 0.45), 0.02)
+    return join(o, key, step), 320, 30
+
+
+def exit_calm():
+    # A soft arch hung with drawn-back curtains, a cushion step.
+    o = _arch(1.1, 3.2, 0.14, 2.3, 6)
+    curt = []
+    for sd in (-1, 1):
+        c = lathe([(3.1, 0.06), (2.0, 0.12), (1.0, 0.2), (0.4, 0.16), (0.0, 0.22)], 8, cap_top=False, cap_bottom=False)
+        deform(c, lambda p, sd=sd: Vector((p.x * 0.6 + sd * (0.92 - 0.1 * (1 - abs(p.y - 1.0) / 2)), p.y, p.z * 0.4 + 0.12)))
+        curt.append(c)
+    tie = [tube_ring(0.18, 0.03, 1.0, 4, 10)]
+    for t_ in tie:
+        turned(t_, None, (-0.92, 0, 0.12))
+    step = Meta(res=0.08).ell((0, 0.12, 0.4), (1.1, 0.14, 0.4)).mesh()
+    return join(o, *curt, *tie, step), 450, 40
+
+
+def exit_hunt():
+    # A toothed gate: jagged jambs and a lintel of fangs hanging into the opening.
+    jambs = [slab([(sd * 1.0, 0.0), (sd * 1.35, 0.0), (sd * 1.3, 1.2), (sd * 1.42, 1.5), (sd * 1.28, 2.2), (sd * 1.4, 2.6), (sd * 1.3, 3.2), (sd * 1.0, 3.2), (sd * 1.05, 2.0)], 0.4) for sd in (-1, 1)]
+    lintel = slab([(-1.45, 3.1), (1.45, 3.1), (1.35, 3.55), (-1.35, 3.55)], 0.45)
+    fangs = []
+    for i in range(7):
+        x = -0.85 + i * 0.28
+        L = 0.35 + 0.25 * ((i * 3) % 4) / 3
+        fangs.append(cone((x, 3.12, 0), (x + 0.03, 3.12 - L, 0.05), 0.08, 5))
+    return join(*jambs, lintel, *fangs), 360, 25
+
+
+def exit_hoard():
+    # A treasure-chest door: a squat banded frame with a domed lid for a head, studs, a
+    # big lock plate on the head.
+    o = _arch(1.1, 3.0, 0.2, 2.4)
+    bands = [box((sd * 1.1, 1.2, 0.0), (0.05, 1.2, 0.24)) for sd in (-1, 1)]
+    studs = [Meta(res=0.03).ball((sd * 1.1, y, 0.22), 0.05).mesh() for sd in (-1, 1) for y in (0.4, 1.0, 1.6, 2.2)]
+    lock = box((0, 3.05, 0.22), (0.2, 0.22, 0.05), 0.03)
+    return join(o, *bands, *studs, lock), 420, 30
+
+
+def exit_rest():
+    # A bedroom door left ajar in its frame, a dressing gown on the hook, slippers.
+    fr = join(box((-1.0, 1.55, 0), (0.08, 1.55, 0.14), 0.02), box((1.0, 1.55, 0), (0.08, 1.55, 0.14), 0.02), box((0, 3.15, 0), (1.08, 0.08, 0.14), 0.02))
+    leaf = box((0.0, 0.0, 0.0), (0.45, 1.5, 0.035), 0.01)
+    turned(leaf, None, (0.45, 1.52, 0))
+    turned(leaf, rot_y(1.2), (-0.93, 0, 0))
+    knob = Meta(res=0.02).ball((-0.93 + math.cos(1.2) * 0.82, 1.5, -math.sin(1.2) * 0.82 + 0.06), 0.05).mesh()
+    gown = Meta(res=0.06).cap((1.15, 2.5, 0.18), (1.2, 1.2, 0.2), 0.16).mesh()
+    slippers = [Meta(res=0.03).ell((x, 0.05, 0.5), (0.07, 0.05, 0.14)).mesh() for x in (-0.25, -0.05)]
+    return join(fr, leaf, knob, gown, *slippers), 360, 30
+
+
+def exit_moth():
+    # A door framed by a great moth's wings: two pairs of scalloped wings either side of a
+    # narrow arch, feathered antennae over the top.
+    o = _arch(0.8, 3.1, 0.12, 2.4)
+    wings = []
+    for sd in (-1, 1):
+        for (y0, sc) in ((2.0, 1.0), (0.9, 0.7)):
+            pts = []
+            for i in range(14):
+                a = i / 13 * math.pi
+                r = sc * (1.0 + 0.1 * math.sin(a * 6))
+                pts.append((sd * (0.85 + math.sin(a) * r * 1.1), y0 + math.cos(a) * r * 0.8))
+            w = slab(pts, 0.05)
+            wings.append(w)
+    ant = [sweep([(sd * 0.1, 3.1, 0), (sd * 0.35, 3.6, 0.05), (sd * 0.6, 3.9, 0.0)], lambda u: 0.03 * (1 - u) + 0.01, 4) for sd in (-1, 1)]
+    return join(o, *wings, *ant), 420, 25
+
+
+def exit_red():
+    # A red lacquer gate: two posts, a double lintel with upturned ends, a tablet between.
+    posts = [lathe([(3.0, 0.14), (0.15, 0.16), (0.0, 0.22)], 8) for _ in (-1, 1)]
+    for p, sd in zip(posts, (-1, 1)):
+        turned(p, None, (sd * 1.1, 0, 0))
+    top = sweep([(-1.75, 3.5, 0), (-1.1, 3.35, 0), (0.0, 3.3, 0), (1.1, 3.35, 0), (1.75, 3.5, 0)], lambda u: 0.12, 4)
+    deform(top, lambda p: Vector((p.x, p.y, p.z * 1.6)))
+    tie = box((0, 2.85, 0), (1.3, 0.07, 0.09), 0.01)
+    tab = box((0, 3.08, 0.02), (0.18, 0.22, 0.04), 0.01)
+    return join(*posts, top, tie, tab), 300, 30
+
+
+def exit_rift():
+    # A torn gap in the world: ragged paper-like edges round an irregular opening, flakes
+    # peeling away.
+    pts_o, pts_i = [], []
+    for i in range(24):
+        a = i / 24 * TAU
+        n = noise.noise(Vector((math.cos(a) * 2, math.sin(a) * 2, 0.5)))
+        r_in = 1.0 + 0.25 * n + 0.1 * (i % 2)
+        pts_i.append((math.sin(a) * r_in * 0.95, 1.7 + math.cos(a) * r_in * 1.5))
+        pts_o.append((math.sin(a) * (r_in + 0.35) * 0.95, 1.7 + math.cos(a) * (r_in + 0.35) * 1.5))
+    bm = bmesh.new()
+    vo = [bm.verts.new((x, y, 0.04)) for x, y in pts_o]
+    vi = [bm.verts.new((x, y, 0.04)) for x, y in pts_i]
+    bo = [bm.verts.new((x, y, -0.04)) for x, y in pts_o]
+    bi = [bm.verts.new((x, y, -0.04)) for x, y in pts_i]
+    n = len(vo)
+    for j in range(n):
+        k = (j + 1) % n
+        bm.faces.new((vo[j], vo[k], vi[k], vi[j]))
+        bm.faces.new((bo[k], bo[j], bi[j], bi[k]))
+        bm.faces.new((vi[j], vi[k], bi[k], bi[j]))
+        bm.faces.new((vo[k], vo[j], bo[j], bo[k]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ring = from_bmesh(bm)
+    deform(ring, lambda p: Vector((p.x, p.y, p.z + 0.12 * noise.noise(p * 2.0))))
+    flakes = []
+    for k in range(5):
+        a = k * 1.3
+        f = slab([(0, 0), (0.15, 0.05), (0.1, 0.18)], 0.02)
+        turned(f, rot_z(a), (math.sin(a) * 1.6, 1.7 + math.cos(a) * 2.1, 0.2))
+        flakes.append(f)
+    return join(ring, *flakes), 300, 20
+
+
+# ---------------------------------------------------------------------------------
+# The basement's leftovers.
+# ---------------------------------------------------------------------------------
+
+
+def base_rug():
+    # A round rug, unit like a cylinder (radius 0.5): a woven border ring, a medallion, a
+    # fringe of tassels; the top stays flat to walk on.
+    top = lathe([(0.5, 0.0), (0.5, 0.42), (0.47, 0.46), (0.3, 0.48), (-0.5, 0.48), (-0.5, 0.0)], 40)
+    def border(p):
+        r = Vector((p.x, 0, p.z)).length
+        d = 0.04 * (smoothstep(0.36, 0.38, r) - smoothstep(0.41, 0.43, r)) + 0.03 * (smoothstep(0.1, 0.12, r) - smoothstep(0.15, 0.17, r))
+        return Vector((p.x, p.y + d if p.y > 0.45 else p.y, p.z))
+    remesh(top, 0.02)
+    deform(top, border)
+    fringe = []
+    for k in range(36):
+        a = k / 36 * TAU
+        fringe.append(box((math.sin(a) * 0.52, -0.3, math.cos(a) * 0.52), (0.008, 0.08, 0.03), 0.0, rot_y(a)))
+    return join(top, *fringe), 500, 30
+
+
+def base_cellar_door():
+    # An old cellar door surround, unit like the wire frame it replaces (x, y -0.5..0.5,
+    # z thin): heavy jambs, a cambered beam, iron strap hinges and a worn sill.
+    jambs = [box((sd * 0.45, 0.0, 0), (0.05, 0.5, 0.5), 0.01) for sd in (-1, 1)]
+    beam = box((0, 0.46, 0), (0.52, 0.06, 0.55), 0.01)
+    deform(beam, lambda p: Vector((p.x, p.y + 0.03 * (1 - (p.x / 0.5) ** 2), p.z)))
+    sill = box((0, -0.48, 0), (0.48, 0.02, 0.6), 0.005)
+    hinges = [box((-0.4, y, 0.52), (0.1, 0.012, 0.01)) for y in (-0.25, 0.25)]
+    return join(*jambs, beam, sill, *hinges), 200, 30
+
+
+def base_step():
+    # A worn wooden step, unit box: a dished tread, a rounded nosing, plank seams.
+    o = box((0, 0, 0), (0.5, 0.5, 0.5), 0.04, segs=2)
+    remesh(o, 0.05)
+    deform(o, lambda p: Vector((p.x, p.y - (0.04 * (1 - (p.z / 0.5) ** 2) * (1 - (p.x / 0.5) ** 2) if p.y > 0.45 else 0.0), p.z)))
+    return o, 160, 30
+
+
+def base_journal():
+    # The ledger: a thick open journal, unit box (scaled flat by the game): two page blocks
+    # bowed up from the spine, a ribbon, a pen in the gutter.
+    pages = []
+    for sd in (-1, 1):
+        p = box((sd * 0.24, 0.0, 0), (0.23, 0.3, 0.46), 0.02)
+        deform(p, lambda q, sd=sd: Vector((q.x, q.y + 0.25 * math.sin(min(1.0, abs(q.x) / 0.47) * math.pi * 0.5) - 0.05, q.z)))
+        pages.append(p)
+    cover = box((0, -0.35, 0), (0.52, 0.12, 0.5), 0.02)
+    pen = rod((-0.02, 0.3, -0.4), (0.03, 0.3, 0.4), 0.025, 5)
+    return join(*pages, cover, pen), 260, 30
+
+
+def base_frame():
+    # A picture frame for a found card, unit box: a moulded border, the card inset.
+    border = []
+    for (x, y, hx, hy) in ((0, 0.46, 0.5, 0.04), (0, -0.46, 0.5, 0.04), (0.46, 0, 0.04, 0.5), (-0.46, 0, 0.04, 0.5)):
+        border.append(box((x, y, 0), (hx, hy, 0.5), 0.02))
+    card = box((0, 0, -0.2), (0.42, 0.42, 0.2))
+    return join(*border, card), 120, 30
+
+
+def obj_plane():
+    # A paper plane, nose along +Y (the game lays it over), unit-ish.
+    body = slab([(0.0, 0.5), (0.3, -0.5), (0.0, -0.35), (-0.3, -0.5)], 0.02)
+    keel = slab([(0.0, 0.5), (0.0, -0.5), (-0.12, -0.45)], 0.02)
+    turned(keel, rot_y(math.pi / 2))
+    deform(body, lambda p: Vector((p.x, p.y, p.z + 0.2 * abs(p.x))))
+    return join(body, keel), 60, 20
+
+
+def obj_key():
+    # An old key, unit: a looped bow, a long shank, a toothed bit.
+    bow = tube_ring(0.18, 0.04, 0.0, 6, 16)
+    turned(bow, rot_x(math.pi / 2), (0, 0.3, 0))
+    shank = rod((0, 0.12, 0), (0, -0.5, 0), 0.04, 6)
+    bit = slab([(0.0, -0.32), (0.16, -0.32), (0.16, -0.38), (0.1, -0.38), (0.1, -0.42), (0.16, -0.42), (0.16, -0.48), (0.0, -0.48)], 0.04)
+    return join(bow, shank, bit), 200, 30
+
+
+def obj_seed():
+    # A winged seed (a sycamore key): a fat seed and one veined wing.
+    seed = Meta(res=0.05).ell((0, -0.35, 0), (0.15, 0.12, 0.1)).mesh()
+    wing = slab([(0.0, -0.3), (0.18, 0.1), (0.12, 0.45), (-0.02, 0.5), (-0.12, 0.2), (-0.08, -0.25)], 0.02)
+    return join(seed, wing), 120, 30
+
+
+def obj_bark():
+    # A curl of bark, unit cylinder space: a rough half-pipe, ridged outside.
+    o = lathe([(0.5, 0.42), (-0.5, 0.4)], 16, lambda th, y, r, u: (r * (1 + 0.06 * math.sin(th * 9)), y, 0.0), cap_top=False, cap_bottom=False)
+    deform(o, lambda p: Vector((p.x, p.y, abs(p.z) * 0.6 + 0.0 if p.x > 0 else p.z)))
+    return o, 160, 30
+
+
+def obj_leaf():
+    # A leaf, unit sphere space flattened: a pointed blade, midrib and veins raised.
+    o = slab([(0.0, -0.5), (0.25, -0.2), (0.35, 0.15), (0.0, 0.5), (-0.35, 0.15), (-0.25, -0.2)], 0.05, 0.02)
+    turned(o, rot_x(math.pi / 2))
+    deform(o, lambda p: Vector((p.x, p.y + 0.1 * p.x * p.x * 4, p.z)))
+    rib = rod((0, 0.04, -0.5), (0, 0.04, 0.5), 0.03, 4)
+    return join(o, rib), 100, 30
+
+
+def obj_photo():
+    # A photograph, unit box: a white border, the picture slightly recessed, a curled corner.
+    o = box((0, 0, 0), (0.5, 0.5, 0.5), 0.02)
+    deform(o, lambda p: Vector((p.x, p.y + (0.3 * (p.x - 0.3) * (p.z - 0.3) if p.x > 0.3 and p.z > 0.3 else 0.0), p.z)))
+    pic = box((0, 0.52, -0.05), (0.42, 0.02, 0.38))
+    return join(o, pic), 80, 30
+
+
+def obj_page():
+    # A folded page, unit box: creased in three, the top fold lifted.
+    parts = []
+    for k, (z, tilt) in enumerate(((-0.33, 0.12), (0.0, 0.0), (0.33, -0.25))):
+        p = box((0, 0, z), (0.5, 0.5, 0.165), 0.0)
+        turned(p, rot_x(tilt), (0, 0, 0))
+        parts.append(p)
+    return join(*parts), 60, 20
+
+
+BATCH4 = {
+    "PickShard": pick_shard,
+    "PickCage": pick_cage,
+    "PickSplinter": pick_splinter,
+    "PickLetter": pick_letter,
+    "PickLetterSeal": pick_letter_seal,
+    "PickChest": pick_chest,
+    "PickChestLid": pick_chest_lid,
+    "PickPacket": pick_packet,
+    "PickPacketCrimp": pick_packet_crimp,
+    "PickBeacon": pick_beacon,
+    "ExitPlain": exit_plain,
+    "ExitCalm": exit_calm,
+    "ExitHunt": exit_hunt,
+    "ExitHoard": exit_hoard,
+    "ExitRest": exit_rest,
+    "ExitMoth": exit_moth,
+    "ExitRed": exit_red,
+    "ExitRift": exit_rift,
+    "BaseRug": base_rug,
+    "BaseCellarDoor": base_cellar_door,
+    "BaseStep": base_step,
+    "BaseJournal": base_journal,
+    "BaseFrame": base_frame,
+    "ObjPlane": obj_plane,
+    "ObjKey": obj_key,
+    "ObjSeed": obj_seed,
+    "ObjBark": obj_bark,
+    "ObjLeaf": obj_leaf,
+    "ObjPhoto": obj_photo,
+    "ObjPage": obj_page,
+}
+
+
 MORE = {
     # Foes.
     "PacerTop": pacer_top,
@@ -3171,6 +3585,7 @@ PARTS = {
     **FLOOR,
     **BATCH2,
     **BATCH3,
+    **BATCH4,
 }
 
 

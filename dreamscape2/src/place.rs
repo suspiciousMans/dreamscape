@@ -302,7 +302,8 @@ mod tests {
         for name in PLACES {
             let i = INFOS.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name}: no model set"));
             for m in i.motifs {
-                assert!(parts(m).len() >= 3, "{name}: {m:?} is too thin to read");
+                // Sculpted now: at least a body and a trim in another tone.
+                assert!(parts(m).len() >= 2, "{name}: {m:?} is too thin to read");
             }
             assert!(!i.memory.is_empty() && !i.arrive.is_empty() && !i.title.is_empty());
         }

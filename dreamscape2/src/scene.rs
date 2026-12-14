@@ -2357,19 +2357,19 @@ impl Scene {
             // The sealed shard: dim, caged in turning rings.
             let p = sim.shard_pos + Vec3::Y * (1.2 + 0.15 * (t * 2.0).sin());
             g.set_fog_cap(gl, 0.35);
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.78, 0.0), &Look::glow([0.55, 0.45, 0.8], 0.6));
-            for k in 0..3 {
-                let a = t * (0.6 + k as f32 * 0.3);
-                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
-            }
+            // A crystal (blend.rs) locked in a wrought cage, a ring still turning round it.
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.0, 0.2), &Look::glow([0.55, 0.45, 0.8], 0.6));
+            g.draw(gl, Mesh::Blend(Part::PickCage), &xform_rot(p - Vec3::Y * 0.1, Vec3::splat(1.5), -t * 0.25, 0.0, 0.0), &Look::glow([0.4, 0.3, 0.55], 0.4));
+            g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.2, 2.2, 0.2), t * 0.6, 0.8, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
             g.set_fog_cap(gl, 1.0);
         } else if !sim.shard_taken && !sim.dream.nightmare {
             let p = sim.shard_pos + Vec3::Y * (0.15 * (t * 2.0).sin());
             if sim.shard_visible_far() {
                 g.set_fog_cap(gl, 0.25);
             }
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5, 0.78, t * 0.9), &Look::glow([0.5, 1.0, 1.0], 1.6));
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5 + 0.8, 0.78, -t * 0.9), &Look::glow([0.8, 1.0, 1.0], 1.6));
+            // The shard: a faceted crystal (blend.rs), a fainter twin turning inside it.
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.6, 1.0, 0.6), t * 1.5, 0.0, 0.15 * (t * 0.9).sin()), &Look::glow([0.5, 1.0, 1.0], 1.6));
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.45, 0.8, 0.45), -t * 1.1 + 0.8, 0.0, 0.6), &Look::glow([0.8, 1.0, 1.0], 1.6));
             g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(2.2), t * 0.7, 0.5 * (t * 0.5).sin(), 0.0), &Look::glow([0.5, 0.9, 1.0], 1.2));
             crate::models::Kit { g, gl }.orbit(p, 1.7, 5, t * 1.2, 0.6, Mesh::Gem, 0.18, &Look::glow([0.9, 1.0, 1.0], 1.8));
             g.set_blend(gl, true);
@@ -2397,6 +2397,25 @@ impl Scene {
         let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(sim, ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 0.8 } else { 0.2 }));
+        // The doorway itself (blend.rs), its shape telling the kind of dream beyond; it turns
+        // to face you.
+        {
+            use crate::route::Door;
+            let door = sim.dream.exits.get(ei).map(|e| e.door).unwrap_or_default();
+            let m = match door {
+                Door::Plain => Part::ExitPlain,
+                Door::Calm => Part::ExitCalm,
+                Door::Hunt => Part::ExitHunt,
+                Door::Hoard => Part::ExitHoard,
+                Door::Rest => Part::ExitRest,
+                Door::Moth => Part::ExitMoth,
+                Door::Red => Part::ExitRed,
+                Door::Rift => Part::ExitRift,
+            };
+            let to = sim.p.pos - pp;
+            let face = to.x.atan2(to.z);
+            g.draw(gl, Mesh::Blend(m), &xform_rot(pp + Vec3::Y * 0.12, Vec3::splat(0.85), face, 0.0, 0.0), &Look::glow(scale3(col, 0.6), if open { 0.45 } else { 0.08 }));
+        }
         for k in 0..8 {
             let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
             let r = 1.3;
@@ -2445,7 +2464,8 @@ impl Scene {
             for k in 0..4 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.785;
                 let o = Vec3::new(a.cos() * 4.2, 0.0, a.sin() * 4.2);
-                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
+                // A lamp tower (blend.rs): stacked stone, a gallery, a lantern cage.
+                g.draw(gl, Mesh::Blend(Part::PickBeacon), &xform_rot(c + o, Vec3::ONE, a, 0.0, 0.0), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
                 g.draw(gl, Mesh::Sphere, &xform(c + o + Vec3::Y * (6.4 + 0.2 * (t * 2.0 + k as f32).sin()), Vec3::splat(0.5)), &Look::glow(col, 1.6));
             }
             g.set_blend(gl, true);
@@ -2470,7 +2490,7 @@ impl Scene {
             }
             let p = at(*c, 1.0 + 0.2 * (t * 2.5 + i as f32).sin());
             g.set_fog_cap(gl, 0.35);
-            g.draw(gl, Mesh::Octahedron, &xform_rot(p, Vec3::new(0.45, 0.7, 0.45), t * 2.0 + i as f32, 0.0, 0.0), &Look::glow([0.6, 1.0, 1.0], 1.7));
+            g.draw(gl, Mesh::Blend(Part::PickSplinter), &xform_rot(p, Vec3::new(0.45, 0.8, 0.45), t * 2.0 + i as f32, 0.0, 0.2), &Look::glow([0.6, 1.0, 1.0], 1.7));
             crate::models::Kit { g, gl }.gimbal(p, 0.65, t * 1.4 + i as f32, &Look::glow([0.7, 1.0, 1.0], 1.3), 0.12);
             g.set_blend(gl, true);
             g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 10.0, Vec3::new(0.12, 20.0, 0.12)), &Look::glow([0.6, 1.0, 1.0], 1.4).alpha(0.3));
@@ -2492,13 +2512,17 @@ impl Scene {
                 continue;
             }
             if sim.caches_open[i] {
-                g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * 0.25, Vec3::new(0.9, 0.5, 0.7)), &Look::flat([0.35, 0.3, 0.25]));
+                // Opened: the chest (blend.rs) with its lid thrown back.
+                g.draw(gl, Mesh::Blend(Part::PickChest), &xform(p, Vec3::splat(0.9)), &Look::flat([0.35, 0.3, 0.25]));
+                g.draw(gl, Mesh::Blend(Part::PickChestLid), &xform_rot(p + Vec3::new(0.0, 0.54, -0.34), Vec3::splat(0.9), 0.0, -1.9, 0.0), &Look::flat([0.3, 0.25, 0.2]));
                 continue;
             }
             let bob = 0.06 * (t * 3.0 + i as f32).sin();
-            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.35 + bob), Vec3::new(1.0, 0.7, 0.8)), &Look::glow([0.95, 0.7, 0.25], 0.5));
-            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.78 + bob), Vec3::new(1.06, 0.18, 0.86)), &Look::glow([1.0, 0.85, 0.4], 1.2));
-            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.4 + bob) + Vec3::Z * 0.42, Vec3::splat(0.18)), &Look::glow([1.0, 1.0, 0.8], 1.6));
+            // A little travelling chest (blend.rs), its lid lifting on its hum, light at the lock.
+            let hum = 0.12 + 0.1 * (t * 3.0 + i as f32).sin();
+            g.draw(gl, Mesh::Blend(Part::PickChest), &xform(p + Vec3::Y * bob, Vec3::ONE), &Look::glow([0.95, 0.7, 0.25], 0.5));
+            g.draw(gl, Mesh::Blend(Part::PickChestLid), &xform_rot(p + Vec3::new(0.0, 0.6 + bob, -0.38), Vec3::ONE, 0.0, -hum, 0.0), &Look::glow([1.0, 0.85, 0.4], 1.2));
+            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.48 + bob) + Vec3::Z * 0.41, Vec3::splat(0.1)), &Look::glow([1.0, 1.0, 0.8], 1.6));
             g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * (0.9 + bob * 2.0), Vec3::splat(1.6), t * 0.4, 0.62, 0.78), &Look::glow([1.0, 0.8, 0.35], 0.9));
             g.draw(gl, Mesh::Spiky, &xform_rot(p + Vec3::Y * (2.0 + bob * 3.0), Vec3::splat(0.45), t, 0.0, 0.0), &Look::glow([1.0, 0.9, 0.5], 1.6));
             g.set_blend(gl, true);
@@ -2528,8 +2552,9 @@ impl Scene {
                 let cream = [1.0, 0.93, 0.7];
                 let bob = 0.12 * (t * 2.2).sin();
                 let p = at(c, 1.15 + bob);
-                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.9, 0.06, 1.2), t * 0.6, 0.2, 0.1), &Look::glow([0.95, 0.86, 0.62], 0.45));
-                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.04, Vec3::new(0.84, 0.03, 0.55), t * 0.6, 0.2, 0.1), &Look::glow([0.85, 0.7, 0.4], 0.5));
+                // A folded letter (blend.rs), its flap lifted, a wax seal on it.
+                g.draw(gl, Mesh::Blend(Part::PickLetter), &xform_rot(p, Vec3::ONE, t * 0.6, 0.2, 0.1), &Look::glow([0.95, 0.86, 0.62], 0.45));
+                g.draw(gl, Mesh::Blend(Part::PickLetterSeal), &xform_rot(p, Vec3::ONE, t * 0.6, 0.2, 0.1), &Look::glow([0.75, 0.2, 0.18], 0.6));
                 g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.55 + 0.1 * (t * 3.0).sin()), Vec3::splat(0.14)), &Look::glow([1.0, 1.0, 0.85], 1.8));
                 g.set_fog_cap(gl, 0.3);
                 g.set_blend(gl, true);
@@ -2547,6 +2572,14 @@ impl Scene {
                 self.draw_effect_item(gl, e, at(c, 0.0), t);
             }
         }
+        // Debug: DREAMSCAPE_DOOR_ROW=1 stands every kind of exit doorway in a row ahead.
+        if std::env::var("DREAMSCAPE_DOOR_ROW").is_ok() {
+            let parts = [Part::ExitPlain, Part::ExitCalm, Part::ExitHunt, Part::ExitHoard, Part::ExitRest, Part::ExitMoth, Part::ExitRed, Part::ExitRift];
+            for (i, m) in parts.iter().enumerate() {
+                let at = sim.p.pos + Vec3::new(-10.5 + i as f32 * 3.0, 0.0, -9.0);
+                g.draw(gl, Mesh::Blend(*m), &xform(at, Vec3::splat(0.85)), &Look::glow(scale3(plain_exit_color(i), 0.6), 0.45));
+            }
+        }
         // Debug: DREAMSCAPE_FX_ROW=1 lays every effect out in a row ahead, for a close-up.
         if std::env::var("DREAMSCAPE_FX_ROW").is_ok() {
             for (i, e) in crate::effects::ALL.iter().enumerate() {
@@ -2560,11 +2593,9 @@ impl Scene {
                 let bob = 0.1 * (t * 1.8).sin();
                 let p = at(c, 1.05 + bob);
                 let yaw = t * 0.9;
-                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.62, 0.9, 0.07), yaw, 0.0, 0.08), &Look::glow(foil, 0.9));
-                // The crimped ends, a shade darker.
-                for dy in [-0.47f32, 0.47] {
-                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * dy, Vec3::new(0.66, 0.06, 0.09), yaw, 0.0, 0.08), &Look::glow(mix(spec.accent, [0.2, 0.2, 0.3], 0.3), 1.0));
-                }
+                // A pillowed foil wrapper (blend.rs); the crimped ends a shade darker.
+                g.draw(gl, Mesh::Blend(Part::PickPacket), &xform_rot(p, Vec3::ONE, yaw, 0.0, 0.08), &Look::glow(foil, 0.9));
+                g.draw(gl, Mesh::Blend(Part::PickPacketCrimp), &xform_rot(p, Vec3::ONE, yaw, 0.0, 0.08), &Look::glow(mix(spec.accent, [0.2, 0.2, 0.3], 0.3), 1.0));
                 g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.75 + 0.08 * (t * 3.0).sin()), Vec3::splat(0.11)), &Look::glow(foil, 1.8));
                 g.set_fog_cap(gl, 0.3);
                 g.set_blend(gl, true);

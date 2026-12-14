@@ -73,6 +73,13 @@ parts!(
     ShadowBody,
     // Far sky pieces.
     SkyCottage, SkyCottageRoof, SkyArch, SkySpire, BalloonToy, SkyLantern, SkyLanternFrame, SkySpirit,
+    // Pickups and markers.
+    PickShard, PickCage, PickSplinter, PickLetter, PickLetterSeal, PickChest, PickChestLid, PickPacket, PickPacketCrimp, PickBeacon,
+    // Exit doorways, one per door kind (route.rs).
+    ExitPlain, ExitCalm, ExitHunt, ExitHoard, ExitRest, ExitMoth, ExitRed, ExitRift,
+    // The basement's leftovers, and the objects the notes speak of.
+    BaseRug, BaseCellarDoor, BaseStep, BaseJournal, BaseFrame,
+    ObjPlane, ObjKey, ObjSeed, ObjBark, ObjLeaf, ObjPhoto, ObjPage,
 );
 
 const SRC: &str = include_str!("../assets/models/dreamscape.obj");
