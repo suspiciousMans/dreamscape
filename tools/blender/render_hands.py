@@ -22,7 +22,7 @@ from PIL import Image  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "dreamscape2", "assets", "hands")
-W, H = 168, 252  # pixel size of one frame
+W, H = 216, 252  # pixel size of one frame (wide enough for a spread thumb)
 
 
 def finger(m, base, ang, lens, rs, curl, side_lean):
