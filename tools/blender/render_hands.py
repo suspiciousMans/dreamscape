@@ -75,8 +75,10 @@ def build_hand(fingers, t, wriggle, curl=0.0, point=False, thumb_in=0.0, spread=
     tw = wriggle * math.sin(t * math.tau + 4.0)
     a = Vector((0.036, 0.022, 0.006))
     b = a + Vector((0.026, 0.026, 0.008))
-    c = b + Vector((0.016 + 0.004 * tw - 0.036 * thumb_in, 0.024 - 0.006 * thumb_in, 0.006 + 0.016 * thumb_in))
-    d = c + Vector((0.008 - 0.03 * thumb_in, 0.02 - 0.012 * thumb_in, 0.004 + 0.008 * thumb_in))
+    # Tucked in (fist, point), the thumb lies up along the side of the curled index finger,
+    # still a whole digit, rather than folding out of sight.
+    c = b + Vector((0.016 + 0.004 * tw - 0.016 * thumb_in, 0.024 + 0.002 * thumb_in, 0.006 + 0.008 * thumb_in))
+    d = c + Vector((0.008 - 0.012 * thumb_in, 0.02 + 0.002 * thumb_in, 0.004 + 0.006 * thumb_in))
     m.cap(a, b, 0.0125)
     m.cap(b, c, 0.0105)
     m.cap(c, d, 0.0092)
