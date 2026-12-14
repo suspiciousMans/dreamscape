@@ -2346,6 +2346,355 @@ FLOOR = {
 }
 
 
+# ---------------------------------------------------------------------------------
+# First-person hands. Origin at the wrist, fingers up +Y, palm facing +Z (towards your
+# eyes), metres. Fingers are their own part so the game can count and wiggle them.
+# ---------------------------------------------------------------------------------
+
+
+def _palm(side):
+    m = Meta(res=0.006)
+    m.ell((0.0, 0.05, 0.0), (0.045, 0.052, 0.016))  # palm
+    m.ell((0.0, 0.0, -0.002), (0.034, 0.03, 0.017))  # heel of the hand
+    m.ell((side * 0.03, 0.03, 0.006), (0.016, 0.03, 0.014))  # thenar pad
+    for k, x in enumerate((-0.033, -0.011, 0.011, 0.033)):
+        m.ball((x, 0.1, 0.0), 0.014)  # knuckles
+    # The thumb: two joints reaching out and up from the heel.
+    a = Vector((side * 0.04, 0.025, 0.004))
+    b = Vector((side * 0.068, 0.06, 0.012))
+    c = Vector((side * 0.08, 0.092, 0.016))
+    m.cap(a, b, 0.0115)
+    m.cap(b, c, 0.0095)
+    o = m.mesh()
+    # Creases across the palm: life line and heart line, pressed in.
+    def crease(p):
+        if p.z < 0.004:
+            return p
+        d1 = abs((p.x - side * 0.01) ** 2 / 0.0016 + (p.y - 0.01) ** 2 / 0.0036 - 1.0)
+        d2 = abs(p.y - 0.078 + 0.12 * p.x * side)
+        k = 0.002 * (smoothstep(0.12, 0.0, d1) * (p.y < 0.065) + smoothstep(0.004, 0.0, d2) * (abs(p.x) < 0.04))
+        return p - Vector((0, 0, k))
+    deform(o, crease)
+    return o
+
+
+def hand_palm_r():
+    return _palm(1.0), 700, 40
+
+
+def hand_palm_l():
+    return _palm(-1.0), 700, 40
+
+
+def hand_finger():
+    # One finger, rooted at the origin, one unit long along +Y: three segments with knuckle
+    # creases, a rounded pad at the tip and a nail on the back (-Z).
+    m = Meta(res=0.03)
+    pts = [Vector((0, 0, 0)), Vector((0, 0.42, 0.01)), Vector((0, 0.72, 0.02)), Vector((0, 0.92, 0.02))]
+    rs = [0.13, 0.115, 0.1]
+    for i in range(3):
+        m.cap(pts[i], pts[i + 1], rs[i])
+    m.ball((0, 0.92, 0.02), 0.095)
+    o = m.mesh()
+    def joints(p):
+        for y in (0.42, 0.72):
+            if p.z > 0:
+                p = p - Vector((0, 0, 0.015 * smoothstep(0.035, 0.0, abs(p.y - y))))
+        return p
+    deform(o, joints)
+    nail = slab([(-0.065, 0.72), (0.065, 0.72), (0.07, 0.9), (0.0, 0.95), (-0.07, 0.9)], 0.02)
+    turned(nail, None, (0, 0, -0.085))
+    deform(nail, lambda p: Vector((p.x, p.y, p.z - 0.6 * p.x * p.x)))
+    return join(o, nail), 260, 40
+
+
+def hand_sleeve():
+    # A frayed cuff round the wrist, origin at the wrist, reaching back down -Y.
+    prof = [(0.03, 0.055), (0.0, 0.06), (-0.12, 0.062), (-0.13, 0.0)]
+    def shape(th, y, r, u):
+        fray = 0.006 * noise.noise(Vector((math.cos(th) * 4, math.sin(th) * 4, 0.0))) if u < 0.2 else 0.0
+        fold = 0.004 * math.sin(th * 7 + y * 30)
+        return r + fold, y + (0.01 * max(0.0, math.sin(th * 5)) if u < 0.1 else 0.0), fray
+    o = lathe(prof, 20, shape, cap_top=False)
+    deform(o, lambda p: Vector((p.x, p.y, p.z * 0.65)))
+    return o, 300, 40
+
+
+# ---------------------------------------------------------------------------------
+# Dream walls, one kit per style. Unit size like the primitive they replace (cube: x, y, z
+# -0.5..0.5; cylinder: radius 0.5, y -0.5..0.5; roof: a cone's footprint and height).
+# ---------------------------------------------------------------------------------
+
+
+def wall_panel():
+    # An office partition: a frame, a fabric inset with a seam, a skirting, a vent grille.
+    frame = box((0, 0, 0), (0.5, 0.5, 0.5), 0.02)
+    insets = []
+    for sz in (-1, 1):
+        insets.append(box((0, 0.05, sz * 0.5), (0.44, 0.38, 0.015), 0.01))
+        insets.append(box((0, 0.05, sz * 0.515), (0.003, 0.36, 0.004)))
+        insets.append(box((0, -0.47, sz * 0.5), (0.5, 0.03, 0.02), 0.005))
+        for k in range(4):
+            insets.append(box((0.3, 0.38 + k * 0.025, sz * 0.51), (0.1, 0.006, 0.006)))
+    return join(frame, *insets), 300, 30
+
+
+def wall_panel2():
+    # A filing wall: three tall drawers with handles and card slots, a cornice on top.
+    body = box((0, 0, 0), (0.5, 0.5, 0.5), 0.015)
+    det = [box((0, 0.49, 0), (0.52, 0.02, 0.52), 0.01)]
+    for sz in (-1, 1):
+        for k in range(3):
+            y = -0.32 + k * 0.32
+            det.append(box((0, y, sz * 0.5), (0.45, 0.14, 0.012), 0.008))
+            det.append(box((0, y + 0.02, sz * 0.515), (0.08, 0.012, 0.012), 0.004))
+            det.append(box((0, y + 0.08, sz * 0.512), (0.06, 0.025, 0.004)))
+    return join(body, *det), 360, 30
+
+
+def wall_column():
+    # A broken fluted column, unit cylinder: a moulded base, flutes, a cracked-off top.
+    prof = [(0.5, 0.0), (0.5, 0.36), (0.46, 0.4), (-0.4, 0.42), (-0.43, 0.48), (-0.47, 0.5), (-0.5, 0.5), (-0.5, 0.0)]
+
+    def shape(th, y, r, u):
+        flute = 1.0 - 0.06 * max(0.0, math.cos(th * 16)) ** 2 * smoothstep(-0.38, -0.3, y)
+        top = y
+        if y > 0.45:
+            top = y - 0.12 * (noise.noise(Vector((math.cos(th) * 1.5, math.sin(th) * 1.5, 0.0))) + 0.5)
+        return r * flute, top, 0.0
+
+    o = lathe(prof, 48, shape)
+    lumps(o, 0.012, 5.0, 2.0)
+    return o, 600, 30
+
+
+def wall_capstone():
+    # A cracked capstone, unit box: chamfered, split across with one corner broken away.
+    o = box((0, 0, 0), (0.5, 0.5, 0.5), 0.06)
+    remesh(o, 0.04)
+    def f(p):
+        crack = 0.05 * smoothstep(0.04, 0.0, abs(p.x - 0.1 - 0.2 * math.sin(p.z * 4)))
+        q = p - Vector((0, crack * (p.y > 0.3), 0))
+        if p.x > 0.3 and p.z > 0.3:
+            q = q - Vector((0.08, 0.1, 0.08)) * smoothstep(0.3, 0.5, min(p.x, p.z))
+        return q
+    deform(o, f)
+    lumps(o, 0.015, 6.0, 3.0)
+    return o, 300, 30
+
+
+def wall_gumdrop():
+    # A soft squashed gumdrop, unit sphere-ish: sugar-crust lumps, a pinched waist at the
+    # floor, a dimple on top.
+    prof = [(0.5, 0.0), (0.48, 0.2), (0.4, 0.36), (0.2, 0.47), (-0.1, 0.5), (-0.35, 0.47), (-0.45, 0.4), (-0.5, 0.33), (-0.5, 0.0)]
+    o = lathe(prof, 32, lambda th, y, r, u: (r * (1 + 0.04 * math.sin(th * 5 + y * 3)), y - (0.03 if r < 0.05 and y > 0 else 0.0), 0.0))
+    remesh(o, 0.03)
+    lumps(o, 0.02, 9.0, 4.0)
+    smooth(o, 0.3, 1)
+    return o, 500, 60
+
+
+def wall_house():
+    # A little timber house, unit box: posts and a beam frame, paper window panes, a
+    # sliding door on the front, raised on a stone footing.
+    body = box((0, 0.02, 0), (0.46, 0.48, 0.46), 0.01)
+    det = [box((0, -0.47, 0), (0.5, 0.04, 0.5), 0.02)]
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            det.append(box((sx * 0.47, 0.02, sz * 0.47), (0.035, 0.5, 0.035), 0.008))
+    for y in (0.46, -0.05):
+        for sz in (-1, 1):
+            det.append(box((0, y, sz * 0.47), (0.5, 0.025, 0.03), 0.006))
+            det.append(box((sz * 0.47, y, 0), (0.03, 0.025, 0.5), 0.006))
+    for sz in (-1, 1):
+        for x in (-0.22, 0.22):
+            det.append(box((x, 0.2, sz * 0.465), (0.13, 0.16, 0.01)))
+            det.append(box((x, 0.2, sz * 0.48), (0.003, 0.16, 0.006)))
+            det.append(box((x, 0.2, sz * 0.48), (0.13, 0.003, 0.006)))
+    det.append(box((0.0, -0.22, 0.47), (0.16, 0.24, 0.015), 0.005))
+    return join(body, *det), 500, 30
+
+
+def wall_roof():
+    # A curled roof, a cone's footprint (radius 0.5, y -0.5..0.5): four hipped faces whose
+    # eaves flick up at the corners, tiles in ridges, a little cap.
+    segs = 32
+    rows = []
+    for i, (y, r) in enumerate([(0.5, 0.02), (0.35, 0.16), (0.1, 0.3), (-0.2, 0.42), (-0.42, 0.5), (-0.5, 0.5)]):
+        row = []
+        for j in range(segs):
+            th = j / segs * TAU
+            sq = 1.0 / max(abs(math.cos(th)), abs(math.sin(th)))  # squared-off footprint
+            rr = r * (0.75 + 0.25 * sq) * 0.82
+            lift = 0.08 * (abs(math.sin(th * 2)) ** 4) * (i >= 4)
+            ridge = 0.008 * math.sin(th * 28) * (0 < i < 5)
+            row.append(Vector((math.sin(th) * (rr + ridge), y + lift, math.cos(th) * (rr + ridge))))
+        rows.append(row)
+    o = grid_mesh(rows, True, Vector((0, 0.5, 0)), Vector((0, -0.45, 0)))
+    cap = lathe([(0.62, 0.0), (0.58, 0.04), (0.5, 0.05), (0.48, 0.0)], 8)
+    return join(o, cap), 400, 30
+
+
+def wall_twist():
+    # A corkscrew pillar, unit box: a square shaft wrung half a turn, with grooves spiralling
+    # round its faces.
+    o = box((0, 0, 0), (0.42, 0.5, 0.42), 0.06, segs=2)
+    remesh(o, 0.03)
+    def f(p):
+        a = p.y * math.pi * 0.9
+        c, s = math.cos(a), math.sin(a)
+        q = Vector((p.x * c - p.z * s, p.y, p.x * s + p.z * c))
+        bulge = 1.0 + 0.12 * math.cos(p.y * math.pi * 2)
+        return Vector((q.x * bulge, q.y, q.z * bulge))
+    deform(o, f)
+    lumps(o, 0.01, 8.0, 1.0)
+    return o, 500, 35
+
+
+# ---------------------------------------------------------------------------------
+# Trees and plants. Origin at the foot, metres.
+# ---------------------------------------------------------------------------------
+
+
+def tree_trunk():
+    # A twisting trunk rising 3.1 m, branches reaching out to hold the canopy pads at
+    # y 2.9, 3.65 and 4.4, roots gripping the ground.
+    pts = []
+    for i in range(14):
+        u = i / 13
+        pts.append((0.25 * math.sin(u * 5.0), u * 4.3, 0.25 * math.cos(u * 5.0) - 0.25))
+    parts = [sweep(pts, lambda u: 0.3 - 0.22 * u, 8)]
+    for k, (y, a, L) in enumerate(((2.85, 0.5, 1.0), (3.55, 2.6, 0.8), (3.2, 4.4, 0.9), (4.1, 1.4, 0.55))):
+        c = Vector(pts[int(y / 4.3 * 13)])
+        tip = c + Vector((math.sin(a) * L, 0.25, math.cos(a) * L))
+        mid = (c + tip) * 0.5 + Vector((0, 0.15, 0))
+        parts.append(sweep([c, mid, tip], lambda u: 0.12 - 0.08 * u, 6))
+    for a in (0.4, 1.9, 3.3, 4.8):
+        parts.append(sweep([(0, 0.5, -0.25), (math.sin(a) * 0.45, 0.12, math.cos(a) * 0.45 - 0.25), (math.sin(a) * 0.75, -0.03, math.cos(a) * 0.75 - 0.25)], lambda u: 0.15 - 0.11 * u, 5))
+    o = join(*parts)
+    lumps(o, 0.025, 3.5, 2.0)
+    return o, 500, 30
+
+
+def tree_pad():
+    # A canopy pad, unit disc (radius 0.5, y -0.5..0.5 squashed by the game): lobed, puffed
+    # on top, flat underneath, like a cloud of leaves.
+    m = Meta(res=0.035)
+    m.ell((0, 0.05, 0), (0.42, 0.25, 0.42))
+    for k in range(7):
+        a = k / 7 * TAU + 0.3
+        m.ell((math.sin(a) * 0.3, 0.0 + 0.08 * math.sin(k * 2.1), math.cos(a) * 0.3), (0.2, 0.22, 0.2))
+    o = m.mesh()
+    deform(o, lambda p: Vector((p.x, max(p.y, -0.15) + 0.1 * (p.y < -0.12) * 0, p.z)))
+    lumps(o, 0.04, 5.0, 9.0)
+    return o, 400, 40
+
+
+def tree_crystal():
+    # A crystal tree: a trunk of stacked faceted nodes rising 3 m, kinked at each joint,
+    # with a cluster of points where the crown springs from.
+    parts = []
+    y = 0.0
+    x = 0.0
+    for k in range(5):
+        h = 0.75 - k * 0.08
+        r = 0.26 - k * 0.03
+        node = lathe([(h, 0.0), (h * 0.8, r * 0.7), (h * 0.5, r), (h * 0.15, r * 0.8), (0.0, r * 0.5)], 6, cap_bottom=True)
+        turned(node, rot_z(0.08 * (1 if k % 2 else -1)), (x, y, 0))
+        parts.append(node)
+        y += h * 0.92
+        x += 0.06 * (1 if k % 2 else -1)
+    for k in range(5):
+        a = k / 5 * TAU
+        parts.append(cone((x, y - 0.1, 0), (x + math.sin(a) * 0.45, y + 0.45, math.cos(a) * 0.45), 0.09, 5))
+    return join(*parts), 300, 20
+
+
+def tree_blade():
+    # A leaf blade, rooted at the origin and reaching one unit up +Y, folded down its spine
+    # and curving outward (+Z) at the tip.
+    rows = []
+    n = 10
+    for i in range(n):
+        u = i / (n - 1)
+        half = 0.22 * math.sin(math.pi * min(1.0, 0.1 + u * 0.95)) ** 0.7 + 0.01
+        z = 0.35 * u * u
+        rows.append([Vector((s * half, u, z + 0.08 * abs(s) * half / 0.22)) for s in (-1, -0.5, 0, 0.5, 1)])
+    bm = bmesh.new()
+    top = [[bm.verts.new(p + Vector((0, 0, 0.01))) for p in r] for r in rows]
+    bot = [[bm.verts.new(p - Vector((0, 0, 0.01))) for p in r] for r in rows]
+    for i in range(n - 1):
+        for j in range(4):
+            bm.faces.new((top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i + 1][j]))
+            bm.faces.new((bot[i][j], bot[i + 1][j], bot[i + 1][j + 1], bot[i][j + 1]))
+    for i in range(n - 1):
+        for j in (0, 4):
+            bm.faces.new((top[i][j], top[i + 1][j], bot[i + 1][j], bot[i][j]))
+    for j in range(4):
+        bm.faces.new((top[-1][j], bot[-1][j], bot[-1][j + 1], top[-1][j + 1]))
+        bm.faces.new((top[0][j], top[0][j + 1], bot[0][j + 1], bot[0][j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return from_bmesh(bm), 160, 30
+
+
+def reeds():
+    # A clump of reeds about a metre tall: blades fanning out, two seed heads.
+    parts = []
+    for k in range(9):
+        a = k * 2.4
+        lean = 0.15 + 0.1 * (k % 3)
+        h = 0.7 + 0.12 * ((k * 5) % 4)
+        base = Vector((math.sin(a) * 0.06, 0, math.cos(a) * 0.06))
+        tip = base + Vector((math.sin(a) * lean, h, math.cos(a) * lean))
+        mid = (base + tip) * 0.5 + Vector((0, 0.05, 0))
+        parts.append(sweep([base, mid, tip], lambda u: 0.022 * (1 - u) + 0.003, 4))
+    for a in (0.8, 3.6):
+        stem = sweep([(0, 0, 0), (math.sin(a) * 0.1, 0.7, math.cos(a) * 0.1), (math.sin(a) * 0.15, 1.15, math.cos(a) * 0.15)], lambda u: 0.01, 4)
+        head = Meta(res=0.02).cap((math.sin(a) * 0.15, 1.08, math.cos(a) * 0.15), (math.sin(a) * 0.17, 1.3, math.cos(a) * 0.17), 0.035).mesh()
+        parts += [stem, head]
+    return join(*parts), 300, 30
+
+
+def mushrooms():
+    # A cluster of toadstools, the tallest about 0.5 m: domed caps with a lip, gills under,
+    # stout stems, spots raised on the caps.
+    parts = []
+    for k, (x, z, h, r) in enumerate(((0.0, 0.0, 0.5, 0.22), (0.22, 0.12, 0.3, 0.14), (-0.18, 0.15, 0.22, 0.1), (0.05, -0.22, 0.35, 0.15))):
+        stem = lathe([(h, 0.0), (h, r * 0.3), (h * 0.5, r * 0.25), (0.02, r * 0.35), (0.0, r * 0.38), (0.0, 0.0)], 10)
+        cap = lathe([(h + r * 0.75, 0.0), (h + r * 0.7, r * 0.35), (h + r * 0.45, r * 0.8), (h + r * 0.12, r), (h, r * 0.98), (h + r * 0.08, r * 0.3), (h + r * 0.08, 0.0)], 14)
+        for s in range(4):
+            a = s * 1.6 + k
+            sp = Meta(res=0.015).ball((math.sin(a) * r * 0.55, h + r * 0.62, math.cos(a) * r * 0.55), r * 0.12).mesh()
+            parts.append(sp)
+        tilt = rot_z(0.12 * (k - 1.5))
+        m = join(stem, cap)
+        turned(m, tilt, (x, 0, z))
+        parts.append(m)
+    return join(*parts), 500, 35
+
+
+BATCH2 = {
+    "HandPalmR": hand_palm_r,
+    "HandPalmL": hand_palm_l,
+    "HandFinger": hand_finger,
+    "HandSleeve": hand_sleeve,
+    "WallPanel": wall_panel,
+    "WallPanel2": wall_panel2,
+    "WallColumn": wall_column,
+    "WallCapstone": wall_capstone,
+    "WallGumdrop": wall_gumdrop,
+    "WallHouse": wall_house,
+    "WallRoof": wall_roof,
+    "WallTwist": wall_twist,
+    "TreeTrunk": tree_trunk,
+    "TreePad": tree_pad,
+    "TreeCrystal": tree_crystal,
+    "TreeBlade": tree_blade,
+    "Reeds": reeds,
+    "Mushrooms": mushrooms,
+}
+
+
 MORE = {
     # Foes.
     "PacerTop": pacer_top,
@@ -2452,6 +2801,7 @@ PARTS = {
     **MORE,
     **_place_parts(),
     **FLOOR,
+    **BATCH2,
 }
 
 

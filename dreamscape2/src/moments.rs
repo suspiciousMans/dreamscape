@@ -124,9 +124,9 @@ pub fn draw_lucid_meter(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32)
     bar.right() + 12.0 * u
 }
 
-/// Two hands in front of you, held up to the light. They have too many fingers
-/// until you look properly: then there are five, and you know you are dreaming.
-pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
+/// Looking at your hands: the world dims behind them and the words come. The hands
+/// (too many fingers until you look properly) are drawn in the scene.
+pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, _t: f32) {
     if l.hands <= 0.0 {
         return;
     }
@@ -137,31 +137,7 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
     let dim = 0.35 * (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
-    let fingers = if clear > 0.0 { 5 } else { 6 };
-    let skin = Color32::from_rgb(236, 206, 184);
-    let edge = Color32::from_rgb(110, 70, 70);
-    let alpha = (0.55 + 0.4 * clear) * rise;
-    for side in [-1.0f32, 1.0] {
-        let base = Pos2::new(m.w * 0.5 + side * 150.0 * u, m.h + 40.0 * u - rise * 240.0 * u);
-        let tilt = -side * 0.22;
-        let rot = |v: Vec2| Vec2::new(v.x * tilt.cos() - v.y * tilt.sin(), v.x * tilt.sin() + v.y * tilt.cos());
-        // Palm.
-        let palm = [Vec2::new(-52.0, 0.0), Vec2::new(52.0, 0.0), Vec2::new(60.0, -100.0), Vec2::new(-60.0, -100.0)];
-        let pts: Vec<Pos2> = palm.iter().map(|v| base + rot(*v * u)).collect();
-        p.add(Shape::convex_polygon(pts, a(skin, alpha), Stroke::new(2.0 * u, a(edge, alpha))));
-        for f in 0..fingers {
-            let s = f as f32 / (fingers - 1) as f32;
-            let wob = if clear < 1.0 { (t * 5.0 + f as f32 * 1.3 + side).sin() * 0.12 * (1.0 - clear) } else { 0.0 };
-            let ang = (-0.55 + 1.1 * s) * 0.9 + wob;
-            let len = (88.0 - (s - 0.5).abs() * 36.0 + if f == fingers - 1 && clear == 0.0 { 10.0 } else { 0.0 }) * u;
-            let root = base + rot(Vec2::new(-48.0 + 96.0 * s, -96.0) * u);
-            let dir = rot(Vec2::new(ang.sin(), -ang.cos()));
-            let tip = root + dir * len;
-            p.line_segment([root, tip], Stroke::new(20.0 * u, a(edge, alpha)));
-            p.line_segment([root, tip], Stroke::new(16.0 * u, a(skin, alpha)));
-            p.circle_filled(tip, 8.0 * u, a(skin, alpha));
-        }
-    }
+    // The hands themselves are sculpted and drawn in the scene (scene.rs `draw_hands`).
     let msg = if clear > 0.0 { "five fingers. you are dreaming." } else { "you look at your hands..." };
     let k2 = (k / 0.15).min(1.0);
     text(p, Pos2::new(m.w * 0.5, m.h * 0.9), Align2::CENTER_CENTER, msg, 34.0 * u, a(if clear > 0.0 { GOLD } else { PAPER }, k2));

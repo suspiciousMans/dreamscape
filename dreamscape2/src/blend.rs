@@ -58,6 +58,12 @@ parts!(
     // Island floors: tile tops (unit cube) and hanging undersides (unit, top at y 0.5).
     TileStone, TileFloor, TileSoft, TileEarth,
     UnderRock, UnderRock2, UnderRoots, UnderFound, UnderCloud,
+    // Your hands (wrist origin, fingers up, palm to your eyes).
+    HandPalmR, HandPalmL, HandFinger, HandSleeve,
+    // Dream walls, a kit per style.
+    WallPanel, WallPanel2, WallColumn, WallCapstone, WallGumdrop, WallHouse, WallRoof, WallTwist,
+    // Trees and plants.
+    TreeTrunk, TreePad, TreeCrystal, TreeBlade, Reeds, Mushrooms,
 );
 
 const SRC: &str = include_str!("../assets/models/dreamscape.obj");

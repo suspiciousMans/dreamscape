@@ -481,6 +481,7 @@ impl Scene {
         self.draw_beings(gl, sim, &spec, t, far);
         self.draw_dreamers(gl, sim, t, far);
         self.draw_player(gl, sim, t, settings_motion);
+        self.draw_hands(gl, sim, cam, t);
         // The sea, the wind and the doors.
         {
             let spec = sim.look_spec();
@@ -838,7 +839,9 @@ impl Scene {
                 let lift = 0.25 + k * 0.6 + 0.08 * (t * 0.8 + k * 9.0).sin();
                 let lean = (k - 0.5) * 0.06;
                 let thin = if k > 0.5 { 0.35 } else { 0.86 };
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 1.1, h, CELL * thin), yaw, 0.0, lean), &look(col, base_e));
+                // Sculpted (blend.rs): a fabric office partition, or a wall of filing drawers.
+                let panel = if k > 0.5 { Part::WallPanel } else { Part::WallPanel2 };
+                g.draw(gl, Mesh::Blend(panel), &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 1.1, h, CELL * thin), yaw, 0.0, lean), &look(col, base_e));
                 g.set_blend(gl, true);
                 g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, 0.02, wz), Vec3::new(CELL * 0.9, 0.02, CELL * 0.9)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.45));
                 g.set_blend(gl, false);
@@ -848,15 +851,19 @@ impl Scene {
                 }
                 if k > 0.82 && k <= 0.9 {
                     // A door in the wall that does not open.
-                    g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 1.1, wz + CELL * 0.5), Vec3::new(0.9, 2.1, 0.08)), &Look::flat(scale3(spec.accent, 0.6)));
-                    g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx + 0.3, 1.05, wz + CELL * 0.52), Vec3::splat(0.09)), &Look::glow([1.0, 0.9, 0.6], 1.0));
+                    // The real place's fire door (blend.rs), in its frame, its push bar lit.
+                    let at = xform(Vec3::new(wx, 0.0, wz + CELL * 0.5), Vec3::splat(0.95));
+                    g.draw(gl, Mesh::Blend(Part::PlDoorD), &at, &Look::flat(scale3(col, 0.45)));
+                    g.draw(gl, Mesh::Blend(Part::PlDoor), &at, &Look::flat(scale3(spec.accent, 0.6)));
+                    g.draw(gl, Mesh::Blend(Part::PlDoorA), &at, &Look::glow([1.0, 0.9, 0.6], 1.0));
                 }
             }
             Style::Vast => {
                 // Monoliths and broken columns.
                 let r = CELL * (0.42 + 0.1 * k);
-                g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(r * 2.0, h, r * 2.0)), &look(col, base_e));
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), yaw, (k - 0.5) * 0.3, 0.0), &look(scale3(col, 1.1), base_e));
+                // A broken fluted column under a cracked capstone (blend.rs).
+                g.draw(gl, Mesh::Blend(Part::WallColumn), &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(r * 2.0, h, r * 2.0), yaw, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallCapstone), &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), yaw, (k - 0.5) * 0.3, 0.0), &look(scale3(col, 1.1), base_e));
                 if k > 0.75 {
                     g.draw(gl, Mesh::Gem, &xform_rot(Vec3::new(wx, h + 1.0 + 0.15 * (t * 0.8 + k * 9.0).sin(), wz), Vec3::new(0.8, 1.6, 0.8), t * 0.3 + k * 6.0, 0.0, 0.0), &Look::glow(spec.accent, 0.5));
                     g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(wx, h + 1.0, wz), Vec3::new(1.8, 1.8, 0.12), t * 0.2, std::f32::consts::FRAC_PI_2 + 0.3, 0.0), &Look::glow(spec.accent, 0.6));
@@ -868,7 +875,7 @@ impl Scene {
             Style::Playful => {
                 // Soft round lumps that breathe.
                 let bob = 0.08 * (t * 2.0 + k * 6.0).sin();
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, h * 0.42, wz), Vec3::new(CELL * 1.12, h * 0.95 + bob, CELL * 1.12)), &look(col, base_e + 0.05));
+                g.draw(gl, Mesh::Blend(Part::WallGumdrop), &xform_rot(Vec3::new(wx, h * 0.42, wz), Vec3::new(CELL * 1.12, h * 0.95 + bob, CELL * 1.12), yaw, 0.0, 0.0), &look(col, base_e + 0.05));
                 if k > 0.65 {
                     g.draw(gl, Mesh::Knot, &xform_rot(Vec3::new(wx, h * 0.95 + bob + 0.3, wz), Vec3::splat(CELL * 0.9), t * 0.4 + k * 6.0, 0.4, 0.0), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.2), 0.5));
                 } else {
@@ -878,8 +885,9 @@ impl Scene {
             Style::Spirit => {
                 // Little wooden houses with roofs; some keep a light on.
                 let body = h * 0.72;
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92), yaw, 0.0, 0.0), &look(col, base_e));
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, body + 0.55, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), yaw + 0.785, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
+                // Timber frame, paper windows and a curled roof (blend.rs).
+                g.draw(gl, Mesh::Blend(Part::WallHouse), &xform_rot(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92), yaw, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallRoof), &xform_rot(Vec3::new(wx, body + 0.5, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), yaw, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
                 if k > 0.7 {
                     g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, body * 0.55, wz + CELL * 0.47), Vec3::new(0.5, 0.5, 0.05)), &Look::glow([1.0, 0.75, 0.35], 1.4));
                 }
@@ -897,7 +905,7 @@ impl Scene {
             Style::Trippy => {
                 // Twisted pillars, each turned a little further than the last.
                 let twist = (t * 0.2 + k * 6.0).sin() * 0.25;
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), yaw * 0.5 + twist, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallTwist), &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), yaw * 0.5 + twist, 0.0, 0.0), &look(col, base_e));
                 let top = if k > 0.5 { Mesh::Spiky } else { Mesh::Octahedron };
                 g.draw(gl, top, &xform_rot(Vec3::new(wx, h + 0.6 + 0.2 * (t + k * 4.0).sin(), wz), Vec3::splat(if k > 0.5 { 0.9 } else { 0.6 }), t * 0.8 + k * 6.0, 0.0, 0.0), &Look::glow(spec.accent, 1.0));
                 if k < 0.3 {
@@ -1250,13 +1258,16 @@ impl Scene {
                 Prop::Tree => match style {
                     Style::Spirit | Style::Vast => {
                         // Twisting trunk with tiers of floating canopy discs.
-                        g.draw(gl, Mesh::Helix, &xform_rot(at + Vec3::Y * 1.4, Vec3::new(0.9, 2.8, 0.9), h, 0.0, 0.0), &Look::flat([0.3, 0.22, 0.17]));
-                        g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.4, Vec3::new(0.35, 2.8, 0.35)), &Look::flat([0.28, 0.2, 0.16]));
+                        // A twisting trunk (blend.rs) holding up floating pads of leaves, with
+                        // reeds and toadstools round its roots.
+                        g.draw(gl, Mesh::Blend(Part::TreeTrunk), &xform_rot(at, Vec3::ONE, h, 0.0, 0.0), &Look::flat([0.3, 0.22, 0.17]));
                         for i in 0..3 {
                             let fi = i as f32;
                             let w = 3.0 - fi * 0.8;
-                            g.draw(gl, Mesh::Sphere, &xform_rot(at + Vec3::Y * (2.9 + fi * 0.75 + 0.05 * (t + fi).sin()), Vec3::new(w, 0.45, w), fi + h, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, fi * 0.15)));
+                            g.draw(gl, Mesh::Blend(Part::TreePad), &xform_rot(at + Vec3::Y * (2.9 + fi * 0.75 + 0.05 * (t + fi).sin()), Vec3::new(w, 1.2, w), fi + h, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, fi * 0.15)));
                         }
+                        g.draw(gl, Mesh::Blend(Part::Reeds), &xform_rot(at + Vec3::new(h.cos() * 1.1, 0.0, h.sin() * 1.1), Vec3::splat(1.1), h * 2.0, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.7), [0.45, 0.5, 0.3], 0.4)));
+                        g.draw(gl, Mesh::Blend(Part::Mushrooms), &xform_rot(at + Vec3::new(-h.sin() * 0.9, 0.0, h.cos() * 0.9), Vec3::splat(1.0), h, 0.0, 0.0), &Look::flat(mix(c, [0.85, 0.75, 0.65], 0.5)));
                         kit.orbit(at + Vec3::Y * 3.4, 1.8, 3, t * 0.3 + h, 0.2, Mesh::Sphere, 0.15, &Look::glow([1.0, 0.85, 0.5], 1.6));
                     }
                     Style::Trippy => {
@@ -1265,12 +1276,14 @@ impl Scene {
                     }
                     _ => {
                         // A trunk of stacked gems and a crown of leaf-planes.
-                        g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.3, Vec3::new(0.4, 2.6, 0.4)), &Look::flat([0.28, 0.2, 0.16]));
-                        for i in 0..5 {
-                            let a = i as f32 / 5.0 * TAU + h;
-                            let o = Vec3::new(a.cos() * 0.8, 3.0 + (i % 2) as f32 * 0.5, a.sin() * 0.8);
-                            g.draw(gl, Mesh::Gem, &xform_rot(at + o, Vec3::new(1.3, 1.0, 1.3), a + t * 0.1, 0.3, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, 0.1 * i as f32)));
+                        // A trunk of stacked crystal nodes (blend.rs) and a crown of leaf blades.
+                        g.draw(gl, Mesh::Blend(Part::TreeCrystal), &xform_rot(at, Vec3::ONE, h, 0.0, 0.0), &Look::flat([0.28, 0.2, 0.16]));
+                        for i in 0..7 {
+                            let a = i as f32 / 7.0 * TAU + h;
+                            let sway = 0.06 * (t * 0.9 + i as f32).sin();
+                            g.draw(gl, Mesh::Blend(Part::TreeBlade), &xform_rot(at + Vec3::Y * (2.9 + (i % 2) as f32 * 0.2), Vec3::new(2.2, 1.8, 1.6), a + t * 0.05, 0.55 + 0.25 * (i % 3) as f32 + sway, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, 0.08 * i as f32)));
                         }
+                        g.draw(gl, Mesh::Blend(Part::Reeds), &xform_rot(at + Vec3::new(h.cos() * 1.0, 0.0, h.sin() * 1.0), Vec3::splat(0.9), h * 2.0, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.7), c, 0.2)));
                     }
                 },
                 Prop::Hedge => {
@@ -3320,6 +3333,49 @@ impl Scene {
                 g.draw(gl, Mesh::Sphere, &xform(m.pos + Vec3::Y * bob, Vec3::splat(0.55)), &Look::glow([0.6, 0.45, 1.0], 0.6).alpha(0.1 * k));
             }
             g.set_blend(gl, false);
+        }
+    }
+
+    /// Your hands, held up in front of your eyes while you look at them (lucid.rs): too
+    /// many fingers, wriggling, until you look properly and there are five.
+    fn draw_hands(&self, gl: &glow::Context, sim: &Sim, cam: &Camera, t: f32) {
+        let l = &sim.p.lucid;
+        if l.hands <= 0.0 {
+            return;
+        }
+        let g = &self.gfx;
+        let k = (l.hands / crate::lucid::HANDS_SECS).clamp(0.0, 1.0);
+        let rise = (k / 0.25).min(1.0);
+        let rise = rise * rise * (3.0 - 2.0 * rise);
+        let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
+        let fwd = (cam.target - cam.pos).normalize_or_zero();
+        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(fwd);
+        // Hand space: x to your right, y up the fingers, z back towards your eyes.
+        let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-fwd).extend(0.0), cam.pos.extend(1.0));
+        let skin = Look { color: [0.93, 0.8, 0.72, 1.0], emissive: 0.18, pattern: 0.0, breathe: false };
+        let cuff = Look { color: [0.28, 0.24, 0.38, 1.0], emissive: 0.05, pattern: 0.0, breathe: false };
+        let fingers = if clear > 0.0 { 5 } else { 6 };
+        // Pinky to index (the thumb is part of the palm), lengths in metres.
+        let lens5 = [0.062, 0.078, 0.085, 0.077];
+        for side in [-1.0f32, 1.0] {
+            let at = Vec3::new(side * 0.13, -0.42 + rise * 0.24, -0.44);
+            let roll = -side * 0.2 + 0.03 * (t * 1.3 + side).sin();
+            let hand = view * Mat4::from_translation(at) * Mat4::from_rotation_z(roll) * Mat4::from_rotation_x(-0.25);
+            let palm = if side > 0.0 { Part::HandPalmR } else { Part::HandPalmL };
+            g.draw(gl, Mesh::Blend(palm), &hand, &skin);
+            g.draw(gl, Mesh::Blend(Part::HandSleeve), &hand, &cuff);
+            let n = fingers - 1; // fingers beside the thumb
+            for f in 0..n {
+                let s = if n > 1 { f as f32 / (n - 1) as f32 } else { 0.5 };
+                // s 0 is the little finger, on the side away from the thumb.
+                let x = -side * (0.033 - 0.066 * s) * if n > 4 { 1.08 } else { 1.0 };
+                let len = if n == 4 { lens5[f] } else { 0.058 + 0.026 * (1.0 - (s - 0.6).abs() * 1.6).max(0.0) };
+                let wob = (t * 5.0 + f as f32 * 1.3 + side).sin() * 0.14 * (1.0 - clear);
+                let spread = (s - 0.5) * 0.35 * side + wob;
+                let m = hand * Mat4::from_translation(Vec3::new(x, 0.098, 0.0)) * Mat4::from_rotation_z(-spread) * Mat4::from_scale(Vec3::new(0.072, len, 0.072));
+                g.draw(gl, Mesh::Blend(Part::HandFinger), &m, &skin);
+            }
         }
     }
 
