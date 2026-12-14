@@ -84,7 +84,7 @@ as `Mesh::Blend(Part::…)` in one colour. To change a model, edit its function 
 `none` just clears the floor), `DREAMSCAPE_PROPS=Pillar,Doorway,...` does the same with props,
 `DREAMSCAPE_FX=Umbrella` lays an effect ahead, `DREAMSCAPE_FX_ROW=1` lays all six out, `DREAMSCAPE_WEAR=Lamp`
 puts one on, `DREAMSCAPE_GRAY_AT=metres` stands the Gray Man ahead, and `DREAMSCAPE_SIGHT_NOW=i`
-(`DREAMSCAPE_SIGHT_AGE=seconds`) shows a sighting. `DREAMSCAPE_DOOR_ROW=1` stands every kind of exit doorway in a row ahead.
+(`DREAMSCAPE_SIGHT_AGE=seconds`) shows a sighting. `DREAMSCAPE_DOOR_ROW=1` stands every kind of exit doorway in a row ahead. `DREAMSCAPE_HANDS=1` raises your hands at once (shoot at `DREAMSCAPE_SHOT_AT=30`..`60`); their pixel-art frames come from `python3 tools/blender/render_hands.py`.
 
 ## Testing
 `cargo test` runs headless tests, including a bot that finishes every theme at several depths and a

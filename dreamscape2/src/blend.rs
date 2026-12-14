@@ -59,7 +59,6 @@ parts!(
     TileStone, TileFloor, TileSoft, TileEarth,
     UnderRock, UnderRock2, UnderRoots, UnderFound, UnderCloud,
     // Your hands (wrist origin, fingers up, palm to your eyes).
-    HandPalmR, HandPalmL, HandFinger, HandSleeve,
     // Dream walls, a kit per style.
     WallPanel, WallPanel2, WallColumn, WallCapstone, WallGumdrop, WallHouse, WallRoof, WallTwist,
     // Trees and plants.

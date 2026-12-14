@@ -6,7 +6,8 @@ use crate::flow::Flow;
 use crate::lucid;
 use crate::ui::{text, Metrics};
 use dust_engine::ui::egui::epaint::TextShape;
-use dust_engine::ui::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use dust_engine::ui::egui::epaint::{Mesh, Vertex};
+use dust_engine::ui::egui::{Align2, Color32, ColorImage, FontId, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
 
 fn a(c: Color32, k: f32) -> Color32 {
     let [r, g, b, _] = c.to_array();
@@ -126,7 +127,52 @@ pub fn draw_lucid_meter(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32)
 
 /// Looking at your hands: the world dims behind them and the words come. The hands
 /// (too many fingers until you look properly) are drawn in the scene.
-pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, _t: f32) {
+/// Your right hand as pixel art, rendered by tools/blender/render_hands.py: four frames of
+/// the dream hand (six fingers, wriggling) and two of the true one. The left is its mirror.
+const HAND_PNGS: [&[u8]; 6] = [
+    include_bytes!("../assets/hands/six_0.png"),
+    include_bytes!("../assets/hands/six_1.png"),
+    include_bytes!("../assets/hands/six_2.png"),
+    include_bytes!("../assets/hands/six_3.png"),
+    include_bytes!("../assets/hands/five_0.png"),
+    include_bytes!("../assets/hands/five_1.png"),
+];
+
+thread_local! {
+    static HAND_TEX: std::cell::RefCell<Option<[TextureHandle; 6]>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The hand frames, uploaded on first use.
+fn hand_textures(p: &Painter) -> [(TextureId, Vec2); 6] {
+    HAND_TEX.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let tex = cell.get_or_insert_with(|| {
+            HAND_PNGS.map(|png| {
+                let img = image::load_from_memory(png).expect("hand png").to_rgba8();
+                let size = [img.width() as usize, img.height() as usize];
+                let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                p.ctx().load_texture("hand", ci, TextureOptions::NEAREST)
+            })
+        });
+        std::array::from_fn(|i| (tex[i].id(), tex[i].size_vec2()))
+    })
+}
+
+/// One photo hand, turned `roll` radians about the middle of its wrist edge.
+fn hand_quad(p: &Painter, tex: TextureId, wrist: Pos2, w: f32, h: f32, roll: f32, mirror: bool, tint: Color32) {
+    let (s, c) = roll.sin_cos();
+    let at = |x: f32, y: f32| Pos2::new(wrist.x + x * c - y * s, wrist.y + x * s + y * c);
+    let mut mesh = Mesh::with_texture(tex);
+    let corners = [(-0.5 * w, -h, 0.0, 0.0), (0.5 * w, -h, 1.0, 0.0), (0.5 * w, 0.0, 1.0, 1.0), (-0.5 * w, 0.0, 0.0, 1.0)];
+    for (x, y, u, v) in corners {
+        let u = if mirror { 1.0 - u } else { u };
+        mesh.vertices.push(Vertex { pos: at(x, y), uv: Pos2::new(u, v), color: tint });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    p.add(Shape::mesh(mesh));
+}
+
+pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     if l.hands <= 0.0 {
         return;
     }
@@ -135,9 +181,31 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, _t: f32) {
     let rise = (k / 0.25).min(1.0);
     let rise = rise * rise * (3.0 - 2.0 * rise);
     let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
-    let dim = 0.35 * (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
+    let fall = (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
+    let dim = 0.35 * fall;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
-    // The hands themselves are sculpted and drawn in the scene (scene.rs `draw_hands`).
+    // Your hands, held up from the bottom of the screen: pixel art at a whole-number scale.
+    let texs = hand_textures(p);
+    let lift = rise * fall;
+    let frame = if clear > 0.0 { 4 + ((t * 2.0) as usize % 2) } else { (t * 9.0) as usize % 4 };
+    let (tex, size) = texs[frame];
+    let px = ((m.h * 0.66 / size.y).round()).max(1.0);
+    let (w, h) = (size.x * px, size.y * px);
+    for side in [-1.0f32, 1.0] {
+        let sway = 0.02 * (t * 1.3 + side).sin();
+        let wrist = Pos2::new(m.w * 0.5 + side * m.h * 0.3, m.h + h * 0.04 + (1.0 - lift) * h * 1.05);
+        let roll = side * 0.13 + sway;
+        // Before you are sure, a ghost of each hand slides about out of step with it.
+        let ghost = 1.0 - clear;
+        if ghost > 0.0 {
+            let g = texs[(frame + 2) % 4].0;
+            let wob = (t * 4.0 + side * 2.0).sin() * 0.09 * ghost;
+            hand_quad(p, g, wrist + Vec2::new(side * 12.0 * u * ghost, 0.0), w, h, roll + side * 0.07 + wob, side < 0.0, a(Color32::from_rgb(200, 190, 230), 0.35 * ghost));
+        }
+        let lit = 0.85 + 0.15 * clear;
+        let tint = Color32::from_rgb((255.0 * lit) as u8, (250.0 * lit) as u8, (244.0 * lit) as u8);
+        hand_quad(p, tex, wrist, w, h, roll, side < 0.0, tint);
+    }
     let msg = if clear > 0.0 { "five fingers. you are dreaming." } else { "you look at your hands..." };
     let k2 = (k / 0.15).min(1.0);
     text(p, Pos2::new(m.w * 0.5, m.h * 0.9), Align2::CENTER_CENTER, msg, 34.0 * u, a(if clear > 0.0 { GOLD } else { PAPER }, k2));

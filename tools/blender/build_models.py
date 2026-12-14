@@ -2347,7 +2347,7 @@ FLOOR = {
 
 
 # ---------------------------------------------------------------------------------
-# First-person hands. Origin at the wrist, fingers up +Y, palm facing +Z (towards your
+# First-person hands (now only the cuff is used, by render_hands.py). Origin at the wrist, fingers up +Y, palm facing +Z (towards your
 # eyes), metres. Fingers are their own part so the game can count and wiggle them.
 # ---------------------------------------------------------------------------------
 
@@ -2674,10 +2674,6 @@ def mushrooms():
 
 
 BATCH2 = {
-    "HandPalmR": hand_palm_r,
-    "HandPalmL": hand_palm_l,
-    "HandFinger": hand_finger,
-    "HandSleeve": hand_sleeve,
     "WallPanel": wall_panel,
     "WallPanel2": wall_panel2,
     "WallColumn": wall_column,

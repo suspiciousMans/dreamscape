@@ -1,0 +1,234 @@
+"""Render the first-person hands as pixel-art frames for the "look at your hands" moment.
+
+    python3 tools/blender/render_hands.py            # writes dreamscape2/assets/hands/*.png
+
+A right hand, palm towards your eyes, is grown from metaballs with jointed fingers, lit in
+Cycles at a small size, then turned into pixel art: a shared skin palette, a Bayer dither
+and a one-pixel ink outline. The game mirrors it for the left hand (moments.rs).
+
+Frames: six_0..3 are the dream hand (six fingers that will not keep still), five_0..1 the
+hand once you look properly (five fingers, barely breathing).
+"""
+
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_models as bm  # noqa: E402
+import bpy  # noqa: E402
+from mathutils import Vector  # noqa: E402
+from PIL import Image  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+OUT = os.path.join(ROOT, "dreamscape2", "assets", "hands")
+W, H = 168, 252  # pixel size of one frame
+
+
+def finger(m, base, ang, lens, rs, curl, side_lean):
+    """Three phalanges from `base`, fanned by `ang` (radians from straight up), each joint
+    bent towards the palm by `curl` (radians)."""
+    p = Vector(base)
+    a, bend = ang, 0.0
+    for i, (l, r) in enumerate(zip(lens, rs)):
+        d = Vector((math.sin(a) * math.cos(bend), math.cos(a) * math.cos(bend), math.sin(bend)))
+        q = p + d * l
+        m.cap(p, q, r)
+        # Pads on the palm side of each segment, and a knuckle crease between them.
+        mid = (p + q) * 0.5 + Vector((0, 0, r * 0.35))
+        m.ball(mid, r * 0.82)
+        p = q
+        bend += curl[i]
+        a += side_lean
+    m.ball(p, rs[-1] * 0.95)
+    return p
+
+
+def build_hand(fingers, t, wriggle):
+    """A right hand: x to its thumb side, y up the fingers, palm towards +z."""
+    m = bm.Meta(res=0.0018)
+    m.ell((0.0, 0.05, 0.0), (0.044, 0.05, 0.015))  # palm
+    m.ell((0.0, 0.004, -0.001), (0.033, 0.03, 0.016))  # heel
+    m.ell((0.028, 0.03, 0.008), (0.017, 0.03, 0.013))  # thenar pad (thumb mound)
+    m.ell((-0.03, 0.035, 0.006), (0.013, 0.034, 0.011))  # hypothenar pad
+    m.ell((0.0, 0.086, 0.004), (0.04, 0.011, 0.008))  # pads under the knuckles
+    n = fingers - 1
+    xs = [-0.034 + 0.068 * i / (n - 1) for i in range(n)]
+    # Little finger to index: proportions of a real hand, in metres.
+    if n == 4:
+        lens = [(0.028, 0.019, 0.017), (0.038, 0.025, 0.019), (0.043, 0.027, 0.02), (0.039, 0.024, 0.019)]
+    else:
+        lens = [(0.026 + 0.012 * math.sin(math.pi * i / (n - 1)), 0.02, 0.017) for i in range(n)]
+    for i, x in enumerate(xs):
+        s = i / (n - 1)
+        r0 = 0.0101 if n == 4 else 0.0088
+        rs = (r0, r0 * 0.88, r0 * 0.78)
+        if n == 4 and i == 0:
+            rs = tuple(r * 0.86 for r in rs)
+        fan = (s - 0.5) * 0.55
+        wob = wriggle * math.sin(t * math.tau + i * 1.9)
+        curl = [0.1 + 0.14 * max(0.0, wob), 0.08 + 0.16 * max(0.0, wob), 0.06]
+        lean = wriggle * 0.03 * math.cos(t * math.tau + i)
+        finger(m, (x, 0.093, 0.0), fan + wob * 0.07, lens[i], rs, curl, lean)
+    # Thumb: from the heel, out to the side, curling slightly across.
+    tw = wriggle * math.sin(t * math.tau + 4.0)
+    a = Vector((0.036, 0.022, 0.006))
+    b = a + Vector((0.026, 0.026, 0.008))
+    c = b + Vector((0.016 + 0.004 * tw, 0.024, 0.006))
+    d = c + Vector((0.008, 0.02, 0.004))
+    m.cap(a, b, 0.0125)
+    m.cap(b, c, 0.0105)
+    m.cap(c, d, 0.0092)
+    m.ball(d, 0.009)
+    o = m.mesh()
+
+    def crease(p):
+        if p.z < 0.006:
+            return p
+        k = 0.0
+        # Life line round the thumb mound, heart and head lines across the palm.
+        d1 = abs(((p.x - 0.012) / 0.034) ** 2 + ((p.y - 0.012) / 0.06) ** 2 - 1.0)
+        if p.y < 0.07 and p.x < 0.04:
+            k += 0.0028 * bm.smoothstep(0.1, 0.0, d1)
+        d2 = abs(p.y - 0.079 - 0.12 * p.x)
+        if abs(p.x) < 0.042:
+            k += 0.0024 * bm.smoothstep(0.0035, 0.0, d2)
+        d3 = abs(p.y - 0.062 + 0.18 * (p.x - 0.01))
+        if -0.03 < p.x < 0.035:
+            k += 0.002 * bm.smoothstep(0.003, 0.0, d3)
+        return p - Vector((0, 0, k))
+
+    bm.deform(o, crease)
+    sleeve = bm.hand_sleeve()[0]
+    bm.turned(sleeve, None, (0.0, -0.018, -0.002), Vector((1.05, 0.75, 1.2)))
+    return o, sleeve
+
+
+def material(name, color, sss=0.0, rough=0.6):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    p = mat.node_tree.nodes["Principled BSDF"]
+    p.inputs["Base Color"].default_value = (*color, 1.0)
+    p.inputs["Roughness"].default_value = rough
+    if sss > 0:
+        p.inputs["Subsurface Weight"].default_value = sss
+        p.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
+        p.inputs["Subsurface Scale"].default_value = 0.004
+    return mat
+
+
+def light(kind, loc, energy, color, size=0.05):
+    d = bpy.data.lights.new(kind + "l", kind)
+    d.energy = energy
+    d.color = color
+    if kind == "AREA":
+        d.size = size
+    o = bpy.data.objects.new(kind, d)
+    o.location = loc
+    bpy.context.scene.collection.objects.link(o)
+    o.rotation_euler = (Vector((0, 0.06, 0)) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+
+
+def render(fingers, t, wriggle, path):
+    bm.reset()
+    hand, sleeve = build_hand(fingers, t, wriggle)
+    for o in (hand, sleeve):
+        bpy.ops.object.select_all(action="DESELECT")
+        o.select_set(True)
+        bpy.context.view_layer.objects.active = o
+        bpy.ops.object.shade_smooth()
+    hand.data.materials.append(material("skin", (0.8, 0.55, 0.42), sss=0.25, rough=0.5))
+    sleeve.data.materials.append(material("cuff", (0.16, 0.13, 0.24), rough=0.9))
+    sc = bpy.context.scene
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 0.27
+    cam.location = (0.006, 0.07, 0.5)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    light("AREA", (-0.25, 0.35, 0.35), 1.7, (1.0, 0.86, 0.7), 0.15)  # warm key, upper left
+    light("AREA", (0.3, -0.1, 0.25), 0.35, (0.55, 0.6, 1.0), 0.3)  # cool fill from low right
+    light("AREA", (0.05, 0.3, -0.25), 1.8, (0.75, 0.7, 1.0), 0.1)  # rim from behind
+    sc.world = bpy.data.worlds.new("w")
+    sc.world.use_nodes = True
+    sc.world.node_tree.nodes["Background"].inputs[0].default_value = (0.02, 0.018, 0.03, 1)
+    sc.render.engine = "CYCLES"
+    sc.cycles.device = "CPU"
+    sc.cycles.samples = 48
+    sc.render.film_transparent = True
+    sc.render.resolution_x, sc.render.resolution_y = W * 2, H * 2
+    sc.render.filepath = path
+    sc.view_settings.view_transform = "Standard"
+    bpy.ops.render.render(write_still=True)
+
+
+# --------------------------------------------------------------------- pixel art
+
+
+BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+INK = (34, 20, 30)
+
+
+def pixelate(paths, outs, colors=22):
+    frames = []
+    for p in paths:
+        im = Image.open(p).convert("RGBA").resize((W, H), Image.BOX)
+        frames.append(im)
+    # One palette for every frame so the animation does not shimmer.
+    strip = Image.new("RGB", (W * len(frames), H))
+    for i, f in enumerate(frames):
+        bg = Image.new("RGB", (W, H), (200, 150, 120))
+        bg.paste(f, mask=f.split()[3])
+        strip.paste(bg, (i * W, 0))
+    pal = strip.quantize(colors, method=Image.Quantize.MEDIANCUT)
+    lut = pal.getpalette()[: colors * 3]
+    cols = [tuple(lut[i * 3 : i * 3 + 3]) for i in range(colors)]
+
+    def nearest(c):
+        return min(cols, key=lambda q: (q[0] - c[0]) ** 2 * 3 + (q[1] - c[1]) ** 2 * 4 + (q[2] - c[2]) ** 2 * 2)
+
+    cache = {}
+    for f, out in zip(frames, outs):
+        px = f.load()
+        res = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        rp = res.load()
+        solid = [[px[x, y][3] > 110 for x in range(W)] for y in range(H)]
+        for y in range(H):
+            for x in range(W):
+                if not solid[y][x]:
+                    continue
+                r, g, b, _ = px[x, y]
+                d = (BAYER[y % 4][x % 4] / 16.0 - 0.5) * 14
+                c = (min(255, max(0, int(r + d))), min(255, max(0, int(g + d))), min(255, max(0, int(b + d))))
+                key = (c[0] >> 2, c[1] >> 2, c[2] >> 2)
+                if key not in cache:
+                    cache[key] = nearest(c)
+                rp[x, y] = (*cache[key], 255)
+        # Ink outline: every solid pixel that touches empty space.
+        for y in range(H):
+            for x in range(W):
+                if not solid[y][x]:
+                    continue
+                edge = any(not (0 <= x + dx < W and 0 <= y + dy < H and solid[y + dy][x + dx]) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                if edge and y < H - 2:
+                    rp[x, y] = (*INK, 255)
+        res.save(out)
+        print("wrote", out)
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    tmp = "/tmp/hand_renders"
+    os.makedirs(tmp, exist_ok=True)
+    jobs = [(6, i / 4.0, 1.0, f"six_{i}") for i in range(4)] + [(5, i / 2.0, 0.12, f"five_{i}") for i in range(2)]
+    raws, outs = [], []
+    for fingers, t, wr, name in jobs:
+        raw = os.path.join(tmp, name + ".png")
+        render(fingers, t, wr, raw)
+        raws.append(raw)
+        outs.append(os.path.join(OUT, name + ".png"))
+    pixelate(raws, outs)
+
+
+if __name__ == "__main__":
+    main()

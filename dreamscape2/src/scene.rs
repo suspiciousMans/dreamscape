@@ -481,7 +481,6 @@ impl Scene {
         self.draw_beings(gl, sim, &spec, t, far);
         self.draw_dreamers(gl, sim, t, far);
         self.draw_player(gl, sim, t, settings_motion);
-        self.draw_hands(gl, sim, cam, t);
         // The sea, the wind and the doors.
         {
             let spec = sim.look_spec();
@@ -3373,49 +3372,6 @@ impl Scene {
                 g.draw(gl, Mesh::Sphere, &xform(m.pos + Vec3::Y * bob, Vec3::splat(0.55)), &Look::glow([0.6, 0.45, 1.0], 0.6).alpha(0.1 * k));
             }
             g.set_blend(gl, false);
-        }
-    }
-
-    /// Your hands, held up in front of your eyes while you look at them (lucid.rs): too
-    /// many fingers, wriggling, until you look properly and there are five.
-    fn draw_hands(&self, gl: &glow::Context, sim: &Sim, cam: &Camera, t: f32) {
-        let l = &sim.p.lucid;
-        if l.hands <= 0.0 {
-            return;
-        }
-        let g = &self.gfx;
-        let k = (l.hands / crate::lucid::HANDS_SECS).clamp(0.0, 1.0);
-        let rise = (k / 0.25).min(1.0);
-        let rise = rise * rise * (3.0 - 2.0 * rise);
-        let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
-        let fwd = (cam.target - cam.pos).normalize_or_zero();
-        let right = fwd.cross(Vec3::Y).normalize_or_zero();
-        let up = right.cross(fwd);
-        // Hand space: x to your right, y up the fingers, z back towards your eyes.
-        let view = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-fwd).extend(0.0), cam.pos.extend(1.0));
-        let skin = Look { color: [0.93, 0.8, 0.72, 1.0], emissive: 0.18, pattern: 0.0, breathe: false };
-        let cuff = Look { color: [0.28, 0.24, 0.38, 1.0], emissive: 0.05, pattern: 0.0, breathe: false };
-        let fingers = if clear > 0.0 { 5 } else { 6 };
-        // Pinky to index (the thumb is part of the palm), lengths in metres.
-        let lens5 = [0.062, 0.078, 0.085, 0.077];
-        for side in [-1.0f32, 1.0] {
-            let at = Vec3::new(side * 0.13, -0.42 + rise * 0.24, -0.44);
-            let roll = -side * 0.2 + 0.03 * (t * 1.3 + side).sin();
-            let hand = view * Mat4::from_translation(at) * Mat4::from_rotation_z(roll) * Mat4::from_rotation_x(-0.25);
-            let palm = if side > 0.0 { Part::HandPalmR } else { Part::HandPalmL };
-            g.draw(gl, Mesh::Blend(palm), &hand, &skin);
-            g.draw(gl, Mesh::Blend(Part::HandSleeve), &hand, &cuff);
-            let n = fingers - 1; // fingers beside the thumb
-            for f in 0..n {
-                let s = if n > 1 { f as f32 / (n - 1) as f32 } else { 0.5 };
-                // s 0 is the little finger, on the side away from the thumb.
-                let x = -side * (0.033 - 0.066 * s) * if n > 4 { 1.08 } else { 1.0 };
-                let len = if n == 4 { lens5[f] } else { 0.058 + 0.026 * (1.0 - (s - 0.6).abs() * 1.6).max(0.0) };
-                let wob = (t * 5.0 + f as f32 * 1.3 + side).sin() * 0.14 * (1.0 - clear);
-                let spread = (s - 0.5) * 0.35 * side + wob;
-                let m = hand * Mat4::from_translation(Vec3::new(x, 0.098, 0.0)) * Mat4::from_rotation_z(-spread) * Mat4::from_scale(Vec3::new(0.072, len, 0.072));
-                g.draw(gl, Mesh::Blend(Part::HandFinger), &m, &skin);
-            }
         }
     }
 
