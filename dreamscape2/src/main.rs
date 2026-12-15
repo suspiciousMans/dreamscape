@@ -1988,6 +1988,11 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
                 grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
+                // The clay models are photographed: a touch of tilt-shift (not with reduced motion,
+                // which also asks for a steadier, plainer picture).
+                if !settings.reduced_motion && std::env::var_os("DREAMSCAPE_NOCLAY").is_none() {
+                    grade.tilt = 1.0;
+                }
                 // Dreams that age fade toward old paper.
                 let fade = crate::aging::fade(crate::aging::stage(sim.visits));
                 if fade > 0.0 {
@@ -2049,7 +2054,8 @@ impl Game for Dreamscape {
         renderer.set_overlay(grade.to_ring().map(|ring_alpha| ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
         renderer.set_bloom(gl, Some(BloomSettings { intensity: BLOOM.intensity + 0.55 * grade.bloom, threshold: BLOOM.threshold - 0.3 * grade.bloom, ..BLOOM }));
         let dither = 0.5 + settings.grain * 0.8;
-        let post = PostParams { color_levels: mood.color_levels(26.0), dither_strength: dither, tint_color: tint, tint_strength };
+        // Finer colour steps and a lighter dither, so clay shades smoothly like a photograph.
+        let post = PostParams { color_levels: mood.color_levels(if in_dream { 56.0 } else { 26.0 }), dither_strength: if in_dream { dither * 0.5 } else { dither }, tint_color: tint, tint_strength };
         renderer.present(gl, size, &post);
         self.renderer = Some(renderer);
         self.scene = Some(scene);

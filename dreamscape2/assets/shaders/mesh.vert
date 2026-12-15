@@ -36,7 +36,8 @@ noperspective out vec2 vUV;
 out float vFog;
 out vec3 vWorld;
 noperspective out vec3 vWorldA; // psx: texture coordinates that swim
-out vec3 vLocal;               // model-space position, so clay dents stick to the thing
+out vec3 vLocal;
+out vec3 vPts;                 // the point lights alone, for the clay shading               // model-space position, so clay dents stick to the thing
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float hash3v(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -76,7 +77,8 @@ void main() {
     }
     vec4 view = uView * world;
     vec4 clip = uProj * view;
-    if (uSnap.x > 0.0) {
+    // Clay is photographed, not rasterised on a PS2: it keeps its shape.
+    if (uSnap.x > 0.0 && uClay <= 0.0) {
         vec2 ndc = clip.xy / clip.w;
         ndc = floor(ndc * uSnap * 0.5 + 0.5) / (uSnap * 0.5);
         clip.xy = ndc * clip.w;
@@ -91,6 +93,7 @@ void main() {
         sun = mix(sun, h * h, uStyleK);
     }
     vec3 lit = uAmbient + uSunColor * sun;
+    vec3 pts = vec3(0.0);
     for (int i = 0; i < uLightCount; i++) {
         vec3 d = uLightPos[i].xyz - world.xyz;
         float dist = length(d);
@@ -98,6 +101,7 @@ void main() {
         att *= att;
         float ndl = max(dot(n, d / max(dist, 0.001)), 0.0) * 0.7 + 0.3;
         lit += uLightCol[i] * att * ndl;
+        pts += uLightCol[i] * att * ndl;
     }
     if (uStyle == 4) {
         // A Gouraud Blinn highlight from the sun, plus a lifted ambient.
@@ -113,6 +117,7 @@ void main() {
     vWorld = world.xyz;
     vWorldA = world.xyz;
     vLocal = aPos;
+    vPts = pts;
     float dist = length(view.xyz);
     vFog = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.01), 0.0, 1.0), uFogCap);
 }

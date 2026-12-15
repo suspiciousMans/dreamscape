@@ -76,6 +76,10 @@ void main() {
     vec3 tint = uGradeTint;
     vec2 off = c * (0.0015 + r2 * 0.01) * (1.0 + drift * 5.0);
     vec3 col;
+    // Tilt-shift: a band of sharp focus across the middle, the near floor and the sky soft,
+    // so the dream reads as a photograph of a little clay set.
+    float tilt = uOvOn != 0 ? uOvRing[9] : 0.0;
+    blur = max(blur, tilt * 4.5 * smoothstep(0.08, 0.42, abs(uv.y - 0.46)));
     if (blur > 0.05) {
         col = blurred(uv, blur);
     } else {

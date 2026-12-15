@@ -25,7 +25,11 @@ uniform int uStyle;        // mood look: 0 dream, 1 psx, 2 toon, 3 noir, 4 light
 uniform float uStyleK;     // strength 0..1
 uniform float uClay;       // 0..1: modelling clay
 uniform vec3 uSun;         // direction toward the light
+uniform vec3 uSunColor;
+uniform vec3 uAmbient;
+uniform mat4 uView;
 in vec3 vLocal;
+in vec3 vPts;
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -149,25 +153,43 @@ void main() {
     vec3 lit = vLit;
     vec3 glow = base * uEmissive;
     if (uClay > 0.0) {
-        // Plasticine: the surface pressed with thumbs, lit soft and matte, a little brighter
-        // and more saturated than paint, with a dark crease where it turns away.
+        // A photograph of a plasticine model: lit per pixel, soft and matte, light soaking
+        // warm into the clay where it turns from the lamp, a broad dull sheen, thumbprints
+        // and fine fingerprint lines pressed in, and dark where it creases or tucks under.
         vec3 lp = vLocal * 1.2;
-        float h = dents(lp);
-        vec3 n = normalize(vNormal);
+        float dent = dents(lp);
+        float prints = smudge(vLocal * 7.0);
+        float h = dent + 0.06 * prints;
+        vec3 n0 = normalize(vNormal);
         vec3 dpx = dFdx(vWorld), dpy = dFdy(vWorld);
         float hx = dFdx(h), hy = dFdy(h);
-        vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
+        vec3 r1 = cross(dpy, n0), r2 = cross(n0, dpx);
         float det = dot(dpx, r1);
         vec3 g = sign(det) * (hx * r1 + hy * r2);
-        vec3 nb = normalize(abs(det) * n - 0.09 * uClay * g);
+        vec3 n = normalize(abs(det) * n0 - 0.06 * uClay * g);
         vec3 L = normalize(uSun);
-        float flat0 = dot(n, L) * 0.5 + 0.5;
-        float bumped = dot(nb, L) * 0.5 + 0.5;
-        float shade = (bumped * bumped + 0.12) / (flat0 * flat0 + 0.12);
-        float press = 0.8 + 0.2 * h;
-        lit *= mix(1.0, shade * press, uClay);
+        vec3 cam = -transpose(mat3(uView)) * uView[3].xyz;
+        vec3 V = normalize(cam - vWorld);
+        float ndl = dot(n, L);
+        float wrap = clamp((ndl + 0.45) / 1.45, 0.0, 1.0);
+        float diff = wrap * wrap;
+        // Subsurface: a saturated, warmer band along the terminator.
+        float sss = smoothstep(0.0, 0.45, wrap) * (1.0 - smoothstep(0.45, 0.95, wrap));
+        // Sky above, warm bounce from the table below.
+        float up = n.y * 0.5 + 0.5;
+        vec3 amb = mix(uAmbient * 0.55 * vec3(1.08, 0.95, 0.85), uAmbient * 1.25 * vec3(0.95, 1.0, 1.08), up);
+        // Cavities: the bottoms of dents, and surfaces tucked under, catch less light.
+        float ao = mix(0.62, 1.0, dent) * mix(0.72, 1.0, smoothstep(0.0, 0.6, up));
+        vec3 H = normalize(L + V);
+        float sheen = pow(max(dot(n, H), 0.0), 14.0) * 0.1 * smoothstep(0.0, 0.2, ndl);
+        float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0) * 0.22;
         vec3 grey = vec3(lum3(base));
-        base = mix(base, clamp(grey + (base - grey) * 1.3, 0.0, 1.0) * 1.06, uClay * 0.8);
+        vec3 clay = clamp(grey + (base - grey) * 1.2, 0.0, 1.0);
+        vec3 deep = clamp(clay * clay * vec3(1.25, 0.85, 0.75) * 1.6, 0.0, 1.0);
+        vec3 lightc = amb * ao + uSunColor * diff * mix(0.85, 1.0, ao) + vPts;
+        vec3 photo = clay * lightc + deep * uSunColor * sss * 0.35 + uSunColor * sheen + amb * rim * clay;
+        base = mix(base, clay, uClay);
+        lit = mix(lit, photo / max(clay, vec3(0.02)), uClay);
     }
     if (uStyle == 2 || uStyle == 5) {
         // Cel bands: the light steps instead of sliding; colours flatten to a few shades.

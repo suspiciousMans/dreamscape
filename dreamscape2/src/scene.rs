@@ -475,6 +475,7 @@ impl Scene {
         // Most of what stands about in a dream is modelling clay, pressed with thumbs and a
         // little wobbly: props, pickups, foes, the real place, the basement's things, people
         // and critters. The ground, walls, sky, giants and your shadow stay as they are.
+        self.draw_clay_shadows(gl, sim, far);
         self.gfx.set_clay(gl, 0.7);
         self.draw_props(gl, sim, &spec, t, far);
         self.gfx.set_clay(gl, 1.0);
@@ -1147,6 +1148,41 @@ impl Scene {
             }
         }
         g.set_fog_cap(gl, 1.0);
+    }
+
+    /// Soft contact shadows under the clay things, as under models on a lit table: three
+    /// dark discs, each smaller and adding to the last, so the edge falls off.
+    fn draw_clay_shadows(&self, gl: &glow::Context, sim: &Sim, far: f32) {
+        if std::env::var_os("DREAMSCAPE_NOCLAY").is_some() {
+            return;
+        }
+        let g = &self.gfx;
+        let me = sim.p.pos;
+        let plane = sim.plane as u8;
+        let mut spots: Vec<(Vec3, f32)> = Vec::new();
+        if sim.level() == 0 {
+            for (cell, _) in &sim.dream.props {
+                if sim.dream.grid.at(cell.0 as i32, cell.1 as i32) == Cell::Wall {
+                    continue;
+                }
+                let (wx, wz) = Dream::center(*cell);
+                spots.push((Vec3::new(wx, 0.0, wz), 1.2));
+            }
+        }
+        spots.extend(sim.npcs.iter().filter(|n| n.plane == plane).map(|n| (n.pos, 0.75)));
+        spots.extend(sim.critters.iter().filter(|c| c.plane == plane).map(|c| (c.pos, 0.4)));
+        spots.extend(sim.foes.iter().filter(|f| !f.dead && !matches!(f.kind, FoeKind::Drifter | FoeKind::Moths)).map(|f| (f.pos, 1.1)));
+        g.set_blend(gl, true);
+        for (p, r) in spots {
+            if (p - me).length() > far {
+                continue;
+            }
+            for k in 0..3 {
+                let s = r * (1.0 - 0.25 * k as f32);
+                g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, p.y + 0.02 + 0.004 * k as f32, p.z), Vec3::new(s * 2.0, 0.01, s * 2.0)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.22));
+            }
+        }
+        g.set_blend(gl, false);
     }
 
     fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
