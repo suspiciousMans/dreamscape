@@ -290,8 +290,28 @@ impl Scene {
     pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
         // The claymation dream is shot on twos: everything in it moves twelve poses a second.
         let clay_world = clay_level(sim);
-        let t = if clay_world { (t * 12.0).floor() / 12.0 } else { t };
+        // On twos, and hand-timed: now and then a pose is held one frame longer.
+        let t = if clay_world {
+            let f = (t * 12.0).floor();
+            let held = hash2(f as i32, 77) < 0.18;
+            (f - held as i32 as f32) / 12.0
+        } else {
+            t
+        };
         let mut spec = sim.look_spec();
+        if clay_world {
+            // Plasticine colours: chosen, a little chalky and soft, never neon; the sky a
+            // painted backdrop, lighter than the night it stands for.
+            let chalk = |c: [f32; 3], lift: f32| {
+                let l = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+                [(l + (c[0] - l) * 0.6) * 0.8 + lift, (l + (c[1] - l) * 0.6) * 0.8 + lift, (l + (c[2] - l) * 0.6) * 0.8 + lift]
+            };
+            spec.floor = chalk(spec.floor, 0.14);
+            spec.wall = chalk(spec.wall, 0.12);
+            spec.accent = chalk(spec.accent, 0.1);
+            spec.fog = chalk(spec.fog, 0.16);
+            spec.sky_top = chalk(spec.sky_top, 0.1);
+        }
         // The stage of the night colours the fog and the sky, and thickens or thins the air.
         let feel = crate::sleep::feel(sim.sleep_units(), t);
         {
@@ -417,6 +437,12 @@ impl Scene {
             lights.push((m.pos + Vec3::Y * 0.6, 2.5, [0.6, 0.45, 1.0]));
         }
         lights.truncate(14);
+        if clay_world {
+            // On a model set the little lamps are warm practicals, gentle, not coloured floods.
+            for l in lights.iter_mut() {
+                l.2 = scale3(mix(l.2, [1.0, 0.84, 0.62], 0.75), 0.55);
+            }
+        }
 
         // Every dream folds its own texture a little differently, and now and then wears a stranger one.
         let (pattern, warp, loud) = {
@@ -463,7 +489,8 @@ impl Scene {
             pal, pal_n, bands, nk, waves,
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
             sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }),
-            ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
+            // A stop-motion set is lit brighter than it would look by eye.
+            ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), (0.52 * dim + 0.04) * if clay_world { 1.3 } else { 1.0 }),
             fog_color: fog, fog_start, fog_end, snap: self.mood.snap(internal), accent,
             pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
             pulse, lights, style: self.mood.shader_mode(), style_k: self.mood.k,
@@ -695,7 +722,9 @@ impl Scene {
             }
             let col = tame_floor(col);
             let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
-            g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
+            // The claymation ground is plain pressed plasticine, the dream's pattern only a ghost in it.
+            let pattern = if clay_level(sim) { style.pattern() * 0.15 } else { style.pattern() };
+            g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern, breathe: false });
             self.draw_other_levels(gl, sim, t);
         }
         for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
@@ -721,9 +750,12 @@ impl Scene {
                                 g.draw(gl, Mesh::Cylinder, &xform(at, Vec3::new(1.6, 0.05, 1.6)), &Look::glow(spec.accent, e));
                             }
                             if sim.dream.fog[idx] {
-                                let c = if feature == Feature::Amber { [1.0, 0.65, 0.15] } else { [0.55, 0.2, 0.75] };
+                                // In the clay level the mist is cotton wool, as on a real miniature set.
+                                let wool = clay_level(sim);
+                                let c = if wool { [0.95, 0.92, 0.86] } else if feature == Feature::Amber { [1.0, 0.65, 0.15] } else { [0.55, 0.2, 0.75] };
+                                let a = if wool { 0.2 } else { 0.35 };
                                 g.set_blend(gl, true);
-                                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.2, Vec3::new(2.8, 0.9 + 0.2 * (t + k * 5.0).sin(), 2.8)), &Look::glow(c, 0.6).alpha(0.35));
+                                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.2, Vec3::new(2.8, 0.9 + 0.2 * (t + k * 5.0).sin(), 2.8)), &Look::glow(c, 0.6).alpha(a));
                                 g.set_blend(gl, false);
                             }
                             self.underside(gl, grid, cx, cz, wx, wz, spec, style);

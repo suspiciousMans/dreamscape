@@ -147,52 +147,70 @@ void main() {
         float v = field(q, uPattern);
         if (uStyle == 2 || uStyle == 5) { v = mix(v, floor(v * 3.0 + 0.5) / 3.0, uStyleK); }
         vec3 pc = grad(v * uBands + uTime * 0.02);
-        base = mix(base, pc, 0.85 * uPatternAmt);
+        // Clay ground is plasticine first: the dream's pattern only tints it.
+        base = mix(base, pc, 0.85 * uPatternAmt * (1.0 - 0.7 * uClay));
     }
     float n = hash(floor(vUV * 5.0) + floor(vWorld.xy + vWorld.zz));
     base *= 0.93 + 0.14 * n;
     vec3 lit = vLit;
     vec3 glow = base * uEmissive;
     if (uClay > 0.0) {
-        // A photograph of a plasticine model: lit per pixel, soft and matte, light soaking
-        // warm into the clay where it turns from the lamp, a broad dull sheen, thumbprints
-        // and fine fingerprint lines pressed in, and dark where it creases or tucks under.
-        // Twelve poses a second, and between each the animator has touched the clay: the
-        // dents creep a little (the boil) and the set light shifts a hair.
+        // Plasticine as it is shot on a stop-motion set (see docs/CLAYMATION.md):
+        //  - the surface is layered: broad lumps where a hand squeezed it, thumbprints, wavy
+        //    fingerprint ridges inside them, and fine grit; all in the normal, faintly in colour;
+        //  - it is matte, with a wide, very low sheen and no reflection;
+        //  - light soaks in, so shadows are lifted and warm (faked subsurface);
+        //  - crevices are dull and a little dirty;
+        //  - it is lit like a set: a soft key, a fill from the camera side, a cool back light.
+        // Twelve poses a second, and between each the animator has touched it: the marks
+        // creep a little (the boil) and the light shifts a hair.
         float step = floor(uTime * 12.0);
-        vec3 lp = vLocal * 1.2 + (vec3(hash3(vec3(step, 1.0, 2.0)), hash3(vec3(step, 5.0, 3.0)), hash3(vec3(step, 9.0, 7.0))) - 0.5) * 0.07;
-        float dent = dents(lp);
-        float prints = smudge(vLocal * 7.0);
-        float h = dent + 0.06 * prints;
+        vec3 jog = (vec3(hash3(vec3(step, 1.0, 2.0)), hash3(vec3(step, 5.0, 3.0)), hash3(vec3(step, 9.0, 7.0))) - 0.5) * 0.06;
+        vec3 lp = vLocal + jog;
+        float lumps = smudge(lp * 0.9);
+        float dent = dents(lp * 1.2);
+        // Fingerprint ridges: fine waves curling round each thumbprint, strongest in its hollow.
+        float whorl = sin(length(fract(lp * 1.2) - 0.5) * 70.0 + smudge(lp * 5.0) * 5.0) * 0.5 + 0.5;
+        float print = whorl * (1.0 - dent) * 0.5;
+        float grit = hash3(floor(vLocal * 90.0)) * 0.5 + smudge(vLocal * 40.0) * 0.5;
+        float h = lumps * 0.9 + dent * 0.7 + print * 0.05 + grit * 0.025;
         vec3 n0 = normalize(vNormal);
         vec3 dpx = dFdx(vWorld), dpy = dFdy(vWorld);
         float hx = dFdx(h), hy = dFdy(h);
         vec3 r1 = cross(dpy, n0), r2 = cross(n0, dpx);
         float det = dot(dpx, r1);
         vec3 g = sign(det) * (hx * r1 + hy * r2);
-        vec3 n = normalize(abs(det) * n0 - 0.06 * uClay * g);
+        vec3 n = normalize(abs(det) * n0 - 0.05 * uClay * g);
         vec3 L = normalize(uSun);
         vec3 cam = -transpose(mat3(uView)) * uView[3].xyz;
         vec3 V = normalize(cam - vWorld);
         float ndl = dot(n, L);
-        float wrap = clamp((ndl + 0.45) / 1.45, 0.0, 1.0);
-        float diff = wrap * wrap;
-        // Subsurface: a saturated, warmer band along the terminator.
-        float sss = smoothstep(0.0, 0.45, wrap) * (1.0 - smoothstep(0.45, 0.95, wrap));
-        // Sky above, warm bounce from the table below.
+        float ndv = max(dot(n, V), 0.0);
+        // Key: a big soft source, so the falloff is long and the shadow side never goes black.
+        float wrap = clamp((ndl + 0.5) / 1.5, 0.0, 1.0);
+        float key = wrap * wrap;
+        // Fill from beside the camera, and a cool back light that outlines the form.
+        float fill = ndv * 0.32;
+        vec3 back = vec3(0.8, 0.88, 1.08) * pow(1.0 - ndv, 2.5) * 0.4 * smoothstep(-0.3, 0.4, n.y);
         float up = n.y * 0.5 + 0.5;
-        vec3 amb = mix(uAmbient * 0.55 * vec3(1.08, 0.95, 0.85), uAmbient * 1.25 * vec3(0.95, 1.0, 1.08), up);
-        // Cavities: the bottoms of dents, and surfaces tucked under, catch less light.
-        float ao = mix(0.62, 1.0, dent) * mix(0.72, 1.0, smoothstep(0.0, 0.6, up));
+        vec3 amb = mix(uAmbient * 0.6 * vec3(1.08, 0.96, 0.86), uAmbient * 1.15 * vec3(0.96, 1.0, 1.06), up);
+        // Crevices: hollows of thumbprints and tucked-under faces are dull and dirty.
+        float cavity = smoothstep(0.15, 0.75, dent) * mix(0.75, 1.0, smoothstep(0.0, 0.55, up));
+        float ao = mix(0.6, 1.0, cavity);
+        // Wide, very low sheen: the clay is matte.
         vec3 H = normalize(L + V);
-        float sheen = pow(max(dot(n, H), 0.0), 14.0) * 0.1 * smoothstep(0.0, 0.2, ndl);
-        float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0) * 0.22;
+        float sheen = pow(max(dot(n, H), 0.0), 6.0) * 0.06 * smoothstep(0.0, 0.25, ndl);
+        // The clay's own colour, a little richer than paint, lighter on the bumps.
         vec3 grey = vec3(lum3(base));
-        vec3 clay = clamp(grey + (base - grey) * 1.2, 0.0, 1.0);
-        vec3 deep = clamp(clay * clay * vec3(1.25, 0.85, 0.75) * 1.6, 0.0, 1.0);
-        vec3 lightc = amb * ao + uSunColor * diff * mix(0.85, 1.0, ao) + vPts;
-        vec3 photo = clay * lightc + deep * uSunColor * sss * 0.35 + uSunColor * sheen + amb * rim * clay;
-        photo *= 1.0 + 0.045 * (hash3(uModel[3].xyz * 0.37 + step) - 0.5);
+        vec3 clay = clamp(grey + (base - grey) * 1.18, 0.0, 1.0) * (0.92 + 0.12 * lumps);
+        vec3 dirty = mix(clay, grey * vec3(0.95, 0.9, 0.86), 0.25) * 0.82;
+        clay = mix(dirty, clay, cavity);
+        // Faked subsurface: shadows lifted with the clay's own colour, warmest at the terminator.
+        float term = smoothstep(0.0, 0.45, wrap) * (1.0 - smoothstep(0.45, 0.95, wrap));
+        vec3 deep = clamp(clay * clay * vec3(1.3, 0.85, 0.72) * 1.6, 0.0, 1.0);
+        vec3 lightc = amb * ao + uSunColor * (key + fill) * mix(0.85, 1.0, ao) + vPts + back * uAmbient * 2.0;
+        vec3 photo = clay * lightc + clay * 0.12 * (uAmbient + uSunColor) + deep * uSunColor * term * 0.32 + uSunColor * sheen;
+        photo *= 1.0 + 0.04 * (hash3(uModel[3].xyz * 0.37 + step) - 0.5);
         base = mix(base, clay, uClay);
         lit = mix(lit, photo / max(clay, vec3(0.02)), uClay);
     }

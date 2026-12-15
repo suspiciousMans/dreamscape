@@ -1998,6 +1998,8 @@ impl Game for Dreamscape {
                 if scene::clay_level(sim) && std::env::var_os("DREAMSCAPE_NOCLAY").is_none() {
                     grade.tilt = 1.0;
                     grade.reel = if settings.reduced_motion { 0.0 } else { 1.0 };
+                    // Film grain, as on any photographed frame.
+                    grade.grain = grade.grain.max(0.18);
                 }
                 // Dreams that age fade toward old paper.
                 let fade = crate::aging::fade(crate::aging::stage(sim.visits));
