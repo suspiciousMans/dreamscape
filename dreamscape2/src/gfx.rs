@@ -217,10 +217,10 @@ pub struct Gfx {
     ground: Vec<Option<GpuMesh>>,
 }
 
-const UNIFORMS: [&str; 37] = [
+const UNIFORMS: [&str; 38] = [
     "uModel", "uView", "uProj", "uColor", "uSun", "uSunColor", "uAmbient", "uLightPos", "uLightCol", "uLightCount", "uSnap",
     "uFogStart", "uFogEnd", "uFogCap", "uBreathe", "uRise", "uTime", "uPulse", "uEmissive", "uAccent", "uFogColor",
-    "uPattern", "uPatternAmt", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
+    "uPattern", "uPatternAmt", "uClay", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
     "uStyle", "uStyleK",
 ];
 
@@ -310,6 +310,7 @@ impl Gfx {
             gl.uniform_1_f32(self.l("uPulse"), f.pulse);
             gl.uniform_1_i32(self.l("uStyle"), f.style);
             gl.uniform_1_f32(self.l("uStyleK"), f.style_k);
+            gl.uniform_1_f32(self.l("uClay"), 0.0);
             let n = f.lights.len().min(12);
             let mut pos = [0.0f32; 48];
             let mut col = [0.0f32; 36];
@@ -381,6 +382,14 @@ impl Gfx {
         }
         m.draw(gl);
         unsafe { gl.enable(glow::CULL_FACE) };
+    }
+
+    /// Everything drawn until the next call is modelling clay (k 0..1): thumbprint dents
+    /// and a jelly squash-and-stretch (mesh.vert / mesh.frag `uClay`).
+    pub fn set_clay(&self, gl: &glow::Context, k: f32) {
+        // Debug: DREAMSCAPE_NOCLAY=1 draws everything as before, for comparisons.
+        let k = if std::env::var_os("DREAMSCAPE_NOCLAY").is_some() { 0.0 } else { k };
+        unsafe { gl.uniform_1_f32(self.l("uClay"), k) };
     }
 
     pub fn draw(&self, gl: &glow::Context, m: Mesh, model: &Mat4, look: &Look) {

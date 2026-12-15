@@ -472,14 +472,23 @@ impl Scene {
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
         self.draw_cells(gl, sim, &spec, t, far);
+        // Most of what stands about in a dream is modelling clay, pressed with thumbs and a
+        // little wobbly: props, pickups, foes, the real place, the basement's things, people
+        // and critters. The ground, walls, sky, giants and your shadow stay as they are.
+        self.gfx.set_clay(gl, 0.7);
         self.draw_props(gl, sim, &spec, t, far);
+        self.gfx.set_clay(gl, 1.0);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
+        self.gfx.set_clay(gl, 0.8);
         self.draw_place(gl, sim, &spec, t, far);
         self.draw_basement(gl, sim, &spec, t, far);
+        self.gfx.set_clay(gl, 0.0);
         self.draw_shadow(gl, sim, t);
+        self.gfx.set_clay(gl, 1.0);
         self.draw_beings(gl, sim, &spec, t, far);
         self.draw_dreamers(gl, sim, t, far);
+        self.gfx.set_clay(gl, 0.0);
         self.draw_player(gl, sim, t, settings_motion);
         // The sea, the wind and the doors.
         {

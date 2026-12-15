@@ -23,6 +23,9 @@ uniform vec3 uWv[4];       // four random waves: fx, fy, phase
 uniform vec4 uSpot;        // sight pool: x, z, radius, strength
 uniform int uStyle;        // mood look: 0 dream, 1 psx, 2 toon, 3 noir, 4 lightmapped, 5 pixel
 uniform float uStyleK;     // strength 0..1
+uniform float uClay;       // 0..1: modelling clay
+uniform vec3 uSun;         // direction toward the light
+in vec3 vLocal;
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -101,6 +104,27 @@ float field(vec2 q, int id) {
 
 float lum3(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+// Thumbprints: the nearest of a few random dimples in each cell, soft and round.
+float dents(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    float d = 1.0;
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        vec3 c = vec3(x, y, z);
+        vec3 r = c + vec3(hash3(i + c), hash3(i + c + 7.1), hash3(i + c + 3.7)) - f;
+        d = min(d, dot(r, r));
+    }
+    return smoothstep(0.0, 0.55, d);
+}
+// Fine smudges and the odd tool line on top.
+float smudge(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y);
+    float b = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y);
+    return mix(a, b, f.z);
+}
+
 void main() {
     vec3 base = uColor.rgb;
     vec3 wp = vWorld;
@@ -124,6 +148,27 @@ void main() {
     base *= 0.93 + 0.14 * n;
     vec3 lit = vLit;
     vec3 glow = base * uEmissive;
+    if (uClay > 0.0) {
+        // Plasticine: the surface pressed with thumbs, lit soft and matte, a little brighter
+        // and more saturated than paint, with a dark crease where it turns away.
+        vec3 lp = vLocal * 1.2;
+        float h = dents(lp);
+        vec3 n = normalize(vNormal);
+        vec3 dpx = dFdx(vWorld), dpy = dFdy(vWorld);
+        float hx = dFdx(h), hy = dFdy(h);
+        vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
+        float det = dot(dpx, r1);
+        vec3 g = sign(det) * (hx * r1 + hy * r2);
+        vec3 nb = normalize(abs(det) * n - 0.09 * uClay * g);
+        vec3 L = normalize(uSun);
+        float flat0 = dot(n, L) * 0.5 + 0.5;
+        float bumped = dot(nb, L) * 0.5 + 0.5;
+        float shade = (bumped * bumped + 0.12) / (flat0 * flat0 + 0.12);
+        float press = 0.8 + 0.2 * h;
+        lit *= mix(1.0, shade * press, uClay);
+        vec3 grey = vec3(lum3(base));
+        base = mix(base, clamp(grey + (base - grey) * 1.3, 0.0, 1.0) * 1.06, uClay * 0.8);
+    }
     if (uStyle == 2 || uStyle == 5) {
         // Cel bands: the light steps instead of sliding; colours flatten to a few shades.
         float lum = max(lum3(vLit), 0.001);

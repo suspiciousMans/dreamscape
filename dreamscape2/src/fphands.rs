@@ -128,7 +128,8 @@ impl Hands {
     }
 
     pub fn draw(&self, p: &Painter, m: &Metrics, t: f32) {
-        if self.shown < 0.01 {
+        // Debug: DREAMSCAPE_NOFP=1 hides them, for screenshots of what is in front of you.
+        if self.shown < 0.01 || std::env::var_os("DREAMSCAPE_NOFP").is_some() {
             return;
         }
         let tex = load_hand_textures(p, "fp", &PNGS);

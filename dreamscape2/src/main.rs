@@ -2136,7 +2136,8 @@ impl Game for Dreamscape {
 
         // Debug: DREAMSCAPE_REC=dir also saves every frame before the shot, for a video.
         if let (Some(dir), Some(_)) = (std::env::var("DREAMSCAPE_REC").ok(), &self.opts.shot) {
-            save_png(gl, size, &format!("{dir}/{:05}.png", self.frame))?;
+            let px = grab_rgba(gl, size);
+            dust_engine::texture::save_rgba8_png(std::path::Path::new(&format!("{dir}/{:05}.png", self.frame)), &px, size.0, size.1)?;
         }
         if let Some(path) = &self.opts.shot {
             if self.frame >= self.opts.shot_at {
