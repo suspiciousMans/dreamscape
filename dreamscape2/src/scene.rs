@@ -83,6 +83,17 @@ impl Camera {
     }
 }
 
+/// The dream shot as claymation from end to end (the trial: the Garden). Everywhere else only
+/// the things standing about are clay. Debug: DREAMSCAPE_CLAYLEVEL=Theme picks another dream
+/// for it, or `none`.
+pub fn clay_level(sim: &Sim) -> bool {
+    static PICK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match PICK.get_or_init(|| std::env::var("DREAMSCAPE_CLAYLEVEL").ok()) {
+        Some(name) => format!("{:?}", sim.dream.theme).eq_ignore_ascii_case(name),
+        None => sim.dream.theme == crate::dream::Theme::Garden,
+    }
+}
+
 /// Exit colours, so you can tell them apart across the dream.
 /// Errand marks and the sign over someone with an errand.
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
@@ -277,6 +288,9 @@ impl Scene {
     }
 
     pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
+        // The claymation dream is shot on twos: everything in it moves twelve poses a second.
+        let clay_world = clay_level(sim);
+        let t = if clay_world { (t * 12.0).floor() / 12.0 } else { t };
         let mut spec = sim.look_spec();
         // The stage of the night colours the fog and the sky, and thickens or thins the air.
         let feel = crate::sleep::feel(sim.sleep_units(), t);
@@ -465,18 +479,23 @@ impl Scene {
         let (giant_cam, look) = giant_view.unwrap_or((cam.pos, (cam.target - cam.pos).normalize_or_zero()));
         // The last dream is a plain room: no giants, no floating fragments.
         if !sim.final_room && sim.basement.is_none() {
+            if clay_world {
+                self.gfx.set_clay_parts(gl, 0.9, 0.6);
+            }
             self.draw_sky_pieces(gl, sim, &spec, t);
             self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
             self.draw_fragments(gl, sim, &spec, t);
         }
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
+        // In the claymation dream the ground and the walls are clay too, pressed but still.
+        self.gfx.set_clay_parts(gl, if clay_world { 0.8 } else { 0.0 }, 0.0);
         self.draw_cells(gl, sim, &spec, t, far);
         // Most of what stands about in a dream is modelling clay, pressed with thumbs and a
         // little wobbly: props, pickups, foes, the real place, the basement's things, people
         // and critters. The ground, walls, sky, giants and your shadow stay as they are.
         self.draw_clay_shadows(gl, sim, far);
-        self.gfx.set_clay(gl, 0.7);
+        self.gfx.set_clay(gl, if clay_world { 1.0 } else { 0.7 });
         self.draw_props(gl, sim, &spec, t, far);
         self.gfx.set_clay(gl, 1.0);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
@@ -484,7 +503,7 @@ impl Scene {
         self.gfx.set_clay(gl, 0.8);
         self.draw_place(gl, sim, &spec, t, far);
         self.draw_basement(gl, sim, &spec, t, far);
-        self.gfx.set_clay(gl, 0.0);
+        self.gfx.set_clay(gl, if clay_world { 0.6 } else { 0.0 });
         self.draw_shadow(gl, sim, t);
         self.gfx.set_clay(gl, 1.0);
         self.draw_beings(gl, sim, &spec, t, far);

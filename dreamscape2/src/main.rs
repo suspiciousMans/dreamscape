@@ -1764,7 +1764,12 @@ impl Game for Dreamscape {
             };
             self.flow.update_play(&inp, dt);
             if let Some(sim) = self.flow.sim.as_ref() {
-                self.fp.update(&inp, sim, dt);
+                // In the claymation dream your clay hands move on twos too.
+                if scene::clay_level(sim) {
+                    self.fp.update_on_twos(&inp, sim, dt);
+                } else {
+                    self.fp.update(&inp, sim, dt);
+                }
             }
             // Talking to someone, you turn to look at them.
             if let Some(at) = self.flow.sim.as_ref().and_then(|s| s.talk.as_ref().map(|tk| (s.p.pos, s.npcs[tk.npc].pos + Vec3::Y * 1.5))) {
@@ -1988,10 +1993,11 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
                 grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
-                // The clay models are photographed: a touch of tilt-shift (not with reduced motion,
-                // which also asks for a steadier, plainer picture).
-                if !settings.reduced_motion && std::env::var_os("DREAMSCAPE_NOCLAY").is_none() {
+                // The claymation dream is photographed: tilt-shift focus and stop-motion film.
+                // Only in the claymation dream, and steadier with reduced motion.
+                if scene::clay_level(sim) && std::env::var_os("DREAMSCAPE_NOCLAY").is_none() {
                     grade.tilt = 1.0;
+                    grade.reel = if settings.reduced_motion { 0.0 } else { 1.0 };
                 }
                 // Dreams that age fade toward old paper.
                 let fade = crate::aging::fade(crate::aging::stage(sim.visits));
@@ -2087,7 +2093,8 @@ impl Game for Dreamscape {
             match flow.screen {
                 Screen::Title => ui::draw_title(&p, &m, flow, wall),
                 Screen::Playing => {
-                    fp.draw(&p, &m, wall);
+                    let fp_t = if flow.sim.as_ref().map_or(false, scene::clay_level) { (wall * 12.0).floor() / 12.0 } else { wall };
+                    fp.draw(&p, &m, fp_t);
                     ui::draw_hud(&p, &m, flow, wall);
                     if let Some(sim) = flow.sim.as_ref() {
                         moments::draw_hands(&p, &m, &sim.p.lucid, wall);

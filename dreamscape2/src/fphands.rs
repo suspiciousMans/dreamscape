@@ -51,6 +51,9 @@ pub struct Hands {
     left_next: bool,
     strike_left: bool,
     was_grounded: bool,
+    /// On twos: time since the last pose, and presses waiting for the next.
+    held: f32,
+    pending: Input,
 }
 
 fn ease(cur: &mut f32, want: f32, rate: f32, dt: f32) {
@@ -80,6 +83,25 @@ impl Hands {
     /// Point ahead now (the demo uses it without shifting sides).
     pub fn poke_point(&mut self) {
         self.point = 0.0;
+    }
+
+    /// Like `update`, but the hands only move twelve times a second (stop motion). Presses
+    /// between poses are kept for the next one.
+    pub fn update_on_twos(&mut self, inp: &Input, sim: &Sim, dt: f32) {
+        self.held += dt;
+        self.pending.strike |= inp.strike;
+        self.pending.talk |= inp.talk;
+        self.pending.shift |= inp.shift;
+        if self.held < 1.0 / 12.0 {
+            return;
+        }
+        let mut i = inp.clone();
+        i.strike = self.pending.strike;
+        i.talk = self.pending.talk;
+        i.shift = self.pending.shift;
+        self.pending = Default::default();
+        let step = std::mem::take(&mut self.held);
+        self.update(&i, sim, step);
     }
 
     pub fn update(&mut self, inp: &Input, sim: &Sim, dt: f32) {

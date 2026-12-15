@@ -64,6 +64,12 @@ vec3 blurred(vec2 uv, float r) {
 
 void main() {
     vec2 uv = vUV;
+    // Stop-motion film: each of twelve frames a second sits a hair off in the gate.
+    float reel = uOvOn != 0 ? uOvRing[10] : 0.0;
+    float frame = floor(uTime * 12.0);
+    if (reel > 0.0) {
+        uv += (vec2(hash(vec2(frame, 3.1)), hash(vec2(frame, 7.7))) - 0.5) * 0.0022 * reel;
+    }
     if (uExposure > 0.5) {
         // Fold the frame into four mirrored quadrants.
         uv = 0.5 + abs(vUV - 0.5);
@@ -112,6 +118,8 @@ void main() {
     if (grain > 0.001) {
         col += (hash(gl_FragCoord.xy + fract(uTime * 7.31) * 311.0) - 0.5) * grain * 0.42;
     }
+    // ...and the set lights breathe a little from frame to frame.
+    col *= 1.0 + (hash(vec2(frame, 1.3)) - 0.5) * 0.05 * reel;
     col = mix(col, uTintColor, uTintStrength);
     float d = bayer(gl_FragCoord.xy) * uDitherStrength;
     col = floor(col * uColorLevels + 0.5 + d) / uColorLevels;

@@ -28,6 +28,7 @@ uniform vec3 uSun;         // direction toward the light
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform mat4 uView;
+uniform mat4 uModel;
 in vec3 vLocal;
 in vec3 vPts;
 uniform vec3 uWarp;        // per-dream texture warp: amount, frequency, phase
@@ -156,7 +157,10 @@ void main() {
         // A photograph of a plasticine model: lit per pixel, soft and matte, light soaking
         // warm into the clay where it turns from the lamp, a broad dull sheen, thumbprints
         // and fine fingerprint lines pressed in, and dark where it creases or tucks under.
-        vec3 lp = vLocal * 1.2;
+        // Twelve poses a second, and between each the animator has touched the clay: the
+        // dents creep a little (the boil) and the set light shifts a hair.
+        float step = floor(uTime * 12.0);
+        vec3 lp = vLocal * 1.2 + (vec3(hash3(vec3(step, 1.0, 2.0)), hash3(vec3(step, 5.0, 3.0)), hash3(vec3(step, 9.0, 7.0))) - 0.5) * 0.07;
         float dent = dents(lp);
         float prints = smudge(vLocal * 7.0);
         float h = dent + 0.06 * prints;
@@ -188,6 +192,7 @@ void main() {
         vec3 deep = clamp(clay * clay * vec3(1.25, 0.85, 0.75) * 1.6, 0.0, 1.0);
         vec3 lightc = amb * ao + uSunColor * diff * mix(0.85, 1.0, ao) + vPts;
         vec3 photo = clay * lightc + deep * uSunColor * sss * 0.35 + uSunColor * sheen + amb * rim * clay;
+        photo *= 1.0 + 0.045 * (hash3(uModel[3].xyz * 0.37 + step) - 0.5);
         base = mix(base, clay, uClay);
         lit = mix(lit, photo / max(clay, vec3(0.02)), uClay);
     }

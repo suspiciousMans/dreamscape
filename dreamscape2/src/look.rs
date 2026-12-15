@@ -28,11 +28,13 @@ pub struct Grade {
     /// 0..1: tilt-shift, the top and bottom of the picture out of focus, as in a close
     /// photograph of a model set.
     pub tilt: f32,
+    /// 0..1: stop-motion film: the frame weaves and the exposure flickers, twelve times a second.
+    pub reel: f32,
 }
 
 impl Default for Grade {
     fn default() -> Self {
-        Grade { saturation: 1.0, contrast: 1.0, tint: [1.0; 3], vignette: 0.0, grain: 0.0, blur: 0.0, drift: 0.0, bloom: 0.0, keep_red: 0.0, edge: 0.0, tilt: 0.0 }
+        Grade { saturation: 1.0, contrast: 1.0, tint: [1.0; 3], vignette: 0.0, grain: 0.0, blur: 0.0, drift: 0.0, bloom: 0.0, keep_red: 0.0, edge: 0.0, tilt: 0.0, reel: 0.0 }
     }
 }
 
@@ -54,13 +56,14 @@ impl Grade {
     /// Blur and colour drift, the two things the engine's grade has no slot for
     /// (the composite shader reads them from the overlay table).
     pub fn to_ring(&self) -> Option<[f32; RING]> {
-        if self.blur <= 0.0 && self.drift <= 0.0 && self.tilt <= 0.0 {
+        if self.blur <= 0.0 && self.drift <= 0.0 && self.tilt <= 0.0 && self.reel <= 0.0 {
             return None;
         }
         let mut r = [0.0; RING];
         r[7] = self.blur;
         r[8] = self.drift;
         r[9] = self.tilt;
+        r[10] = self.reel;
         Some(r)
     }
 
@@ -76,7 +79,7 @@ impl Grade {
     pub fn sepia(k: f32) -> Grade {
         let k = k.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * k;
-        Grade { saturation: lerp(1.0, 0.22), contrast: lerp(1.0, 1.08), tint: [lerp(1.0, 1.18), lerp(1.0, 0.98), lerp(1.0, 0.74)], vignette: lerp(0.0, 0.55), grain: lerp(0.0, 0.22), blur: 0.0, drift: 0.0, bloom: lerp(0.0, 0.05), keep_red: 0.0, edge: 0.0, tilt: 0.0 }
+        Grade { saturation: lerp(1.0, 0.22), contrast: lerp(1.0, 1.08), tint: [lerp(1.0, 1.18), lerp(1.0, 0.98), lerp(1.0, 0.74)], vignette: lerp(0.0, 0.55), grain: lerp(0.0, 0.22), blur: 0.0, drift: 0.0, bloom: lerp(0.0, 0.05), keep_red: 0.0, edge: 0.0, tilt: 0.0, reel: 0.0 }
     }
 
     /// Lay `top` over `self`: saturations and contrasts multiply, tints multiply,
@@ -94,6 +97,7 @@ impl Grade {
             keep_red: self.keep_red.max(top.keep_red),
             edge: self.edge.max(top.edge),
             tilt: self.tilt.max(top.tilt),
+            reel: self.reel.max(top.reel),
         }
     }
 }

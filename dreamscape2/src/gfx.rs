@@ -217,10 +217,10 @@ pub struct Gfx {
     ground: Vec<Option<GpuMesh>>,
 }
 
-const UNIFORMS: [&str; 38] = [
+const UNIFORMS: [&str; 39] = [
     "uModel", "uView", "uProj", "uColor", "uSun", "uSunColor", "uAmbient", "uLightPos", "uLightCol", "uLightCount", "uSnap",
     "uFogStart", "uFogEnd", "uFogCap", "uBreathe", "uRise", "uTime", "uPulse", "uEmissive", "uAccent", "uFogColor",
-    "uPattern", "uPatternAmt", "uClay", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
+    "uPattern", "uPatternAmt", "uClay", "uClayMove", "uGlow", "uA", "uB", "uC", "uD", "uWarp", "uSpot", "uPal", "uPalN", "uBands", "uNK", "uWv",
     "uStyle", "uStyleK",
 ];
 
@@ -311,6 +311,7 @@ impl Gfx {
             gl.uniform_1_i32(self.l("uStyle"), f.style);
             gl.uniform_1_f32(self.l("uStyleK"), f.style_k);
             gl.uniform_1_f32(self.l("uClay"), 0.0);
+            gl.uniform_1_f32(self.l("uClayMove"), 0.0);
             let n = f.lights.len().min(12);
             let mut pos = [0.0f32; 48];
             let mut col = [0.0f32; 36];
@@ -388,8 +389,17 @@ impl Gfx {
     /// and a jelly squash-and-stretch (mesh.vert / mesh.frag `uClay`).
     pub fn set_clay(&self, gl: &glow::Context, k: f32) {
         // Debug: DREAMSCAPE_NOCLAY=1 draws everything as before, for comparisons.
-        let k = if std::env::var_os("DREAMSCAPE_NOCLAY").is_some() { 0.0 } else { k };
-        unsafe { gl.uniform_1_f32(self.l("uClay"), k) };
+        self.set_clay_parts(gl, k, k);
+    }
+
+    /// Clay shading `shade` and clay movement `wobble` (lumps, boil, squash) apart: walls and
+    /// floors take the look but must not move, or their seams would open.
+    pub fn set_clay_parts(&self, gl: &glow::Context, shade: f32, wobble: f32) {
+        let off = std::env::var_os("DREAMSCAPE_NOCLAY").is_some();
+        unsafe {
+            gl.uniform_1_f32(self.l("uClay"), if off { 0.0 } else { shade });
+            gl.uniform_1_f32(self.l("uClayMove"), if off { 0.0 } else { wobble });
+        }
     }
 
     pub fn draw(&self, gl: &glow::Context, m: Mesh, model: &Mat4, look: &Look) {

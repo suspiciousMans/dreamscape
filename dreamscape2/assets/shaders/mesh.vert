@@ -28,7 +28,8 @@ uniform float uPulse;          // beat pulse 0..1
 uniform float uEmissive;
 uniform int uStyle;            // mood look: 0 dream, 1 psx, 2 toon, 3 noir, 4 lightmapped, 5 pixel
 uniform float uStyleK;         // how strongly it shows (the lore act clears it)
-uniform float uClay;           // 0..1: this is modelling clay (dents in the fragment shader, a jelly wobble here)
+uniform float uClay;           // 0..1: this is modelling clay (shaded in the fragment shader)
+uniform float uClayMove;       // 0..1: and it moves like it: lumps, boil, squash and stretch
 
 out vec3 vLit;
 out vec3 vNormal;
@@ -55,19 +56,19 @@ void main() {
     if (uBreathe > 0.0) {
         world.xyz += n * sin(world.x * 0.55 + world.z * 0.4 + uTime * 1.4) * uBreathe * 0.22;
     }
-    if (uClay > 0.0) {
+    if (uClayMove > 0.0) {
         // Claymation. Time moves on twos (eight poses a second), each pose the hand has
         // nudged the clay a little (the "boil"), the surface is lumpy where it was pressed,
         // and the whole thing squashes and stretches about its own origin.
-        float tq = floor(uTime * 8.0) / 8.0;
+        float tq = floor(uTime * 12.0) / 12.0;
         float lump = vnoise(aPos * 2.3) - 0.5;
         float boil = hash3v(floor(aPos * 9.0) + tq * 13.0) - 0.5;
         // Pushed out from the part's centre, not along the normal, so hard edges never split.
         vec3 rad = mat3(uModel) * (aPos / max(length(aPos), 1e-4));
-        world.xyz += rad * uClay * (lump * 0.07 + boil * 0.012);
+        world.xyz += rad * uClayMove * (lump * 0.07 + boil * 0.012);
         vec3 o = uModel[3].xyz;
         vec3 d = world.xyz - o;
-        float s = 0.05 * uClay * sin(tq * 5.0 + o.x * 1.7 + o.z * 1.3);
+        float s = 0.05 * uClayMove * sin(tq * 5.0 + o.x * 1.7 + o.z * 1.3);
         d.y *= 1.0 + s;
         d.xz *= 1.0 - s * 0.5;
         world.xyz = o + d;
