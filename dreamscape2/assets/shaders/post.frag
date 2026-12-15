@@ -85,7 +85,7 @@ void main() {
     // Tilt-shift: a band of sharp focus across the middle, the near floor and the sky soft,
     // so the dream reads as a photograph of a little clay set.
     float tilt = uOvOn != 0 ? uOvRing[9] : 0.0;
-    blur = max(blur, tilt * 4.5 * smoothstep(0.08, 0.42, abs(uv.y - 0.46)));
+    blur = max(blur, tilt * 9.0 * smoothstep(0.05, 0.36, abs(uv.y - 0.5)));
     if (blur > 0.05) {
         col = blurred(uv, blur);
     } else {

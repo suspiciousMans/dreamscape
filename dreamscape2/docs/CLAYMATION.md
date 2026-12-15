@@ -30,3 +30,16 @@ built from general stop-motion and clay-rendering guides, not copied from any fi
 | Film: grain, gate weave, exposure flicker | `Grade::reel`, grain cap 0.18 |
 
 Try it: `DREAMSCAPE_SCREEN=play DREAMSCAPE_THEME=Garden`. Other dreams via `DREAMSCAPE_CLAYLEVEL=Theme`.
+
+## Second pass: the set, not just the surface
+
+Shading alone didn't read as claymation, so the Garden is now shot like a tabletop set:
+
+- Daylight studio set: painted blue backdrop, warm cream air, warm key lamp; no night tint or dark pool of sight.
+- Photographed, not rasterised: full resolution, no colour banding or dither, no vertex snap.
+- Rounder shapes: clay parts' normals bend toward their centre, so edges read as soft rolled shoulders.
+- Stronger miniature focus (tilt-shift band twice as strong and narrower).
+- The camera moves on twos too, a pose at a time (off with reduced motion).
+
+Target image: `tools/blender/clay_reference.py` renders a small clay set physically (Cycles, plasticine
+material, area lights, shallow depth of field) to compare the game against.

@@ -139,6 +139,8 @@ struct Dreamscape {
     frame: u32,
     /// Your hands at the bottom of the screen (fphands.rs).
     fp: fphands::Hands,
+    /// The claymation dream's camera, held a pose at a time: (12 fps step, pos, target).
+    clay_cam: Option<(f32, Vec3, Vec3)>,
     flash: f32,
     last_screen: Screen,
     bot: Bot,
@@ -166,7 +168,7 @@ impl Dreamscape {
         scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
-            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(),
+            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(), clay_cam: None,
             frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
         }
@@ -1950,7 +1952,9 @@ impl Game for Dreamscape {
             }
             _ => mood::Mood::default(),
         };
-        let res = settings.res_scale.min(mood.max_res());
+        // The claymation dream is a photograph: shot sharp, at full resolution.
+        let clay_shot = in_dream && self.flow.sim.as_ref().map_or(false, scene::clay_level) && std::env::var_os("DREAMSCAPE_NOCLAY").is_none();
+        let res = if clay_shot { 1.0 } else { settings.res_scale.min(mood.max_res()) };
         let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
         let mut renderer = self.renderer.take().unwrap();
         if (res - renderer.resolution_scale()).abs() > 1e-3 {
@@ -2019,7 +2023,20 @@ impl Game for Dreamscape {
             scene.show_thread = settings.thread;
             scene.mood = mood;
             scene.spot_k = (0.35 + 0.8 * settings.vignette).min(0.96);
+            // The stop-motion camera is moved on twos as well, a pose at a time.
+            let live = (self.cam.pos, self.cam.target);
+            if clay_shot && !settings.reduced_motion {
+                let step = (self.wall * 12.0).floor();
+                if self.clay_cam.map_or(true, |(s, _, _)| s != step) {
+                    self.clay_cam = Some((step, live.0, live.1));
+                }
+                let (_, p, tg) = self.clay_cam.unwrap();
+                self.cam.pos = p;
+                self.cam.target = tg;
+            }
             scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
+            self.cam.pos = live.0;
+            self.cam.target = live.1;
             if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {
                 let fade = (1.0 - self.flow.screen_t / 0.9).clamp(0.0, 1.0);
                 if self.flow.screen == Screen::Playing && fade > 0.0 {
@@ -2063,7 +2080,7 @@ impl Game for Dreamscape {
         renderer.set_bloom(gl, Some(BloomSettings { intensity: BLOOM.intensity + 0.55 * grade.bloom, threshold: BLOOM.threshold - 0.3 * grade.bloom, ..BLOOM }));
         let dither = 0.5 + settings.grain * 0.8;
         // Finer colour steps and a lighter dither, so clay shades smoothly like a photograph.
-        let post = PostParams { color_levels: mood.color_levels(if in_dream { 56.0 } else { 26.0 }), dither_strength: if in_dream { dither * 0.5 } else { dither }, tint_color: tint, tint_strength };
+        let post = PostParams { color_levels: if clay_shot { 255.0 } else { mood.color_levels(if in_dream { 56.0 } else { 26.0 }) }, dither_strength: if clay_shot { 0.0 } else if in_dream { dither * 0.5 } else { dither }, tint_color: tint, tint_strength };
         renderer.present(gl, size, &post);
         self.renderer = Some(renderer);
         self.scene = Some(scene);

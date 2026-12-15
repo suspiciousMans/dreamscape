@@ -311,10 +311,14 @@ impl Scene {
             spec.accent = chalk(spec.accent, 0.1);
             spec.fog = chalk(spec.fog, 0.16);
             spec.sky_top = chalk(spec.sky_top, 0.1);
+            // A tabletop set under studio lamps: a painted daytime backdrop and warm air,
+            // never the dark of a night dream.
+            spec.fog = [0.9, 0.84, 0.74];
+            spec.sky_top = [0.55, 0.72, 0.9];
         }
         // The stage of the night colours the fog and the sky, and thickens or thins the air.
         let feel = crate::sleep::feel(sim.sleep_units(), t);
-        {
+        if !clay_world {
             let dress = |c: [f32; 3]| {
                 let c = mix(c, feel.tint, feel.tint_k);
                 [(c[0] * feel.light).min(1.0), (c[1] * feel.light).min(1.0), (c[2] * feel.light).min(1.0)]
@@ -369,13 +373,13 @@ impl Scene {
         // Beyond your sight the dream is dark, as in the first one.
         let style = sim.look().style();
         // The pool of sight in the dark is the uncanny dreams' own; open skies stay open.
-        let spot_k = self.spot_k * match style {
+        let spot_k = if clay_world { 0.0 } else { self.spot_k } * match style {
             Style::Uncanny | Style::Trippy => 1.0,
             Style::Spirit => 0.6,
             Style::Playful => 0.4,
             Style::Vast => 0.25,
         };
-        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * feel.fog;
+        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * if clay_world { 2.2 } else { feel.fog };
         // Sight is measured from the dreamer, the fog from the eyes: push the fog back by any
         // gap between them (none while you play; photo mode and flashbacks may move the camera).
         let cam_back = Vec2::new(cam.pos.x - sim.p.pos.x, cam.pos.z - sim.p.pos.z).length();
@@ -488,10 +492,11 @@ impl Scene {
         let frame = Frame {
             pal, pal_n, bands, nk, waves,
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
-            sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }),
+            // The clay set's key is a warm studio lamp.
+            sun_color: if clay_world { scale3([1.0, 0.9, 0.75], 0.62 * dim) } else { scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }) },
             // A stop-motion set is lit brighter than it would look by eye.
             ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), (0.52 * dim + 0.04) * if clay_world { 1.3 } else { 1.0 }),
-            fog_color: fog, fog_start, fog_end, snap: self.mood.snap(internal), accent,
+            fog_color: fog, fog_start, fog_end, snap: if clay_world { [0.0, 0.0] } else { self.mood.snap(internal) }, accent,
             pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
             pulse, lights, style: self.mood.shader_mode(), style_k: self.mood.k,
         };

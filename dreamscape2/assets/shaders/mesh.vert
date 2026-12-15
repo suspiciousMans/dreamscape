@@ -66,6 +66,9 @@ void main() {
         // Pushed out from the part's centre, not along the normal, so hard edges never split.
         vec3 rad = mat3(uModel) * (aPos / max(length(aPos), 1e-4));
         world.xyz += rad * uClayMove * (lump * 0.07 + boil * 0.012);
+        // Hand-rolled, not machined: shading bends toward the part's centre so every edge
+        // reads as a soft rounded shoulder rather than a crease.
+        n = normalize(mix(n, normalize(rad), 0.5 * uClayMove));
         vec3 o = uModel[3].xyz;
         vec3 d = world.xyz - o;
         float s = 0.05 * uClayMove * sin(tq * 5.0 + o.x * 1.7 + o.z * 1.3);
