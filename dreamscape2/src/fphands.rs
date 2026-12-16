@@ -603,6 +603,24 @@ impl Wheel {
     }
 }
 
+/// Debug: the wheel held and moved towards each emote in turn, then let go (frames at 30 fps
+/// from `start`). Returns whether V is held and the mouse movement this frame.
+pub fn demo_wheel(frame: u32, start: u32) -> (bool, (i32, i32)) {
+    const PICK: u32 = 26;
+    let mut f0 = start;
+    for (i, e) in Emote::ALL.into_iter().enumerate() {
+        let len = PICK + (e.secs() * 30.0) as u32 + 12;
+        if frame >= f0 && frame < f0 + len {
+            let lf = frame - f0;
+            let a = i as f32 / Emote::ALL.len() as f32 * std::f32::consts::TAU;
+            let mv = if (6..16).contains(&lf) { ((a.sin() * 17.0) as i32, (-a.cos() * 17.0) as i32) } else { (0, 0) };
+            return (lf < PICK, mv);
+        }
+        f0 += len;
+    }
+    (false, (0, 0))
+}
+
 /// Debug: DREAMSCAPE_HANDS_DEMO=1 plays every gesture in turn (frame numbers at 30 fps),
 /// for recording the hands with DREAMSCAPE_REC.
 pub fn demo_input(frame: u32, view: dust_engine::glam::Vec2) -> Input {

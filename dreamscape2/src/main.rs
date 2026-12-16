@@ -1733,6 +1733,14 @@ impl Game for Dreamscape {
                 if let Some(e) = std::env::var("DREAMSCAPE_WHEEL").ok().and_then(|v| fphands::Emote::parse(&v)) {
                     self.wheel.hold_at(e);
                 }
+                // Debug: DREAMSCAPE_EMOTE_DEMO=frame opens the wheel and plays every emote in turn
+                // from that frame, as a player would (for recording with DREAMSCAPE_REC).
+                if let Some(start) = std::env::var("DREAMSCAPE_EMOTE_DEMO").ok().and_then(|v| v.parse::<u32>().ok()) {
+                    let (held, mouse) = fphands::demo_wheel(self.frame, start);
+                    if let Some(e) = self.wheel.step(held, mouse, (0.0, 0.0), dt) {
+                        self.fp.play(e);
+                    }
+                }
                 if std::env::var("DREAMSCAPE_HANDS_DEMO").is_ok() {
                     if self.frame == 395 {
                         self.fp.poke_point();
@@ -2189,7 +2197,9 @@ impl Game for Dreamscape {
         }
 
         // Debug: DREAMSCAPE_REC=dir also saves every frame before the shot, for a video.
-        if let (Some(dir), Some(_)) = (std::env::var("DREAMSCAPE_REC").ok(), &self.opts.shot) {
+        // DREAMSCAPE_REC_FROM=frame skips the frames before it.
+        let rec_from = std::env::var("DREAMSCAPE_REC_FROM").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        if let (Some(dir), Some(_), true) = (std::env::var("DREAMSCAPE_REC").ok(), &self.opts.shot, self.frame >= rec_from) {
             let px = grab_rgba(gl, size);
             dust_engine::texture::save_rgba8_png(std::path::Path::new(&format!("{dir}/{:05}.png", self.frame)), &px, size.0, size.1)?;
         }
