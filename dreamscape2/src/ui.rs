@@ -1450,6 +1450,7 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         ("mouse / arrows / Z C / right stick", "look around (through your own eyes)"),
         ("ESC / Start", "pause"),
         ("H", "stand still and look at your hands: you notice you are dreaming"),
+        ("hold V / pad right", "hand wheel: point at an emote (wave, thumbs up, count...) and let go. Tap to play the last one again"),
         ("P", "photo mode: look, zoom, pick a look, keep a postcard"),
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),

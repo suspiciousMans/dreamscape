@@ -139,6 +139,8 @@ struct Dreamscape {
     frame: u32,
     /// Your hands at the bottom of the screen (fphands.rs).
     fp: fphands::Hands,
+    /// The hand-emote wheel (hold V).
+    wheel: fphands::Wheel,
     /// The claymation dream's camera, held a pose at a time: (12 fps step, pos, target).
     clay_cam: Option<(f32, Vec3, Vec3)>,
     flash: f32,
@@ -168,7 +170,7 @@ impl Dreamscape {
         scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
-            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(), clay_cam: None,
+            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(), wheel: fphands::Wheel::new(), clay_cam: None,
             frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
         }
@@ -1720,6 +1722,17 @@ impl Game for Dreamscape {
                 let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
                 let talk = std::env::var("DREAMSCAPE_NPC_TALK").is_ok() && self.frame == 10;
                 let view = Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos());
+                // Debug: DREAMSCAPE_EMOTE=name plays a hand emote from frame DREAMSCAPE_EMOTE_AT
+                // (default 20); DREAMSCAPE_WHEEL=name holds the wheel open pointing at it.
+                if let Some(e) = std::env::var("DREAMSCAPE_EMOTE").ok().and_then(|v| fphands::Emote::parse(&v)) {
+                    let at = std::env::var("DREAMSCAPE_EMOTE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(20u32);
+                    if self.frame == at {
+                        self.fp.play(e);
+                    }
+                }
+                if let Some(e) = std::env::var("DREAMSCAPE_WHEEL").ok().and_then(|v| fphands::Emote::parse(&v)) {
+                    self.wheel.hold_at(e);
+                }
                 if std::env::var("DREAMSCAPE_HANDS_DEMO").is_ok() {
                     if self.frame == 395 {
                         self.fp.poke_point();
@@ -1735,16 +1748,23 @@ impl Game for Dreamscape {
                 let i = &ctx.input;
                 let (mut dyaw, mut dpitch) = (0.0, 0.0);
                 let (dx, dy) = if self.mouse_skip > 0 { (0, 0) } else { i.mouse_delta() };
+                // Holding V (or the d-pad's right) opens the hand wheel: the mouse and the
+                // right stick pick an emote instead of turning your head.
+                let held = i.is_key_down(K::V) || i.controller_button_down(Pad::DPadRight);
+                if let Some(e) = self.wheel.step(held, (dx, dy), i.right_stick(), dt) {
+                    self.fp.play(e);
+                }
+                let (dx, dy) = if self.wheel.open { (0, 0) } else { (dx, dy) };
                 let sens = 0.0025 * (0.4 + 1.2 * self.flow.save.settings.look_speed);
                 let flip = if self.flow.save.settings.invert_look { -1.0 } else { 1.0 };
                 dyaw += dx as f32 * sens;
                 dpitch -= dy as f32 * sens * flip;
                 let (rx, ry) = i.right_stick();
                 let stick = 0.6 + 0.8 * self.flow.save.settings.look_speed;
-                if rx.abs() > 0.15 {
+                if rx.abs() > 0.15 && !self.wheel.open {
                     dyaw += rx * 2.8 * dt * stick;
                 }
-                if ry.abs() > 0.15 {
+                if ry.abs() > 0.15 && !self.wheel.open {
                     dpitch -= ry * 1.8 * dt * flip * stick;
                 }
                 let turn = (i.is_key_down(K::Right) || i.is_key_down(K::C)) as i32 - (i.is_key_down(K::Left) || i.is_key_down(K::Z)) as i32;
@@ -2094,6 +2114,7 @@ impl Game for Dreamscape {
         let flow = &self.flow;
         let wall = self.wall;
         let fp = &self.fp;
+        let wheel = &self.wheel;
         let vignette_k = settings.vignette;
         let out = es.run(size, |c| {
             if install {
@@ -2118,6 +2139,7 @@ impl Game for Dreamscape {
                     if let Some(sim) = flow.sim.as_ref() {
                         moments::draw_hands(&p, &m, &sim.p.lucid, wall);
                     }
+                    wheel.draw(&p, &m);
                     if let Some(c) = &flow.chapter {
                         story::draw_chapter(&p, &m, c);
                     }
