@@ -188,7 +188,7 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.7));
         let now = f.music_box.map_or("silent".to_string(), |t| t.spec().name.to_lowercase());
         text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &format!("a music box  ·  {now}"), 19.0 * u, a(PAPER, 0.95));
-        text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, "[T] wind it: the songs of the dreams you have been to", 15.0 * u, a(GOLD, 0.9));
+        crate::craft::rich_line(p, Pos2::new(cx, r.top() + 48.0 * u), "[T] wind it: the songs of the dreams you have been to", pl::marker(17.0 * u), a(GOLD, 0.95), t, u, 1.0);
     }
     if let Some(pin) = &f.base_hint {
         let pw = 460.0 * u;
@@ -201,7 +201,7 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             _ => "[T] read",
         };
         let sub = if pin.sub.is_empty() { verb.to_string() } else { format!("{}   ·   {verb}", pin.sub) };
-        text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, &sub, 13.0 * u, a(GOLD, 0.9));
+        crate::craft::rich_line(p, Pos2::new(cx, r.top() + 48.0 * u), &sub, pl::marker(16.0 * u), a(GOLD, 0.95), t, u, 1.0);
     }
     toasts(p, m, f);
 }
@@ -291,7 +291,8 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The effect you wear, small, bottom left above the action pills.
     if let Some(e) = sim.effect {
         diamond(p, Pos2::new(28.0 * u, m.h - 64.0 * u), 5.0 * u, rgb(e.color()), None);
-        text(p, Pos2::new(40.0 * u, m.h - 64.0 * u), Align2::LEFT_CENTER, &format!("{}  ·  G", e.name()), 13.0 * u, a(rgb(e.color()), 0.85));
+        let r = text(p, Pos2::new(40.0 * u, m.h - 64.0 * u), Align2::LEFT_CENTER, &e.name(), 13.0 * u, a(rgb(e.color()), 0.85));
+        crate::controls::clay_act(p, Pos2::new(r.right() + 16.0 * u, r.center().y), crate::controls::Act::Effect, crate::craft::clay(18.0 * u, t, 0.9));
     }
     // Touch to link: a ring fills while you lean into the scenery.
     let lf = sim.link_fill();
@@ -331,16 +332,14 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let r = Rect::from_min_size(Pos2::new(centre_x - 250.0 * u, 58.0 * u), Vec2::new(500.0 * u, h));
         p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.7));
         for (i, (s, c)) in rows.iter().enumerate() {
-            text(p, Pos2::new(centre_x, r.top() + 7.0 * u + i as f32 * 19.0 * u), Align2::CENTER_TOP, s, 15.0 * u, *c);
+            text(p, Pos2::new(centre_x, r.top() + 7.0 * u + i as f32 * 19.0 * u), Align2::CENTER_TOP, &crate::controls::fill(s), 15.0 * u, *c);
         }
     } else if let Some((line, _)) = &tgt {
+        // Written in marker on a strip of masking tape, stuck up under the eye.
         let k = (f.dream_clock / 0.6).clamp(0.0, 1.0);
-        let galley = p.layout_no_wrap(line.clone(), pl::italic(18.0 * u), a(PAPER, 0.95 * k));
-        let sz = galley.size();
-        let r = Rect::from_center_size(Pos2::new(centre_x, 76.0 * u), sz + Vec2::new(30.0 * u, 8.0 * u));
-        pl::strip(p, r, RUBRIC, k, u);
-        pl::lozenge(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(RUBRIC, k * (0.7 + 0.3 * (t * 4.0).sin())));
-        p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
+        let r = crate::craft::tape_label(p, Pos2::new(centre_x + 8.0 * u, 78.0 * u), &crate::controls::fill(line), 23.0 * u, crate::craft::TAPE, crate::craft::TAPE_INK, crate::craft::seed_of(line), k);
+        // A blob of red clay pressed on the end, pulsing.
+        crate::controls::clay_face(p, Pos2::new(r.left() - 6.0 * u, r.center().y), crate::controls::Face::Text(""), crate::controls::ClayLook { squash: 0.3 + 0.3 * (t * 4.0).sin(), ..crate::craft::clay(18.0 * u, t, k) }, 77);
     }
     if intro > 0.02 && !f.show_list {
         text(p, Pos2::new(centre_x, 54.0 * u), Align2::CENTER_TOP, &sim.dream.name, 14.0 * u, a(rgb(spec.accent), 0.85 * intro));
@@ -357,16 +356,20 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         p.text(r.min + Vec2::new(18.0 * u, 12.0 * u), Align2::LEFT_TOP, &pl::spaced(&pl::sc(n.kind.name()), 1), pl::caps(17.0 * u), rgb(sim.look_spec().accent));
         let line = tk.lines.get(tk.line).map(|s| s.as_str()).unwrap_or("");
         wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
-        let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
-        text(p, r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{more} · {}/{}", tk.line + 1, tk.lines.len()), 14.0 * u, a(ink, 0.6 + 0.3 * (t * 3.0).sin().abs()));
+        let more = if tk.line + 1 < tk.lines.len() { "next" } else { "farewell" };
+        let nr = p.text(r.max - Vec2::new(14.0 * u, 10.0 * u), Align2::RIGHT_BOTTOM, &format!("{}/{}", tk.line + 1, tk.lines.len()), pl::italic(14.0 * u), a(ink, 0.6));
+        let look = crate::craft::clay(26.0 * u, t, 1.0);
+        let w = crate::controls::clay_width(p, crate::controls::Act::Talk, &look) + p.layout_no_wrap(more.to_string(), pl::marker(20.0 * u), ink).size().x + 8.0 * u;
+        crate::controls::clay_hints(p, Pos2::new(nr.left() - 18.0 * u - w, nr.center().y - 4.0 * u), false, &[(crate::controls::Act::Talk, more)], look, pl::marker(20.0 * u), a(ink, 0.7 + 0.3 * (t * 3.0).sin().abs()));
     } else if let Some(fg) = sim.figure_near() {
         let who = if fg.talked { fg.name.clone() } else { "someone".to_string() };
-        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · speak with {who}"), 20.0 * u, a(Color32::from_rgb((fg.look.glow[0] * 255.0) as u8, (fg.look.glow[1] * 255.0) as u8, (fg.look.glow[2] * 255.0) as u8), 0.7 + 0.25 * (t * 3.0).sin().abs()));
+        let glow = Color32::from_rgb((fg.look.glow[0] * 255.0) as u8, (fg.look.glow[1] * 255.0) as u8, (fg.look.glow[2] * 255.0) as u8);
+        crate::craft::tag(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), crate::controls::Act::Talk, &format!("speak with {who}"), glow, t, u, 1.0);
     } else if sim.shadow_near() {
-        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, "T · speak to the shadow", 20.0 * u, a(Color32::from_rgb(200, 180, 255), 0.6 + 0.35 * (t * 3.0).sin().abs()));
+        crate::craft::tag(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), crate::controls::Act::Talk, "speak to the shadow", Color32::from_rgb(200, 180, 255), t, u, 1.0);
     } else if let Some(i) = sim.npc_near() {
         let n = &sim.npcs[i];
-        text(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), Align2::CENTER_CENTER, &format!("T · talk to {}", n.kind.name().to_lowercase()), 18.0 * u, a(ink, 0.85));
+        crate::craft::tag(p, Pos2::new(m.w * 0.5, m.h - 250.0 * u), crate::controls::Act::Talk, &format!("talk to {}", n.kind.name().to_lowercase()), ink, t, u, 1.0);
     }
     // The lucid chain: quick pickups multiply dust.
     if sim.chain_t > 0.0 && sim.chain_n >= 2 {
@@ -405,27 +408,20 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     ];
     // Listening: a dial fills, and the fear says its piece.
     if let Some((i, k)) = sim.listen {
-        let c = Pos2::new(m.w * 0.5, m.h * 0.70);
-        let rad = 24.0 * u;
-        p.circle_filled(c, rad + 6.0 * u, a(crate::plate::NIGHT, 0.55));
-        p.circle_stroke(c, rad, Stroke::new(3.0 * u, a(PAPER, 0.2)));
-        let n = 48;
-        let upto = (k * n as f32) as usize;
-        let col = if k > 0.85 { GOLD } else { CYAN };
-        for j in 0..upto {
-            let ang = -std::f32::consts::FRAC_PI_2 + j as f32 / n as f32 * std::f32::consts::TAU;
-            p.circle_filled(c + Vec2::new(ang.cos(), ang.sin()) * rad, 2.6 * u, a(col, 0.95));
-        }
-        text(p, c, Align2::CENTER_CENTER, "L", 16.0 * u, a(col, 0.9));
+        let c = Pos2::new(m.w * 0.5, m.h * 0.62);
+        let rad = 42.0 * u;
+        // A ball of clay pulled round into a ring while you hold; the button sits squashed in the middle.
+        let col = if k > 0.85 { crate::craft::LEMON } else { crate::craft::SKY };
+        crate::craft::stretch_ring(p, c, rad, k, col, t, u);
+        crate::controls::clay_act(p, c, crate::controls::Act::Calm, crate::controls::ClayLook { squash: 1.0, ..crate::craft::clay(26.0 * u, t, 1.0) });
         let fear = if sim.fears.is_empty() { "..." } else { sim.fears[i % sim.fears.len()].as_str() };
         let show = ((k - 0.08) / 0.2).clamp(0.0, 1.0);
         let w = (m.w * 0.55).min(780.0 * u);
-        let galley = p.layout(format!("\u{201c}{fear}\u{201d}"), FontId::proportional(24.0 * u), a(PAPER, show), w);
-        let sz = galley.size();
+        let _ = w;
         if show > 0.0 {
-            let top = c.y + rad + 18.0 * u;
-            p.rect_filled(Rect::from_min_size(Pos2::new(c.x - sz.x * 0.5 - 18.0 * u, top - 6.0 * u), sz + Vec2::new(36.0 * u, 12.0 * u)), 0.0, a(crate::plate::NIGHT, 0.62 * show));
-            p.galley(Pos2::new(c.x - sz.x * 0.5, top), galley, a(PAPER, show));
+            // What the fear says, on a strip of tape under the ring.
+            let line = format!("\u{201c}{fear}\u{201d}");
+            crate::craft::tape_label(p, Pos2::new(c.x, c.y + rad + 34.0 * u), &line, 25.0 * u, crate::craft::TAPE, crate::craft::TAPE_INK, crate::craft::seed_of(&line), show);
         }
     } else if sim.foes.iter().any(|fo| !fo.dead && fo.calm > 0.0 && fo.calm < 1.0) {
         // Half-heard: the ring ebbs.
@@ -435,23 +431,14 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     if let Some(tut) = f.tutorial.as_ref() {
         // The tutorial's step stays up until it is done.
         let line = crate::tutorial::prompt(tut.step, sim.mods.abilities.iter().any(|a| a.is_some()));
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
-        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82));
-        text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, PAPER);
+        hint_tape(p, Pos2::new(m.w * 0.5, hint_y), line, t, u, 1.0);
     } else if let Some((line, left)) = f.eye_hint.as_ref() {
         let k = (*left / 0.8).clamp(0.0, 1.0).min(((9.0 - *left) / 0.5).clamp(0.0, 1.0));
-        let w = (m.w * 0.7).min(900.0 * u);
-        let galley = p.layout(line.clone(), FontId::proportional(20.0 * u), a(PAPER, k), w);
-        let sz = galley.size();
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), sz + Vec2::new(40.0 * u, 18.0 * u));
-        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82 * k));
-        p.galley(r.min + Vec2::new(20.0 * u, 9.0 * u), galley, a(PAPER, k));
+        hint_tape(p, Pos2::new(m.w * 0.5, hint_y), line, t, u, k);
     } else if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
         let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
         let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
-        let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
-        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82 * k));
-        text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
+        hint_tape(p, Pos2::new(m.w * 0.5, hint_y), line, t, u, k);
     }
     if let Some(c) = &f.stage_card {
         draw_stage_card(p, m, c, ink);
@@ -475,42 +462,52 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The first dream shows the keys.
     if run.depth == 1 && f.save.settings.hints && f.dream_clock < 40.0 {
         let k = (1.0 - (f.dream_clock - 34.0).max(0.0) / 6.0).clamp(0.0, 1.0);
-        let keys = ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[L] hold: calm a fear", "[F] strike", "[ESC / P] pause"];
-        for (i, l) in keys.iter().enumerate() {
-            text(p, Pos2::new(36.0 * u, m.h - 66.0 * u - (keys.len() - 1 - i) as f32 * 20.0 * u), Align2::LEFT_BOTTOM, l, 15.0 * u, a(PAPER, 0.8 * k));
+        use crate::controls::Act;
+        let keys = [(Act::Move, "move"), (Act::Look, "look"), (Act::Jump, "jump"), (Act::Ability(0), "ability 1"), (Act::Ability(1), "ability 2"), (Act::Calm, "hold: calm a fear"), (Act::Strike, "strike"), (Act::Pause, "pause")];
+        // A little clay legend, one lump a line.
+        for (i, (act, l)) in keys.iter().enumerate() {
+            let y = m.h - 78.0 * u - (keys.len() - 1 - i) as f32 * 27.0 * u;
+            crate::controls::clay_hints(p, Pos2::new(30.0 * u, y), false, &[(*act, l)], crate::craft::clay(22.0 * u, t, 0.9 * k), pl::marker(19.0 * u), a(PAPER, 0.9 * k));
         }
-        text(p, Pos2::new(20.0 * u, m.h - 190.0 * u), Align2::LEFT_BOTTOM, "touch shards to wake · the portal goes deeper", 15.0 * u, a(PAPER, 0.8 * k));
+        text(p, Pos2::new(20.0 * u, m.h - 300.0 * u), Align2::LEFT_BOTTOM, "touch shards to wake · the portal goes deeper", 15.0 * u, a(PAPER, 0.8 * k));
     }
     // Abilities, bottom left: small chips, empty slots hidden.
     let slots = if sim.mods.deck_mode { crate::sim::SLOTS } else { 2 };
-    let chip_h = 26.0 * u;
-    let chip_y = m.h - 20.0 * u - chip_h;
+    let chip_h = 32.0 * u;
+    let chip_y = m.h - 18.0 * u - chip_h;
     let mut cx = 20.0 * u;
-    // Each is a keycap and a small-capital word; a cooling ability draws a gauge under its word.
-    let mut chip = |label: &str, key: &str, cd_k: f32, cd_txt: Option<String>, ready_col: Color32| {
+    // Each is a lump of clay (the button) and the word on a strip of tape; while it cools the
+    // clay goes dull and the tape fills back up in marker.
+    let mut chip = |label: &str, act: crate::controls::Act, cd_k: f32, cd_txt: Option<String>, ready_col: Color32| {
         let mid = chip_y + chip_h * 0.5;
-        let kr = pl::keycap(p, Pos2::new(cx, mid), key, 11.0 * u, a(PAPER, if cd_k > 0.0 { 0.45 } else { 0.85 }), u);
-        let lr = p.text(Pos2::new(kr.right() + 7.0 * u, mid), Align2::LEFT_CENTER, &pl::sc(label), pl::caps(17.0 * u), a(ink, if cd_k > 0.0 { 0.45 } else { 0.95 }));
-        let mut right = lr.right();
+        let look = crate::craft::clay(30.0 * u, t, if cd_k > 0.0 { 0.55 } else { 1.0 });
+        let cw = crate::controls::clay_width(p, act, &look);
+        crate::controls::clay_act(p, Pos2::new(cx + cw * 0.5, mid), act, look);
+        let g = p.layout_no_wrap(label.to_string(), pl::marker(20.0 * u), crate::craft::TAPE_INK);
+        let tw = g.size().x + 20.0 * u;
+        let tr = Rect::from_min_size(Pos2::new(cx + cw + 4.0 * u, mid - 11.0 * u), Vec2::new(tw, 22.0 * u));
+        let seed = crate::craft::seed_of(label);
         if cd_k > 0.0 {
-            let g = Rect::from_min_size(Pos2::new(lr.left(), lr.bottom() + 1.0 * u), Vec2::new(lr.width(), 2.0 * u));
-            p.rect_filled(g, 0.0, a(PAPER, 0.15));
-            p.rect_filled(Rect::from_min_size(g.min, Vec2::new(g.width() * (1.0 - cd_k), g.height())), 0.0, a(ready_col, 0.9));
+            crate::craft::tape_gauge(p, tr, 1.0 - cd_k, ready_col, seed, t, 0.8);
+        } else {
+            crate::craft::tape(p, tr, crate::craft::TAPE, 0.0, seed, 0.95);
         }
+        p.text(tr.center(), Align2::CENTER_CENTER, label, pl::marker(20.0 * u), a(crate::craft::TAPE_INK, if cd_k > 0.0 { 0.7 } else { 1.0 }));
+        let mut right = tr.right();
         if let Some(c) = cd_txt {
-            right = p.text(Pos2::new(right + 6.0 * u, mid), Align2::LEFT_CENTER, &c, pl::italic(15.0 * u), a(PAPER, 0.7)).right();
+            right = p.text(Pos2::new(right + 6.0 * u, mid), Align2::LEFT_CENTER, &c, pl::clay(18.0 * u), a(PAPER, 0.8)).right();
         }
-        cx = right + 18.0 * u;
+        cx = right + 16.0 * u;
     };
     for (i, ab) in sim.mods.abilities.iter().enumerate().take(slots) {
         let Some(ab) = ab else { continue };
-        let key = if sim.mods.deck_mode { format!("{}", i + 1) } else if i == 0 { "SHIFT".to_string() } else { "E".to_string() };
+        let act = crate::controls::Act::Ability(i as u8);
         let cd = sim.p.cd[i];
         let k = if cd > 0.0 { (cd / (ab.cooldown() * sim.mods.cd_mul)).clamp(0.0, 1.0) } else { 0.0 };
-        chip(&ab.name().to_lowercase(), &key, k, (cd > 0.0).then(|| format!("{cd:.0}")), CYAN);
+        chip(&ab.name().to_lowercase(), act, k, (cd > 0.0).then(|| format!("{cd:.0}")), crate::craft::SKY);
     }
     let sk = (1.0 - sim.p.strike_cd / 0.45).clamp(0.0, 1.0);
-    chip("strike", "F", if sk < 1.0 { 1.0 - sk } else { 0.0 }, None, CYAN);
+    chip("strike", crate::controls::Act::Strike, if sk < 1.0 { 1.0 - sk } else { 0.0 }, None, crate::craft::PINK);
     if sim.mods.deck_mode && f.hand_rank != crate::cards::HandRank::None {
         let pulse = 0.75 + 0.25 * (t * 3.0).sin();
         text(p, Pos2::new(20.0 * u, chip_y - 6.0 * u), Align2::LEFT_BOTTOM, &format!("{}  {}", f.hand_rank.name(), f.hand_rank.mult_label()), 16.0 * u, a(GOLD, pulse));
@@ -587,25 +584,33 @@ fn goal_dir(sim: &Sim) -> Option<([f32; 2], f32)> {
 }
 
 pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {
+    // News slaps on as a sticker (with a little overshoot), sits a bit crooked, and peels away.
     let u = m.u;
-    let mut y = m.h * 0.2;
+    let mut y = m.h * 0.22;
+    const COLS: [Color32; 4] = [crate::craft::LEMON, crate::craft::MINT, crate::craft::PINK, crate::craft::SKY];
     for t in f.toasts.iter().rev().take(2) {
-        let k = ((t.total - t.left) / 0.2).min(1.0).min(t.left / 0.25).clamp(0.0, 1.0);
-        // A headline in roman, the line under it in italic gold, on a strip of ink with a rule.
-        let head = p.layout_no_wrap(t.text.clone(), pl::roman(25.0 * u), a(PAPER, k));
-        let sub = (!t.sub.is_empty()).then(|| p.layout(t.sub.clone(), pl::italic(17.0 * u), a(GOLD, k * 0.9), m.w * 0.5));
-        let w = head.size().x.max(sub.as_ref().map_or(0.0, |g| g.size().x));
-        let h = head.size().y + sub.as_ref().map_or(0.0, |g| g.size().y);
-        let back = Rect::from_center_size(Pos2::new(m.w * 0.5, y + h * 0.5), Vec2::new(w + 48.0 * u, h + 12.0 * u));
-        pl::strip(p, back, GOLD, k * 0.8, u);
-        let hs = head.size();
-        p.galley(Pos2::new(m.w * 0.5 - hs.x * 0.5, y), head, a(PAPER, k));
-        if let Some(g) = sub {
-            let gs = g.size();
-            p.galley(Pos2::new(m.w * 0.5 - gs.x * 0.5, y + hs.y), g, a(GOLD, k * 0.9));
-        }
-        y += h + 18.0 * u;
+        let seed = crate::craft::seed_of(&t.text);
+        let inn = ((t.total - t.left) / 0.35).clamp(0.0, 1.0);
+        let out = (1.0 - t.left / 0.4).clamp(0.0, 1.0);
+        let col = COLS[(seed % 4) as usize];
+        let x = m.w * 0.5 + (crate::craft::hash(seed + 9) - 0.5) * 60.0 * u;
+        let r = crate::craft::sticker(p, Pos2::new(x, y + 34.0 * u), &crate::controls::fill(&t.text.to_lowercase()), &crate::controls::fill(&t.sub), col, seed, inn, out, u);
+        y += r.height().max(60.0 * u) + 20.0 * u;
     }
+}
+
+/// A hint on a long strip of tape, with any [KEY] in it as a clay button.
+fn hint_tape(p: &Painter, c: Pos2, line: &str, t: f32, u: f32, k: f32) {
+    if k <= 0.01 {
+        return;
+    }
+    let font = pl::marker(23.0 * u);
+    // Measure the line with its buttons by drawing nothing first: estimate from plain text.
+    let plain: String = line.chars().filter(|c| *c != '[' && *c != ']').collect();
+    let w = p.layout_no_wrap(plain, font.clone(), PAPER).size().x + 70.0 * u;
+    let seed = crate::craft::seed_of(line);
+    crate::craft::tape(p, Rect::from_center_size(c, Vec2::new(w, 40.0 * u)), crate::craft::TAPE, (crate::craft::hash(seed) - 0.5) * 0.02, seed, k);
+    crate::craft::rich_line(p, c, line, font, crate::craft::TAPE_INK, t, u, k);
 }
 
 fn wrap_center(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
@@ -714,7 +719,7 @@ pub fn key_hints(p: &Painter, c: Pos2, hints: &[(&str, &str)], size: f32, col: C
     let gap = 18.0 * u;
     let widths: Vec<f32> = hints
         .iter()
-        .map(|(k, w)| p.layout_no_wrap(k.to_string(), pl::key(size * 0.78), col).size().x + 9.0 * u + 6.0 * u + p.layout_no_wrap(w.to_string(), pl::italic(size), col).size().x)
+        .map(|(k, w)| pl::keycap_width(p, k, size * 0.78, u) + 6.0 * u + p.layout_no_wrap(w.to_string(), pl::italic(size), col).size().x)
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + gap * (hints.len().saturating_sub(1)) as f32;
     let mut x = c.x - total * 0.5;
@@ -1360,6 +1365,8 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "SCREEN SHAKE".into(), value: pct(s.shake), enabled: true },
         Row { label: "CROSSHAIR".into(), value: format!("< {} >", ["off", "dot", "cross"][(s.crosshair as usize).min(2)]), enabled: true },
         Row { label: "COLOUR-SAFE MARKERS".into(), value: onoff(s.color_safe), enabled: true },
+        Row { label: "BUTTON PROMPTS".into(), value: format!("< {} >", crate::controls::PROMPT_CHOICES[(s.prompts as usize).min(4)]), enabled: true },
+        Row { label: "CONTROLLER RUMBLE".into(), value: onoff(s.rumble), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
 }
@@ -1396,31 +1403,45 @@ pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
 pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     frame_title(p, m, "CONTROLS", "", f);
-    let lines = [
-        ("WASD / arrows / left stick", "move"),
-        ("SPACE / A", "jump (again in mid-air with DOUBLE JUMP, FLOAT, or high lucidity)"),
-        ("hold L / pad down", "listen to a fear: stand still facing it and it calms, then dissolves into a memory"),
-        ("F / B", "strike. It works, but fears struck down leave little behind. A touch shakes your lucidity."),
-        ("SHIFT / E  (X / Y)", "use ability 1 / 2"),
-        ("Q / right stick", "shift sides in a dream with more than one"),
-        ("hold TAB", "everything this dream holds"),
-        ("mouse / arrows / Z C / right stick", "look around (through your own eyes)"),
-        ("ESC / Start", "pause"),
-        ("H", "stand still and look at your hands: you notice you are dreaming"),
-        ("hold V / pad right", "hand wheel: point at an emote (wave, thumbs up, count...) and let go. Tap to play the last one again"),
-        ("P", "photo mode: look, zoom, pick a look, keep a postcard"),
-        ("1 2 3 · left/right · ENTER", "pick an upgrade"),
-        ("R / X (on a pick)", "reroll once a run / skip for dust"),
+    use crate::controls::{self as cx, Act, Family};
+    // Keyboard keys in the journal's type on the left; the pad's buttons as lumps of clay beside
+    // them, in the family of the pad you hold (Xbox letters until one is touched).
+    let lines: [(&str, Act, &str); 15] = [
+        ("WASD / arrows", Act::Move, "move"),
+        ("mouse / Z C", Act::Look, "look around (through your own eyes)"),
+        ("SPACE", Act::Jump, "jump (again in mid-air with DOUBLE JUMP, FLOAT, or high lucidity)"),
+        ("hold L", Act::Calm, "listen to a fear: stand still facing it and it calms, then dissolves into a memory"),
+        ("F", Act::Strike, "strike. It works, but fears struck down leave little behind. A touch shakes your lucidity."),
+        ("T / ENTER", Act::Talk, "talk, read, wind the music box"),
+        ("SHIFT · E", Act::Ability(0), "use ability 1 · ability 2 is E / the right bumper; 3 4 5 are the right trigger, R3 and d-pad down"),
+        ("Q", Act::Shift, "shift sides in a dream with more than one"),
+        ("hold TAB", Act::List, "everything this dream holds"),
+        ("H", Act::Hands, "stand still and look at your hands: you notice you are dreaming"),
+        ("hold V", Act::Wheel, "hand wheel: point at an emote (wave, thumbs up, count...) and let go. Tap to play the last one again"),
+        ("G", Act::Effect, "change the effect you wear"),
+        ("P", Act::Photo, "photo mode: look, zoom, pick a look, keep a postcard"),
+        ("ESC", Act::Pause, "pause"),
+        ("R · X (on a pick)", Act::Reroll, "reroll once a run · skip for dust (Y / triangle)"),
     ];
-    // Two columns that always fit: the keys on the left, what they do wrapped on the right.
+    let was = cx::shown();
+    let fam = if was.is_pad() { was } else { Family::Xbox };
     let left = 70.0 * u;
-    let col = (m.w * 0.36).max(300.0 * u);
-    let vw = m.w - col - left - 20.0 * u;
+    let pad_x = left + 250.0 * u;
+    let desc_x = pad_x + 80.0 * u;
+    let vw = m.w - desc_x - 50.0 * u;
     let mut y = 96.0 * u;
-    for (k, v) in lines {
+    text(p, Pos2::new(left, y - 22.0 * u), Align2::LEFT_TOP, "keyboard", 14.0 * u, a(DIM, 0.9));
+    let fam_name = match fam { Family::PlayStation => "playstation", Family::Switch => "switch", _ => "xbox" };
+    text(p, Pos2::new(pad_x - 20.0 * u, y - 22.0 * u), Align2::LEFT_TOP, fam_name, 14.0 * u, a(DIM, 0.9));
+    for (k, act, v) in lines {
         text(p, Pos2::new(left, y), Align2::LEFT_TOP, k, 18.0 * u, ink(f));
-        let h = wrap(p, Pos2::new(left + col - 50.0 * u, y + 1.0 * u), vw + 50.0 * u, v, 17.0 * u, a(PAPER, 0.9));
-        y += h.max(20.0 * u) + 8.0 * u;
+        cx::set_shown(fam);
+        let look = crate::craft::clay(24.0 * u, _t, 1.0);
+        let w = cx::clay_width(p, act, &look);
+        cx::clay_act(p, Pos2::new(pad_x + w * 0.5 - 12.0 * u, y + 11.0 * u), act, look);
+        cx::set_shown(was);
+        let h = wrap(p, Pos2::new(desc_x, y + 1.0 * u), vw, v, 17.0 * u, a(PAPER, 0.9));
+        y += h.max(24.0 * u) + 6.0 * u;
     }
     y += 10.0 * u;
     let tips = [
@@ -1604,6 +1625,10 @@ fn draw_dialogue(p: &Painter, m: &Metrics, screen_t: f32, t: f32, story: &dust_e
 
 /// The full list of what this dream holds (shown while TAB is held, and when paused).
 pub fn objective_rows(sim: &crate::sim::Sim, ink: Color32) -> Vec<(String, Color32)> {
+    objective_rows_raw(sim, ink).into_iter().map(|(s, c)| (crate::controls::fill(&s), c)).collect()
+}
+
+fn objective_rows_raw(sim: &crate::sim::Sim, ink: Color32) -> Vec<(String, Color32)> {
     let spec = sim.dream.theme.spec();
     let mut rows: Vec<(String, Color32)> = vec![];
     if let Some((s, _)) = sim.next_step() {
@@ -1625,7 +1650,7 @@ pub fn objective_rows(sim: &crate::sim::Sim, ink: Color32) -> Vec<(String, Color
         rows.push((format!("explored {:.0}%{}", sim.explored() * 100.0, if sim.dream.districts.is_empty() { String::new() } else { format!(" · districts {}/{}", sim.visited.iter().filter(|v| **v).count(), sim.dream.districts.len()) }), a(ink, 0.75)));
         if let Some(name) = sim.plane_name() {
             let lv = match sim.level() { 1 => "above", -1 => "below", _ => "" };
-            let hint = if sim.lift_here().is_some() { " · JUMP to ride the lift" } else if sim.shift_target().is_some() { " · Q to shift" } else { "" };
+            let hint = if sim.lift_here().is_some() { " · [SPACE] to ride the lift" } else if sim.shift_target().is_some() { " · [Q] to shift" } else { "" };
             rows.push((format!("{}{}{}", name.to_lowercase(), if lv.is_empty() { String::new() } else { format!(" ({lv})") }, hint), a(rgb(sim.look_spec().accent), 0.95)));
         }
         for l in sim.quests.log_lines(&sim.dream.planes) {

@@ -46,6 +46,9 @@ impl Family {
     }
 }
 
+/// Settings > BUTTON PROMPTS.
+pub const PROMPT_CHOICES: [&str; 5] = ["follow what I touch", "keyboard", "xbox", "playstation", "switch"];
+
 /// Every thing the player can do, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
@@ -421,11 +424,18 @@ fn face_index(f: Face) -> usize {
 /// A menu keycap's label, translated for the pad when one is in use. The journal menus print
 /// keys as labels ("ENTER", "ESC", "F1"); on a pad they print the button instead.
 pub fn menu_label(key: &str) -> String {
-    let f = shown();
-    if !f.is_pad() {
+    if !shown().is_pad() {
         return key.to_string();
     }
-    let act = match key {
+    match menu_act(key) {
+        Some(a) => word(a).to_uppercase(),
+        None => key.to_string(),
+    }
+}
+
+/// The action a menu key label stands for.
+fn menu_act(key: &str) -> Option<Act> {
+    Some(match key {
         "ENTER" | "SPACE" => Act::Ok,
         "ESC" | "BACKSPACE" => Act::Back,
         "\u{2191}\u{2193}" => Act::Choose,
@@ -447,15 +457,89 @@ pub fn menu_label(key: &str) -> String {
         "3" => Act::Ability(2),
         "4" => Act::Ability(3),
         "5" => Act::Ability(4),
-        _ => return key.to_string(),
-    };
-    word(act).to_uppercase()
+        _ => return None,
+    })
+}
+
+/// The play action a `[KEY]` token in a hint means ("[L]", "[SPACE]", "[SHIFT / E]" takes the first).
+pub fn token_act(tok: &str) -> Option<Act> {
+    let first = tok.split('/').next().unwrap_or("").trim();
+    Some(match first {
+        "SPACE" => Act::Jump,
+        "F" => Act::Strike,
+        "T" => Act::Talk,
+        "Q" => Act::Shift,
+        "H" => Act::Hands,
+        "L" => Act::Calm,
+        "SHIFT" | "1" => Act::Ability(0),
+        "E" | "2" => Act::Ability(1),
+        "3" => Act::Ability(2),
+        "4" => Act::Ability(3),
+        "5" => Act::Ability(4),
+        "V" => Act::Wheel,
+        "P" => Act::Photo,
+        "G" => Act::Effect,
+        "TAB" => Act::List,
+        "ESC" => Act::Pause,
+        "WASD" => Act::Move,
+        "MOUSE" => Act::Look,
+        _ => return None,
+    })
+}
+
+/// A sentence with its `[KEY]` tokens written out as the shown device's button names
+/// ("[Q] to shift" reads "Q to shift" on a keyboard, "Y to shift" on an Xbox pad).
+pub fn fill(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(a) = rest.find('[') {
+        let Some(b) = rest[a..].find(']') else { break };
+        out.push_str(&rest[..a]);
+        match token_act(&rest[a + 1..a + b]) {
+            Some(act) => out.push_str(&word(act)),
+            None => out.push_str(&rest[a..a + b + 1]),
+        }
+        rest = &rest[a + b + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// With PlayStation prompts, a menu key that is a face button, to engrave as its shape.
+pub fn menu_ps_face(key: &str) -> Option<Face> {
+    if shown() != Family::PlayStation {
+        return None;
+    }
+    match pad_face(bind(menu_act(key)?).pad) {
+        f @ (Face::South | Face::East | Face::West | Face::North) => Some(f),
+        _ => None,
+    }
+}
+
+/// A PlayStation shape drawn as an engraved line (for the journal menus).
+pub fn engrave_ps(p: &Painter, mid: Pos2, r: f32, fc: Face, col: Color32, u: f32) {
+    let st = Stroke::new(1.2 * u, col);
+    match fc {
+        Face::South => {
+            p.line_segment([Pos2::new(mid.x - r, mid.y - r), Pos2::new(mid.x + r, mid.y + r)], st);
+            p.line_segment([Pos2::new(mid.x - r, mid.y + r), Pos2::new(mid.x + r, mid.y - r)], st);
+        }
+        Face::East => {
+            p.circle_stroke(mid, r * 1.1, st);
+        }
+        Face::West => {
+            p.rect_stroke(Rect::from_center_size(mid, Vec2::splat(r * 2.0)), 0.0, st);
+        }
+        _ => {
+            p.add(Shape::closed_line(vec![Pos2::new(mid.x, mid.y - r * 1.2), Pos2::new(mid.x + r * 1.15, mid.y + r * 0.85), Pos2::new(mid.x - r * 1.15, mid.y + r * 0.85)], st));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ clay glyphs
 
 /// Plasticine colours: the family's own button colours, softened as if mixed with white clay.
-fn clay_color(f: Family, face: Face) -> Color32 {
+fn clay_color(f: Family, face: Face, seed: u32) -> Color32 {
     let i = face_index(face);
     match (f, face) {
         (Family::Xbox, Face::South | Face::East | Face::West | Face::North) => [
@@ -466,10 +550,21 @@ fn clay_color(f: Family, face: Face) -> Color32 {
         ][i],
         (Family::PlayStation, Face::South | Face::East | Face::West | Face::North) => Color32::from_rgb(66, 62, 74),
         (Family::Switch, Face::South | Face::East | Face::West | Face::North) => Color32::from_rgb(78, 76, 84),
-        (Family::Keys, _) => Color32::from_rgb(232, 220, 196),
+        (Family::Keys, Face::Text("")) | (_, Face::Text("")) => Color32::from_rgb(214, 84, 76),
+        (Family::Keys, _) => PLAYDOUGH[(seed as usize) % PLAYDOUGH.len()],
         _ => Color32::from_rgb(92, 90, 104),
     }
 }
+
+/// Keyboard keys come in tub colours, one per action, so the same key always looks the same.
+const PLAYDOUGH: [Color32; 6] = [
+    Color32::from_rgb(246, 156, 176),
+    Color32::from_rgb(140, 214, 178),
+    Color32::from_rgb(248, 214, 104),
+    Color32::from_rgb(136, 186, 242),
+    Color32::from_rgb(246, 172, 112),
+    Color32::from_rgb(196, 164, 236),
+];
 
 /// PlayStation shape colours.
 fn ps_shape_color(face: Face) -> Color32 {
@@ -517,7 +612,7 @@ fn blob(c: Pos2, w: f32, h: f32, seed: u32, t: f32, lump: f32) -> Vec<Pos2> {
         .collect()
 }
 
-fn fill(p: &Painter, pts: Vec<Pos2>, col: Color32) {
+fn fill_poly(p: &Painter, pts: Vec<Pos2>, col: Color32) {
     p.add(Shape::Path(PathShape::convex_polygon(pts, col, Stroke::NONE)));
 }
 
@@ -567,13 +662,13 @@ pub fn clay_face(p: &Painter, c: Pos2, fc: Face, look: ClayLook, seed: u32) -> R
     let w = (tw + s * 0.7).max(s * 1.05) * sx;
     let h = s * sy;
     let c = Pos2::new(c.x, c.y + s * 0.12 * sq);
-    let base = clay_color(f, fc);
+    let base = clay_color(f, fc, seed.trailing_zeros());
     let lump = 1.0;
     // A soft contact shadow, a darker underside, the lump, and a lit top.
-    fill(p, blob(Pos2::new(c.x + s * 0.06, c.y + s * 0.16), w * 1.02, h * 0.98, seed + 11, look.t, lump), alpha(Color32::from_rgb(20, 14, 24), 0.45 * k));
-    fill(p, blob(c, w, h, seed, look.t, lump), alpha(mul(base, 0.62), k));
-    fill(p, blob(Pos2::new(c.x - s * 0.02, c.y - s * 0.07), w * 0.9, h * 0.8, seed + 3, look.t, lump), alpha(base, k));
-    fill(p, blob(Pos2::new(c.x - w * 0.16, c.y - h * 0.22), w * 0.34, h * 0.2, seed + 5, look.t, lump * 1.5), alpha(mul(base, 1.28), 0.75 * k));
+    fill_poly(p, blob(Pos2::new(c.x + s * 0.06, c.y + s * 0.16), w * 1.02, h * 0.98, seed + 11, look.t, lump), alpha(Color32::from_rgb(20, 14, 24), 0.45 * k));
+    fill_poly(p, blob(c, w, h, seed, look.t, lump), alpha(mul(base, 0.62), k));
+    fill_poly(p, blob(Pos2::new(c.x - s * 0.02, c.y - s * 0.07), w * 0.9, h * 0.8, seed + 3, look.t, lump), alpha(base, k));
+    fill_poly(p, blob(Pos2::new(c.x - w * 0.16, c.y - h * 0.22), w * 0.34, h * 0.2, seed + 5, look.t, lump * 1.5), alpha(mul(base, 1.28), 0.75 * k));
     // A thumbprint: a few arcs pressed into the top.
     let tp = Pos2::new(c.x + w * 0.2, c.y - h * 0.05);
     for r in 1..=3 {
@@ -628,14 +723,14 @@ pub fn clay_face(p: &Painter, c: Pos2, fc: Face, look: ClayLook, seed: u32) -> R
             }
         }
         Face::DPad(dir) => {
-            let arm = s * 0.22;
-            let th = s * 0.13;
-            let cross_col = alpha(mul(base, 1.45), k);
+            let arm = s * 0.26;
+            let th = s * 0.15;
+            let cross_col = alpha(Color32::from_rgb(236, 228, 210), k);
             p.rect_filled(Rect::from_center_size(mid, Vec2::new(arm * 2.0, th)), th * 0.3, cross_col);
             p.rect_filled(Rect::from_center_size(mid, Vec2::new(th, arm * 2.0)), th * 0.3, cross_col);
             if let Some(d) = dir {
                 let off = [Vec2::new(0.0, -1.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0)][d as usize] * arm * 0.62;
-                p.rect_filled(Rect::from_center_size(mid + off, Vec2::splat(th * 1.05)), th * 0.3, ink);
+                p.rect_filled(Rect::from_center_size(mid + off, Vec2::splat(th * 1.05)), th * 0.3, alpha(Color32::from_rgb(232, 96, 84), k));
             }
         }
     }

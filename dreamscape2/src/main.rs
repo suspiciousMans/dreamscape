@@ -5,6 +5,7 @@ mod basement;
 mod beings;
 mod chart;
 mod controls;
+mod craft;
 mod bot;
 mod cine;
 mod cards;
@@ -801,6 +802,13 @@ impl Dreamscape {
                             s.color_safe = !s.color_safe;
                             scene::set_color_safe(s.color_safe);
                         }
+                        17 => s.prompts = (s.prompts as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(5) as u8,
+                        18 => {
+                            s.rumble = !s.rumble;
+                            // A little buzz so you feel what you turned on.
+                            self.pads.rumble = s.rumble;
+                            self.pads.buzz(0.4, 0.4, 180);
+                        }
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -1181,7 +1189,7 @@ impl Dreamscape {
                         let k: usize = v.parse().unwrap_or(0);
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
                             // With DREAMSCAPE_NPC_TALK, close enough to speak (and the shot starts the talk).
-                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
+                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() || std::env::var("DREAMSCAPE_NPC_CLOSE").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
                             sim.p.pos = n.pos + off;
                         }
                     }
@@ -1603,6 +1611,13 @@ impl Game for Dreamscape {
         self.pads.rumble = self.flow.save.settings.rumble;
         self.pads.force = self.flow.save.settings.prompts;
         self.pads.begin(&ctx.input);
+        // Debug: DREAMSCAPE_TOAST="HEAD|sub" slaps a sticker on a little before the shot.
+        if let (Some(_), Ok(v)) = (self.opts.shot.as_ref(), std::env::var("DREAMSCAPE_TOAST")) {
+            if self.frame + 9 == self.opts.shot_at {
+                let (h, sub) = v.split_once('|').unwrap_or((v.as_str(), ""));
+                self.flow.toast(h, sub, 3.0);
+            }
+        }
         // Debug: DREAMSCAPE_PROMPTS=xbox|ps|switch draws pad prompts without a pad.
         if let Ok(v) = std::env::var("DREAMSCAPE_PROMPTS") {
             controls::set_shown(match v.as_str() { "ps" => controls::Family::PlayStation, "switch" => controls::Family::Switch, "keys" => controls::Family::Keys, _ => controls::Family::Xbox });

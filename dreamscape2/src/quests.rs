@@ -243,7 +243,7 @@ fn where_is(p: &Plane) -> &'static str {
     match p.level {
         1 => "up on the sky islands. Ride an updraft",
         -1 => "down in the underworld, under everything. Fall, and climb out by the roots",
-        _ => "on the other side of the dream. Press Q to shift across",
+        _ => "on the other side of the dream. Press [Q] to shift across",
     }
 }
 

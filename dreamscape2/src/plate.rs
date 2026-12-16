@@ -40,6 +40,9 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("fell-it", include_bytes!("../assets/fonts/IMFellEnglish-Italic.ttf"));
     add("fell-sc", include_bytes!("../assets/fonts/IMFellEnglishSC-Regular.ttf"));
     add("plex", include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"));
+    // The in-game craft HUD (craft.rs): a chunky cartoon face for clay, a marker hand for tape.
+    add("chewy", include_bytes!("../assets/fonts/Chewy-Regular.ttf"));
+    add("gochi", include_bytes!("../assets/fonts/GochiHand-Regular.ttf"));
     // egui's own faces stay at the back of every family for glyphs the Fell lacks (arrows, ≈, ◇).
     let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let fam = |first: &[&str]| -> Vec<String> { first.iter().map(|s| s.to_string()).chain(["plex".to_string()]).chain(fallback.iter().cloned()).collect() };
@@ -48,6 +51,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name("italic".into()), fam(&["fell-it", "fell"]));
     fonts.families.insert(FontFamily::Name("caps".into()), fam(&["fell-sc", "fell"]));
     fonts.families.insert(FontFamily::Name("key".into()), fam(&["plex"]));
+    fonts.families.insert(FontFamily::Name("clay".into()), fam(&["chewy", "fell"]));
+    fonts.families.insert(FontFamily::Name("marker".into()), fam(&["gochi", "fell"]));
     ctx.set_fonts(fonts);
 }
 
@@ -59,6 +64,14 @@ pub fn italic(size: f32) -> FontId {
 }
 pub fn caps(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("caps".into()))
+}
+/// Chunky cartoon letters, for things made of clay.
+pub fn clay(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("clay".into()))
+}
+/// A felt-tip hand, for things written on tape and stickers.
+pub fn marker(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("marker".into()))
 }
 pub fn key(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("key".into()))
@@ -153,8 +166,26 @@ pub fn strip(p: &Painter, r: Rect, under: Color32, k: f32, u: f32) {
 }
 
 /// A key, as set in a manual: the letter in plain mono inside a hairline box. Returns its rect.
+/// How wide `keycap` will draw this label (after the pad translation).
+pub fn keycap_width(p: &Painter, label: &str, size: f32, u: f32) -> f32 {
+    if crate::controls::menu_ps_face(label).is_some() {
+        return size + 6.0 * u;
+    }
+    p.layout_no_wrap(crate::controls::menu_label(label), key(size), Color32::WHITE).size().x + 9.0 * u
+}
+
 pub fn keycap(p: &Painter, left_center: Pos2, label: &str, size: f32, col: Color32, u: f32) -> Rect {
-    let g = p.layout_no_wrap(label.to_string(), key(size), col);
+    // On a pad the key is printed as the button that does the same (controls.rs); PlayStation's
+    // face buttons are engraved as their shapes.
+    if let Some(face) = crate::controls::menu_ps_face(label) {
+        let h = size + 4.0 * u;
+        let r = Rect::from_min_size(Pos2::new(left_center.x, left_center.y - h * 0.5 - 1.0 * u), Vec2::new(h + 2.0 * u, h));
+        p.rect_stroke(r, 0.0, Stroke::new(1.0 * u, a(col, 0.7)));
+        crate::controls::engrave_ps(p, r.center(), size * 0.32, face, col, u);
+        return r;
+    }
+    let label = crate::controls::menu_label(label);
+    let g = p.layout_no_wrap(label, key(size), col);
     let sz = g.size();
     let r = Rect::from_min_size(Pos2::new(left_center.x, left_center.y - sz.y * 0.5 - 2.0 * u), Vec2::new(sz.x + 9.0 * u, sz.y + 4.0 * u));
     p.rect_stroke(r, 0.0, Stroke::new(1.0 * u, a(col, 0.7)));

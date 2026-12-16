@@ -582,7 +582,7 @@ impl Flow {
             let layers = if d.planes.is_empty() { None } else {
                 let sides = d.planes.iter().filter(|p| p.level == 0).count();
                 let sky = d.planes.iter().any(|p| p.level == 1);
-                Some(format!("{sides} sides (Q to shift){} · the underworld below", if sky { " · sky islands above" } else { "" }))
+                Some(format!("{sides} sides ([Q] to shift){} · the underworld below", if sky { " · sky islands above" } else { "" }))
             };
             if !d.nightmare && !final_dream {
                 self.toast(size.name(), what, 4.5);
@@ -977,7 +977,7 @@ impl Flow {
                     self.save.effects.push(e);
                 }
                 self.save.worn = Some(e);
-                self.toast(format!("AN EFFECT: {}", e.name()), format!("{} · G to change what you wear", e.line()), 5.0);
+                self.toast(format!("AN EFFECT: {}", e.name()), format!("{} · [G] to change what you wear", e.line()), 5.0);
                 continue;
             }
             let run = self.run.as_mut().unwrap();
@@ -1138,8 +1138,8 @@ impl Flow {
                     let sub = match sim.level() {
                         1 => "sky islands · jump on an updraft to sink back down",
                         -1 => "the underworld · jump on a root to climb out",
-                        _ if sim.plane == 0 => "the dream itself · Q to shift sides",
-                        _ => "another side · new paths, new things · Q to shift",
+                        _ if sim.plane == 0 => "the dream itself · [Q] to shift sides",
+                        _ => "another side · new paths, new things · [Q] to shift",
                     };
                     self.toast(name, sub, 1.8);
                 }
