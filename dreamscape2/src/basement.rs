@@ -433,24 +433,25 @@ fn lamp(f: &mut Furniture, at: Vec3, light: [f32; 3], reach: f32) {
 
 /// What shape a note's object is, drawn small and floating on its plinth.
 pub fn object_shape(object: &str) -> (Mesh, Vec3, f32) {
+    // Sculpted in Blender (blend.rs); sizes as the shapes they replaced.
     let o = object;
     if o.contains("plane") {
-        (Mesh::Cone, Vec3::new(0.5, 1.5, 0.5), std::f32::consts::FRAC_PI_2)
+        (Mesh::Blend(Part::ObjPlane), Vec3::new(0.9, 1.5, 0.9), std::f32::consts::FRAC_PI_2)
     } else if o.contains("key") {
-        (Mesh::Torus, Vec3::new(0.9, 0.9, 0.12), std::f32::consts::FRAC_PI_2)
+        (Mesh::Blend(Part::ObjKey), Vec3::new(0.9, 1.2, 0.9), 0.0)
     } else if o.contains("seed") {
-        (Mesh::Sphere, Vec3::new(0.5, 0.75, 0.5), 0.0)
+        (Mesh::Blend(Part::ObjSeed), Vec3::new(0.8, 1.0, 0.8), 0.0)
     } else if o.contains("bark") {
-        (Mesh::Cylinder, Vec3::new(0.4, 1.3, 0.4), 0.4)
+        (Mesh::Blend(Part::ObjBark), Vec3::new(0.5, 1.3, 0.5), 0.4)
     } else if o.contains("leaf") {
-        (Mesh::Sphere, Vec3::new(1.0, 0.08, 0.6), 0.0)
+        (Mesh::Blend(Part::ObjLeaf), Vec3::new(1.0, 0.6, 1.2), 0.0)
     } else if o.contains("backwards") {
         (Mesh::Frame, Vec3::new(1.1, 1.4, 0.1), 0.0)
     } else if o.contains("photo") || o.contains("postcard") || o.contains("card") || o.contains("tag") {
-        (Mesh::Cube, Vec3::new(1.1, 0.06, 0.75), 0.0)
+        (Mesh::Blend(Part::ObjPhoto), Vec3::new(1.1, 0.06, 0.75), 0.0)
     } else {
-        // Notes, pages, receipts, bookmarks, papers: a flat sheet.
-        (Mesh::Cube, Vec3::new(0.9, 0.06, 1.2), 0.0)
+        // Notes, pages, receipts, bookmarks, papers: a folded sheet.
+        (Mesh::Blend(Part::ObjPage), Vec3::new(0.9, 0.06, 1.2), 0.0)
     }
 }
 
@@ -486,23 +487,23 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
         Kind::Foyer => {
             let (_, _, light, _) = wing_palette(0.0);
             // A round rug, a lamp, a bench of your place, and the stairs up.
-            f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.02, c.z), Vec3::new(9.6, 0.05, 9.6), [WARM[0] * 0.7, WARM[1] * 0.7, WARM[2] * 0.7], 0.12));
-            f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.07, c.z), Vec3::new(8.4, 0.08, 8.4), [0.45, 0.2, 0.16], 0.05));
-            f.items.push(item(Mesh::Cylinder, Vec3::new(c.x + 1.5, 0.1, c.z), Vec3::new(4.6, 0.08, 4.6), [0.6, 0.3, 0.22], 0.15));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), Vec3::new(c.x + 1.5, 0.02, c.z), Vec3::new(9.6, 0.05, 9.6), [WARM[0] * 0.7, WARM[1] * 0.7, WARM[2] * 0.7], 0.12));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), Vec3::new(c.x + 1.5, 0.07, c.z), Vec3::new(8.4, 0.08, 8.4), [0.45, 0.2, 0.16], 0.05));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), Vec3::new(c.x + 1.5, 0.1, c.z), Vec3::new(4.6, 0.08, 4.6), [0.6, 0.3, 0.22], 0.15));
             for z in [c.z - 7.5, c.z + 7.5] {
                 let at = Vec3::new(c.x + 1.0, 0.0, z);
                 lamp(&mut f, at, light, 11.0);
             }
             // The stairs up: a doorway of light in the west wall.
             let door = Vec3::new(4.15, 0.0, SPINE as f32 * CELL + CELL * 0.5);
-            let mut frame = item(Mesh::Frame, door + Vec3::Y * 2.0, Vec3::new(5.0, 4.0, 0.3), [0.2, 0.15, 0.14], 0.1);
+            let mut frame = item(Mesh::Blend(Part::BaseCellarDoor), door + Vec3::Y * 2.0, Vec3::new(5.0, 4.0, 0.3), [0.2, 0.15, 0.14], 0.1);
             frame.yaw = pi * 0.5;
             f.items.push(frame);
             let mut glow = item(Mesh::Cube, door + Vec3::Y * 2.0, Vec3::new(0.08, 3.8, 4.6), [1.0, 0.92, 0.75], 1.4);
             glow.alpha = 0.55;
             f.items.push(glow);
             for i in 0..4 {
-                f.items.push(item(Mesh::Cube, door + Vec3::new(1.0 + 0.5 * (3 - i) as f32, 0.07 + 0.07 * i as f32, 0.0), Vec3::new(0.5, 0.14 + 0.14 * i as f32, 4.2), [0.38, 0.28, 0.24], 0.0));
+                f.items.push(item(Mesh::Blend(Part::BaseStep), door + Vec3::new(1.0 + 0.5 * (3 - i) as f32, 0.07 + 0.07 * i as f32, 0.0), Vec3::new(0.5, 0.14 + 0.14 * i as f32, 4.2), [0.38, 0.28, 0.24], 0.0));
             }
             f.lights.push((door + Vec3::new(1.2, 2.0, 0.0), 12.0, [1.0, 0.92, 0.75]));
             f.place.push((PlaceProp { cell: (12, 13), motif: info.motifs[0], yaw: pi }, 0.35));
@@ -510,7 +511,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             // The ledger: how much of you is down here.
             let at = Vec3::new(c.x + 6.5, 0.0, c.z);
             f.items.push(item(Mesh::Blend(Part::Plinth), at, Vec3::new(0.5, 1.33, 0.5), [0.3, 0.22, 0.2], 0.0));
-            let mut book = item(Mesh::Cube, at + Vec3::Y * 1.4, Vec3::new(0.9, 0.08, 0.65), [1.0, 0.92, 0.75], 0.5);
+            let mut book = item(Mesh::Blend(Part::BaseJournal), at + Vec3::Y * 1.4, Vec3::new(0.9, 0.12, 0.65), [1.0, 0.92, 0.75], 0.5);
             book.pitch = -0.35;
             f.items.push(book);
             f.lights.push((at + Vec3::Y * 2.0, 6.0, WARM));
@@ -532,7 +533,7 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
                 gem.bob = 0.12;
                 gem.spin = 0.8;
                 f.items.push(gem);
-                let mut card = item(Mesh::Cube, Vec3::new(cx, 2.3, back), Vec3::new(1.1, 1.4, 0.05), mixc(col, [1.0, 0.95, 0.85], 0.55), 0.5);
+                let mut card = item(Mesh::Blend(Part::BaseFrame), Vec3::new(cx, 2.3, back), Vec3::new(1.1, 1.4, 0.08), mixc(col, [1.0, 0.95, 0.85], 0.55), 0.5);
                 card.yaw = face;
                 f.items.push(card);
                 f.lights.push((Vec3::new(cx, 2.0, zc), 6.5, col));
@@ -556,12 +557,12 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
                 lamp(&mut f, at, light, 9.0);
             }
             f.place.push((PlaceProp { cell: (r.x0 + 4, r.z0 + 1), motif: info.motifs[(a as usize) % 3], yaw: 0.0 }, place::coherence(a as usize)));
-            f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.03, Vec3::new(8.0, 0.06, 8.0), mixc(light, [0.25, 0.18, 0.2], 0.78), 0.1));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), c + Vec3::Y * 0.03, Vec3::new(8.0, 0.06, 8.0), mixc(light, [0.25, 0.18, 0.2], 0.78), 0.1));
         }
         Kind::Room(DEEPEST) => {
             let col = [0.62, 0.5, 0.95];
-            f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.04, Vec3::new(13.6, 0.08, 13.6), col, 0.7));
-            f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.07, Vec3::new(12.6, 0.1, 12.6), [0.12, 0.09, 0.2], 0.04));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), c + Vec3::Y * 0.04, Vec3::new(13.6, 0.08, 13.6), col, 0.7));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), c + Vec3::Y * 0.07, Vec3::new(12.6, 0.1, 12.6), [0.12, 0.09, 0.2], 0.04));
             for i in 0..12 {
                 let an = i as f32 / 12.0 * std::f32::consts::TAU;
                 let mut m = item(Mesh::Gem, c + Vec3::new(an.cos() * 7.0, 2.0 + (i % 3) as f32, an.sin() * 7.0), Vec3::splat(0.45), mixc(col, WARM, (i % 2) as f32 * 0.6), 1.2);
@@ -587,8 +588,8 @@ pub fn furnish(plan: &Plan, layout: &Layout, reg: usize) -> Furniture {
             let (_, _, light, _) = wing_palette(a as f32);
             let acc = spec.accent;
             // A rug in the colour of the dream it was found in.
-f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.04, Vec3::new((w.min(d)) * 0.68, 0.08, (w.min(d)) * 0.68), scale(acc, 0.8), 0.45));
-            f.items.push(item(Mesh::Cylinder, c + Vec3::Y * 0.06, Vec3::new((w.min(d)) * 0.62, 0.1, (w.min(d)) * 0.62), scale(mixc(spec.floor, [0.45, 0.25, 0.2], 0.65), 0.7), 0.05));
+f.items.push(item(Mesh::Blend(Part::BaseRug), c + Vec3::Y * 0.04, Vec3::new((w.min(d)) * 0.68, 0.08, (w.min(d)) * 0.68), scale(acc, 0.8), 0.45));
+            f.items.push(item(Mesh::Blend(Part::BaseRug), c + Vec3::Y * 0.06, Vec3::new((w.min(d)) * 0.62, 0.1, (w.min(d)) * 0.62), scale(mixc(spec.floor, [0.45, 0.25, 0.2], 0.65), 0.7), 0.05));
             // The object, floating over a plinth.
             let (mesh, size, pitch) = object_shape(note.object);
             f.items.push(item(Mesh::Blend(Part::Plinth), c, Vec3::ONE, [0.28, 0.2, 0.2], 0.0));

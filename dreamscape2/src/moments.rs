@@ -6,16 +6,11 @@ use crate::flow::Flow;
 use crate::lucid;
 use crate::ui::{text, Metrics};
 use dust_engine::ui::egui::epaint::TextShape;
-use dust_engine::ui::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use dust_engine::ui::egui::epaint::{Mesh, Vertex};
+use dust_engine::ui::egui::{Align2, Color32, ColorImage, FontId, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Vec2};
 
-fn a(c: Color32, k: f32) -> Color32 {
-    let [r, g, b, _] = c.to_array();
-    Color32::from_rgba_unmultiplied(r, g, b, (k.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-const PAPER: Color32 = Color32::from_rgb(240, 234, 220);
-const GOLD: Color32 = Color32::from_rgb(255, 215, 110);
-const CYAN: Color32 = Color32::from_rgb(130, 235, 255);
+use crate::plate::{a, BONE as PAPER, OCHRE as GOLD, VERDIGRIS as CYAN};
+use crate::plate as pl;
 
 fn hash(n: u32) -> f32 {
     let h = n.wrapping_mul(0x9E37_79B1) ^ (n >> 15).wrapping_mul(0x85EB_CA6B);
@@ -75,57 +70,77 @@ pub fn draw_lucid_meter(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32)
     let u = m.u;
     let l = &sim.p.lucid;
     let v = l.shown.clamp(0.0, 1.0);
-    let c = Pos2::new(26.0 * u, 26.0 * u);
+    let c = Pos2::new(28.0 * u, 26.0 * u);
     let power = l.power();
     let low = v < 0.25;
     let col = if power {
         GOLD
     } else if low {
-        let k = 0.6 + 0.4 * (t * 7.0).sin().abs();
-        Color32::from_rgb((255.0 * k) as u8, 90, (150.0 * k) as u8)
+        a(pl::RUBRIC, 0.6 + 0.4 * (t * 7.0).sin().abs())
     } else {
         CYAN
     };
-    // An eye that opens as lucidity rises.
-    let open = 0.25 + 0.75 * v;
-    let (w, h) = (11.0 * u, 7.0 * u * open);
-    let mut pts = vec![];
-    for i in 0..=12 {
-        let s = i as f32 / 12.0;
-        pts.push(Pos2::new(c.x - w + 2.0 * w * s, c.y - h * (1.0 - (2.0 * s - 1.0).powi(2))));
-    }
-    for i in (0..=12).rev() {
-        let s = i as f32 / 12.0;
-        pts.push(Pos2::new(c.x - w + 2.0 * w * s, c.y + h * (1.0 - (2.0 * s - 1.0).powi(2))));
-    }
-    p.add(Shape::convex_polygon(pts, a(Color32::from_rgb(10, 8, 24), 0.8), Stroke::new(1.5 * u, col)));
-    p.circle_filled(c, 3.6 * u * open.max(0.5), col);
-    // The bar.
-    let bar = Rect::from_min_size(Pos2::new(44.0 * u, 21.0 * u), Vec2::new(108.0 * u, 10.0 * u));
-    p.rect_filled(bar, 5.0 * u, a(Color32::from_rgb(8, 6, 18), 0.7));
-    let mut fill = bar;
-    fill.set_width((bar.width() * v).max(if v > 0.0 { 4.0 * u } else { 0.0 }));
-    p.rect_filled(fill, 5.0 * u, a(col, 0.92));
-    // The line past which the dream bends.
+    // A small engraved eye that opens as lucidity rises.
+    pl::engraved_eye(p, c, 12.0 * u, 0.3 + 0.7 * v, [0.0, 0.0], col, a(PAPER, 0.9), false, t, u);
+    // The gauge: a hairline track, a solid bar, and a tick where the dream starts to bend.
+    let bar = Rect::from_min_size(Pos2::new(48.0 * u, 23.5 * u), Vec2::new(104.0 * u, 5.0 * u));
+    pl::gauge(p, bar, v, a(col, 0.95), u);
     let notch = bar.left() + bar.width() * lucid::POWER_AT;
-    p.line_segment([Pos2::new(notch, bar.top() - 2.0 * u), Pos2::new(notch, bar.bottom() + 2.0 * u)], Stroke::new(1.5 * u, a(GOLD, if power { 1.0 } else { 0.55 })));
-    p.rect_stroke(bar, 5.0 * u, Stroke::new(1.0 * u, a(PAPER, 0.45)));
+    p.line_segment([Pos2::new(notch, bar.top() - 3.0 * u), Pos2::new(notch, bar.bottom() + 3.0 * u)], Stroke::new(1.0 * u, a(GOLD, if power { 1.0 } else { 0.6 })));
     if l.ping > 0.0 {
         // Something was noticed: a ring opens round the eye.
         let k = 1.0 - l.ping;
-        p.circle_stroke(c, (12.0 + 26.0 * k) * u, Stroke::new(2.0 * u, a(GOLD, l.ping * 0.8)));
+        p.circle_stroke(c, (12.0 + 26.0 * k) * u, Stroke::new(1.0 * u, a(GOLD, l.ping * 0.8)));
     }
     if power {
         let pulse = 0.65 + 0.35 * (t * 4.0).sin();
-        text(p, Pos2::new(44.0 * u, 36.0 * u), Align2::LEFT_TOP, "LUCID: JUMP AGAIN IN THE AIR", 13.0 * u, a(GOLD, pulse));
+        p.text(Pos2::new(48.0 * u, 34.0 * u), Align2::LEFT_TOP, "lucid: you can jump again in the air", pl::italic(14.0 * u), a(GOLD, pulse));
     } else if low {
-        text(p, Pos2::new(44.0 * u, 36.0 * u), Align2::LEFT_TOP, "slipping: stand still, look at your hands (H)", 13.0 * u, a(Color32::from_rgb(255, 160, 190), 0.85));
+        p.text(Pos2::new(48.0 * u, 34.0 * u), Align2::LEFT_TOP, "slipping: stand still, look at your hands (H)", pl::italic(14.0 * u), a(pl::RUBRIC, 0.9));
     }
-    bar.right() + 12.0 * u
+    bar.right() + 14.0 * u
 }
 
-/// Two hands in front of you, held up to the light. They have too many fingers
-/// until you look properly: then there are five, and you know you are dreaming.
+thread_local! {
+    static HAND_TEX: std::cell::RefCell<std::collections::HashMap<&'static str, Vec<TextureHandle>>> = std::cell::RefCell::new(Default::default());
+}
+
+/// A set of hand pictures as textures (pixel-sharp), uploaded the first time `key` is asked for.
+pub fn load_hand_textures(p: &Painter, key: &'static str, pngs: &[&[u8]]) -> Vec<(TextureId, Vec2)> {
+    HAND_TEX.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let tex = map.entry(key).or_insert_with(|| {
+            pngs.iter()
+                .map(|png| {
+                    let img = image::load_from_memory(png).expect("hand png").to_rgba8();
+                    let size = [img.width() as usize, img.height() as usize];
+                    let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                    // James's real hands are photographs: smooth. Anything else is pixel art.
+                    let filter = if key == "real" { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
+                    p.ctx().load_texture(key, ci, filter)
+                })
+                .collect()
+        });
+        tex.iter().map(|t| (t.id(), t.size_vec2())).collect()
+    })
+}
+
+/// One hand picture, its wrist edge at `wrist`, turned `roll` radians about the middle of its wrist edge.
+pub fn hand_quad(p: &Painter, tex: TextureId, wrist: Pos2, w: f32, h: f32, roll: f32, mirror: bool, tint: Color32) {
+    let (s, c) = roll.sin_cos();
+    let at = |x: f32, y: f32| Pos2::new(wrist.x + x * c - y * s, wrist.y + x * s + y * c);
+    let mut mesh = Mesh::with_texture(tex);
+    let corners = [(-0.5 * w, -h, 0.0, 0.0), (0.5 * w, -h, 1.0, 0.0), (0.5 * w, 0.0, 1.0, 1.0), (-0.5 * w, 0.0, 0.0, 1.0)];
+    for (x, y, u, v) in corners {
+        let u = if mirror { 1.0 - u } else { u };
+        mesh.vertices.push(Vertex { pos: at(x, y), uv: Pos2::new(u, v), color: tint });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    p.add(Shape::mesh(mesh));
+}
+
+/// Looking at your hands: the world dims behind them and the words come. The hands
+/// (too many fingers until you look properly) are drawn in the scene.
 pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     if l.hands <= 0.0 {
         return;
@@ -135,32 +150,32 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     let rise = (k / 0.25).min(1.0);
     let rise = rise * rise * (3.0 - 2.0 * rise);
     let clear = ((k - 0.5) / 0.3).clamp(0.0, 1.0);
-    let dim = 0.35 * (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
+    let fall = (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
+    let dim = 0.35 * fall;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
-    let fingers = if clear > 0.0 { 5 } else { 6 };
-    let skin = Color32::from_rgb(236, 206, 184);
-    let edge = Color32::from_rgb(110, 70, 70);
-    let alpha = (0.55 + 0.4 * clear) * rise;
+    // Your own palms (James's photos), held up from the bottom of the screen: until you look
+    // properly, the dream hand has six fingers that will not keep still.
+    let texs = crate::fphands::pics(p);
+    let lift = rise * fall;
+    let six = |i: usize| crate::fphands::pic("six", i % 4);
+    let frame = if clear > 0.0 { crate::fphands::pic("palm", (t * 2.0) as usize % 2) } else { six((t * 9.0) as usize) };
+    let (tex, size) = texs[frame];
+    let h = m.h * 0.82;
+    let w = h * size.x / size.y;
     for side in [-1.0f32, 1.0] {
-        let base = Pos2::new(m.w * 0.5 + side * 150.0 * u, m.h + 40.0 * u - rise * 240.0 * u);
-        let tilt = -side * 0.22;
-        let rot = |v: Vec2| Vec2::new(v.x * tilt.cos() - v.y * tilt.sin(), v.x * tilt.sin() + v.y * tilt.cos());
-        // Palm.
-        let palm = [Vec2::new(-52.0, 0.0), Vec2::new(52.0, 0.0), Vec2::new(60.0, -100.0), Vec2::new(-60.0, -100.0)];
-        let pts: Vec<Pos2> = palm.iter().map(|v| base + rot(*v * u)).collect();
-        p.add(Shape::convex_polygon(pts, a(skin, alpha), Stroke::new(2.0 * u, a(edge, alpha))));
-        for f in 0..fingers {
-            let s = f as f32 / (fingers - 1) as f32;
-            let wob = if clear < 1.0 { (t * 5.0 + f as f32 * 1.3 + side).sin() * 0.12 * (1.0 - clear) } else { 0.0 };
-            let ang = (-0.55 + 1.1 * s) * 0.9 + wob;
-            let len = (88.0 - (s - 0.5).abs() * 36.0 + if f == fingers - 1 && clear == 0.0 { 10.0 } else { 0.0 }) * u;
-            let root = base + rot(Vec2::new(-48.0 + 96.0 * s, -96.0) * u);
-            let dir = rot(Vec2::new(ang.sin(), -ang.cos()));
-            let tip = root + dir * len;
-            p.line_segment([root, tip], Stroke::new(20.0 * u, a(edge, alpha)));
-            p.line_segment([root, tip], Stroke::new(16.0 * u, a(skin, alpha)));
-            p.circle_filled(tip, 8.0 * u, a(skin, alpha));
+        let sway = 0.02 * (t * 1.3 + side).sin();
+        let wrist = Pos2::new(m.w * 0.5 + side * m.h * 0.3, m.h + h * 0.04 + (1.0 - lift) * h * 1.05);
+        let roll = side * 0.13 + sway;
+        // Before you are sure, a ghost of each hand slides about out of step with it.
+        let ghost = 1.0 - clear;
+        if ghost > 0.0 {
+            let g = texs[six((t * 9.0) as usize + 2)].0;
+            let wob = (t * 4.0 + side * 2.0).sin() * 0.09 * ghost;
+            hand_quad(p, g, wrist + Vec2::new(side * 12.0 * u * ghost, 0.0), w, h, roll + side * 0.07 + wob, side < 0.0, a(Color32::from_rgb(200, 190, 230), 0.35 * ghost));
         }
+        let lit = 0.85 + 0.15 * clear;
+        let tint = Color32::from_rgb((255.0 * lit) as u8, (250.0 * lit) as u8, (244.0 * lit) as u8);
+        hand_quad(p, tex, wrist, w, h, roll, side < 0.0, tint);
     }
     let msg = if clear > 0.0 { "five fingers. you are dreaming." } else { "you look at your hands..." };
     let k2 = (k / 0.15).min(1.0);
@@ -221,18 +236,18 @@ pub fn draw_photo(p: &Painter, m: &Metrics, f: &Flow) {
         p.line_segment([Pos2::new(cx, cy), Pos2::new(cx, cy + sy * len)], Stroke::new(2.0 * u, col));
     }
     let panel = Rect::from_center_size(Pos2::new(m.w * 0.5, 40.0 * u), Vec2::new(420.0 * u, 44.0 * u));
-    p.rect_filled(panel, 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.72));
+    p.rect_filled(panel, 0.0, a(crate::plate::NIGHT, 0.72));
     text(p, panel.center(), Align2::CENTER_CENTER, &format!("<  {}  >", ph.filter.name()), 26.0 * u, GOLD);
     text(p, Pos2::new(m.w * 0.5, 64.0 * u), Align2::CENTER_TOP, &format!("look {}/{}", crate::postcard::FILTERS.iter().position(|x| *x == ph.filter).unwrap_or(0) + 1, crate::postcard::FILTERS.len()), 14.0 * u, a(PAPER, 0.6));
     let hint = "A/D or drag: turn   W/S: tilt   wheel or Q/E: zoom   F or 1-5: look   ENTER: take the picture   P: back to the dream";
     let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 26.0 * u), Vec2::new(m.w.min(1100.0 * u), 30.0 * u));
-    p.rect_filled(r, 4.0 * u, a(Color32::from_rgb(8, 6, 18), 0.6));
+    p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.6));
     text(p, r.center(), Align2::CENTER_CENTER, hint, 17.0 * u, a(PAPER, 0.9));
     if let Some((msg, left)) = &ph.note {
         let k = (left / 0.6).min(1.0);
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h * 0.5 + m.h * 0.3), Vec2::new((msg.len() as f32 * 11.0 + 60.0).min(m.w * 0.95), 54.0 * u));
-        p.rect_filled(r, 6.0 * u, a(Color32::from_rgb(10, 8, 24), 0.85 * k));
-        p.rect_stroke(r, 6.0 * u, Stroke::new(2.0 * u, a(GOLD, k)));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.85 * k));
+        p.rect_stroke(r, 0.0, Stroke::new(2.0 * u, a(GOLD, k)));
         text(p, r.center_top() + Vec2::new(0.0, 6.0 * u), Align2::CENTER_TOP, "POSTCARD KEPT", 18.0 * u, a(GOLD, k));
         text(p, r.center_bottom() - Vec2::new(0.0, 6.0 * u), Align2::CENTER_BOTTOM, msg, 17.0 * u, a(PAPER, k));
     }
@@ -263,9 +278,9 @@ pub fn draw_flashback(p: &Painter, m: &Metrics, f: &Flow) {
 /// pass a large `t` for a page that is simply there.
 pub fn draw_journal_page(p: &Painter, m: &Metrics, sheet: Rect, page: &crate::journal::Page, t: f32, heading: &str) {
     let u = m.u;
-    p.rect_filled(sheet.translate(Vec2::new(8.0 * u, 10.0 * u)), 3.0 * u, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
-    p.rect_filled(sheet, 3.0 * u, Color32::from_rgb(238, 230, 208));
-    p.rect_stroke(sheet, 3.0 * u, Stroke::new(1.5 * u, Color32::from_rgb(190, 170, 130)));
+    p.rect_filled(sheet.translate(Vec2::new(8.0 * u, 10.0 * u)), 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+    p.rect_filled(sheet, 0.0, Color32::from_rgb(238, 230, 208));
+    p.rect_stroke(sheet, 0.0, Stroke::new(1.5 * u, Color32::from_rgb(190, 170, 130)));
     // Rules and the margin.
     let lh = 38.0 * u;
     let top = sheet.top() + 118.0 * u;
@@ -365,8 +380,8 @@ fn draw_chart_beside(p: &Painter, m: &Metrics, sheet: Rect, pages: &[crate::jour
 pub fn draw_chart(p: &Painter, m: &Metrics, r: Rect, pages: &[crate::journal::Page], at: usize, t: f32) {
     let u = m.u;
     let paper = Color32::from_rgb(230, 222, 200);
-    p.rect_filled(r, 3.0 * u, Color32::from_rgba_unmultiplied(12, 10, 24, 220));
-    p.rect_stroke(r, 3.0 * u, Stroke::new(1.0 * u, a(paper, 0.35)));
+    p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(12, 10, 24, 220));
+    p.rect_stroke(r, 0.0, Stroke::new(1.0 * u, a(paper, 0.35)));
     let c = r.center();
     let half = r.width() * 0.5 - 22.0 * u;
     p.line_segment([Pos2::new(c.x - half, c.y), Pos2::new(c.x + half, c.y)], Stroke::new(1.0 * u, a(paper, 0.3)));

@@ -21,6 +21,7 @@ mod flow;
 mod gfx;
 mod journal;
 mod look;
+mod plate;
 mod mood;
 mod lucid;
 mod ground;
@@ -31,6 +32,8 @@ mod meta;
 mod packs;
 mod pack_ui;
 mod moments;
+mod fphands;
+mod hand_pics;
 mod models;
 mod blend;
 mod pacts;
@@ -136,6 +139,12 @@ struct Dreamscape {
     menu_sim: Option<(Sim, usize)>,
     wall: f32,
     frame: u32,
+    /// Your hands at the bottom of the screen (fphands.rs).
+    fp: fphands::Hands,
+    /// The hand-emote wheel (hold V).
+    wheel: fphands::Wheel,
+    /// The claymation dream's camera, held a pose at a time: (12 fps step, pos, target).
+    clay_cam: Option<(f32, Vec3, Vec3)>,
     flash: f32,
     last_screen: Screen,
     bot: Bot,
@@ -163,7 +172,7 @@ impl Dreamscape {
         scene::set_color_safe(settings.color_safe);
         Dreamscape {
             audio: AudioOut::new(o.mute),
-            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0,
+            flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(), wheel: fphands::Wheel::new(), clay_cam: None,
             frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
         }
@@ -1714,7 +1723,34 @@ impl Game for Dreamscape {
                 // Debug: DREAMSCAPE_STRIKE=1 swings just before the shot, to see the flash.
                 let strike = std::env::var("DREAMSCAPE_STRIKE").is_ok() && self.frame + 3 == self.opts.shot_at;
                 let talk = std::env::var("DREAMSCAPE_NPC_TALK").is_ok() && self.frame == 10;
-                Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view: Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos()), ..Input::default() }
+                let view = Vec2::new(self.cam.yaw.sin(), -self.cam.yaw.cos());
+                // Debug: DREAMSCAPE_EMOTE=name plays a hand emote from frame DREAMSCAPE_EMOTE_AT
+                // (default 20); DREAMSCAPE_WHEEL=name holds the wheel open pointing at it.
+                if let Some(e) = std::env::var("DREAMSCAPE_EMOTE").ok().and_then(|v| fphands::Emote::parse(&v)) {
+                    let at = std::env::var("DREAMSCAPE_EMOTE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(20u32);
+                    if self.frame == at {
+                        self.fp.play(e);
+                    }
+                }
+                if let Some(e) = std::env::var("DREAMSCAPE_WHEEL").ok().and_then(|v| fphands::Emote::parse(&v)) {
+                    self.wheel.hold_at(e);
+                }
+                // Debug: DREAMSCAPE_EMOTE_DEMO=frame opens the wheel and plays every emote in turn
+                // from that frame, as a player would (for recording with DREAMSCAPE_REC).
+                if let Some(start) = std::env::var("DREAMSCAPE_EMOTE_DEMO").ok().and_then(|v| v.parse::<u32>().ok()) {
+                    let (held, mouse) = fphands::demo_wheel(self.frame, start);
+                    if let Some(e) = self.wheel.step(held, mouse, (0.0, 0.0), dt) {
+                        self.fp.play(e);
+                    }
+                }
+                if std::env::var("DREAMSCAPE_HANDS_DEMO").is_ok() {
+                    if self.frame == 395 {
+                        self.fp.poke_point();
+                    }
+                    fphands::demo_input(self.frame, view)
+                } else {
+                    Input { calm: std::env::var("DREAMSCAPE_HOLD_CALM").is_ok(), talk, strike, view, ..Input::default() }
+                }
             } else {
                 let mut inp = self.game_input(ctx);
                 // Through your own eyes: the mouse (captured while you play), the right stick,
@@ -1722,16 +1758,23 @@ impl Game for Dreamscape {
                 let i = &ctx.input;
                 let (mut dyaw, mut dpitch) = (0.0, 0.0);
                 let (dx, dy) = if self.mouse_skip > 0 { (0, 0) } else { i.mouse_delta() };
+                // Holding V (or the d-pad's right) opens the hand wheel: the mouse and the
+                // right stick pick an emote instead of turning your head.
+                let held = i.is_key_down(K::V) || i.controller_button_down(Pad::DPadRight);
+                if let Some(e) = self.wheel.step(held, (dx, dy), i.right_stick(), dt) {
+                    self.fp.play(e);
+                }
+                let (dx, dy) = if self.wheel.open { (0, 0) } else { (dx, dy) };
                 let sens = 0.0025 * (0.4 + 1.2 * self.flow.save.settings.look_speed);
                 let flip = if self.flow.save.settings.invert_look { -1.0 } else { 1.0 };
                 dyaw += dx as f32 * sens;
                 dpitch -= dy as f32 * sens * flip;
                 let (rx, ry) = i.right_stick();
                 let stick = 0.6 + 0.8 * self.flow.save.settings.look_speed;
-                if rx.abs() > 0.15 {
+                if rx.abs() > 0.15 && !self.wheel.open {
                     dyaw += rx * 2.8 * dt * stick;
                 }
-                if ry.abs() > 0.15 {
+                if ry.abs() > 0.15 && !self.wheel.open {
                     dpitch -= ry * 1.8 * dt * flip * stick;
                 }
                 let turn = (i.is_key_down(K::Right) || i.is_key_down(K::C)) as i32 - (i.is_key_down(K::Left) || i.is_key_down(K::Z)) as i32;
@@ -1752,6 +1795,14 @@ impl Game for Dreamscape {
                 inp
             };
             self.flow.update_play(&inp, dt);
+            if let Some(sim) = self.flow.sim.as_ref() {
+                // In the claymation dream your clay hands move on twos too.
+                if scene::clay_level(sim) {
+                    self.fp.update_on_twos(&inp, sim, dt);
+                } else {
+                    self.fp.update(&inp, sim, dt);
+                }
+            }
             // Talking to someone, you turn to look at them.
             if let Some(at) = self.flow.sim.as_ref().and_then(|s| s.talk.as_ref().map(|tk| (s.p.pos, s.npcs[tk.npc].pos + Vec3::Y * 1.5))) {
                 if !bot {
@@ -1931,7 +1982,9 @@ impl Game for Dreamscape {
             }
             _ => mood::Mood::default(),
         };
-        let res = settings.res_scale.min(mood.max_res());
+        // The claymation dream is a photograph: shot sharp, at full resolution.
+        let clay_shot = in_dream && self.flow.sim.as_ref().map_or(false, scene::clay_level) && std::env::var_os("DREAMSCAPE_NOCLAY").is_none();
+        let res = if clay_shot { 1.0 } else { settings.res_scale.min(mood.max_res()) };
         let internal = ((size.0 as f32 * res).round(), (size.1 as f32 * res).round());
         let mut renderer = self.renderer.take().unwrap();
         if (res - renderer.resolution_scale()).abs() > 1e-3 {
@@ -1974,6 +2027,14 @@ impl Game for Dreamscape {
         if matches!(self.flow.screen, Screen::Playing | Screen::Pause | Screen::Note | Screen::Flashback | Screen::Photo) {
             if let Some(sim) = self.flow.sim.as_ref() {
                 grade = look::Grade::from_lucid(sim.p.lucid.look()).over(mood.grade());
+                // The claymation dream is photographed: tilt-shift focus and stop-motion film.
+                // Only in the claymation dream, and steadier with reduced motion.
+                if scene::clay_level(sim) && std::env::var_os("DREAMSCAPE_NOCLAY").is_none() {
+                    grade.tilt = 1.0;
+                    grade.reel = if settings.reduced_motion { 0.0 } else { 1.0 };
+                    // Film grain, as on any photographed frame.
+                    grade.grain = grade.grain.max(0.18);
+                }
                 // Dreams that age fade toward old paper.
                 let fade = crate::aging::fade(crate::aging::stage(sim.visits));
                 if fade > 0.0 {
@@ -1992,7 +2053,20 @@ impl Game for Dreamscape {
             scene.show_thread = settings.thread;
             scene.mood = mood;
             scene.spot_k = (0.35 + 0.8 * settings.vignette).min(0.96);
+            // The stop-motion camera is moved on twos as well, a pose at a time.
+            let live = (self.cam.pos, self.cam.target);
+            if clay_shot && !settings.reduced_motion {
+                let step = (self.wall * 12.0).floor();
+                if self.clay_cam.map_or(true, |(s, _, _)| s != step) {
+                    self.clay_cam = Some((step, live.0, live.1));
+                }
+                let (_, p, tg) = self.clay_cam.unwrap();
+                self.cam.pos = p;
+                self.cam.target = tg;
+            }
             scene.render(gl, sim, &self.cam, aspect, internal, self.wall, dt, motion_off, self.flow.dream_clock);
+            self.cam.pos = live.0;
+            self.cam.target = live.1;
             if self.flow.screen == Screen::Playing || self.flow.screen == Screen::Pick {
                 let fade = (1.0 - self.flow.screen_t / 0.9).clamp(0.0, 1.0);
                 if self.flow.screen == Screen::Playing && fade > 0.0 {
@@ -2032,10 +2106,14 @@ impl Game for Dreamscape {
         renderer.set_trails(trails);
         renderer.set_color_grade(grade.to_engine());
         // Blur and colour drift have no slot in the engine's grade: they ride in the overlay table.
-        renderer.set_overlay(grade.to_ring().map(|ring_alpha| ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
+        // The print amount rides there too (slot 9), so the overlay is always on.
+        let mut ring_alpha = grade.to_ring().unwrap_or([0.0; look::RING]);
+        ring_alpha[look::PRINT_SLOT] = mood.print();
+        renderer.set_overlay(Some(ScreenOverlay { centre_px: [0.0; 2], half_diag_px: 1.0, inner: 0.0, outer: 1.0, ring_alpha, grain_offset: [0.0; 2], grain_tile_px: 1.0, grain_strength: 0.0 }));
         renderer.set_bloom(gl, Some(BloomSettings { intensity: BLOOM.intensity + 0.55 * grade.bloom, threshold: BLOOM.threshold - 0.3 * grade.bloom, ..BLOOM }));
         let dither = 0.5 + settings.grain * 0.8;
-        let post = PostParams { color_levels: mood.color_levels(26.0), dither_strength: dither, tint_color: tint, tint_strength };
+        // Finer colour steps and a lighter dither, so clay shades smoothly like a photograph.
+        let post = PostParams { color_levels: if clay_shot { 255.0 } else { mood.color_levels(if in_dream { 56.0 } else { 26.0 }) }, dither_strength: if clay_shot { 0.0 } else if in_dream { dither * 0.5 } else { dither }, tint_color: tint, tint_strength };
         renderer.present(gl, size, &post);
         self.renderer = Some(renderer);
         self.scene = Some(scene);
@@ -2048,6 +2126,8 @@ impl Game for Dreamscape {
         self.fonts_ready = true;
         let flow = &self.flow;
         let wall = self.wall;
+        let fp = &self.fp;
+        let wheel = &self.wheel;
         let vignette_k = settings.vignette;
         let out = es.run(size, |c| {
             if install {
@@ -2066,10 +2146,13 @@ impl Game for Dreamscape {
             match flow.screen {
                 Screen::Title => ui::draw_title(&p, &m, flow, wall),
                 Screen::Playing => {
+                    let fp_t = if flow.sim.as_ref().map_or(false, scene::clay_level) { (wall * 12.0).floor() / 12.0 } else { wall };
+                    fp.draw(&p, &m, fp_t);
                     ui::draw_hud(&p, &m, flow, wall);
                     if let Some(sim) = flow.sim.as_ref() {
                         moments::draw_hands(&p, &m, &sim.p.lucid, wall);
                     }
+                    wheel.draw(&p, &m);
                     if let Some(c) = &flow.chapter {
                         story::draw_chapter(&p, &m, c);
                     }
@@ -2118,6 +2201,13 @@ impl Game for Dreamscape {
             self.keep_postcard(&px, size);
         }
 
+        // Debug: DREAMSCAPE_REC=dir also saves every frame before the shot, for a video.
+        // DREAMSCAPE_REC_FROM=frame skips the frames before it.
+        let rec_from = std::env::var("DREAMSCAPE_REC_FROM").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        if let (Some(dir), Some(_), true) = (std::env::var("DREAMSCAPE_REC").ok(), &self.opts.shot, self.frame >= rec_from) {
+            let px = grab_rgba(gl, size);
+            dust_engine::texture::save_rgba8_png(std::path::Path::new(&format!("{dir}/{:05}.png", self.frame)), &px, size.0, size.1)?;
+        }
         if let Some(path) = &self.opts.shot {
             if self.frame >= self.opts.shot_at {
                 save_png(gl, size, path)?;

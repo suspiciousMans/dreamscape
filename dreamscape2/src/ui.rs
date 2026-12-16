@@ -1,5 +1,5 @@
-//! Every screen, drawn with egui's painter in the VT323 pixel font.
-//! Nothing here changes game state: it reads the `Flow` and draws.
+//! Every screen, drawn with egui's painter in the house style of `plate.rs`: set like a
+//! night-printed journal. Nothing here changes game state: it reads the `Flow` and draws.
 
 use crate::dream::*;
 use crate::flow::*;
@@ -9,11 +9,7 @@ use crate::sim::*;
 use dust_engine::ui::egui::{self, epaint, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("vt".into(), FontData::from_static(include_bytes!("../assets/fonts/VT323-Regular.ttf")));
-    fonts.families.insert(FontFamily::Proportional, vec!["vt".into()]);
-    fonts.families.insert(FontFamily::Monospace, vec!["vt".into()]);
-    ctx.set_fonts(fonts);
+    crate::plate::install_fonts(ctx);
 }
 
 pub struct Metrics {
@@ -30,38 +26,41 @@ impl Metrics {
 pub fn rgb(c: [f32; 3]) -> Color32 {
     Color32::from_rgb((c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8)
 }
-fn a(c: Color32, alpha: f32) -> Color32 {
-    let [r, g, b, _] = c.to_array();
-    Color32::from_rgba_unmultiplied(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-const PAPER: Color32 = Color32::from_rgb(240, 234, 220);
-const DIM: Color32 = Color32::from_rgb(150, 146, 160);
-const GOLD: Color32 = Color32::from_rgb(255, 215, 110);
-const CYAN: Color32 = Color32::from_rgb(130, 235, 255);
-const RED: Color32 = Color32::from_rgb(255, 100, 110);
-const PANEL: Color32 = Color32::from_rgba_premultiplied(8, 6, 18, 215);
+use crate::plate::{a, BONE as PAPER, FADED as DIM, OCHRE as GOLD, VERDIGRIS as CYAN, MADDER as RED, RUBRIC};
+use crate::plate as pl;
 
 pub fn ink(f: &Flow) -> Color32 {
     let i = f.save.booklet.ink.min(INKS.len() - 1);
     rgb(INKS[i])
 }
 
+/// Plain text in the roman. A line written in capitals (a heading, a label) is set in small
+/// capitals instead, which is how the book sets its headings.
 pub fn text(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, color: Color32) -> Rect {
-    p.text(pos, anchor, s, FontId::proportional(size), color)
+    p.text(pos, anchor, set(s), face(s, size), color)
+}
+
+fn shouted(s: &str) -> bool {
+    s.chars().filter(|c| c.is_alphabetic()).count() > 1 && !s.chars().any(|c| c.is_lowercase())
+}
+/// The words as they are set: a capitals line becomes small capitals.
+fn set(s: &str) -> String {
+    if shouted(s) { pl::sc(s) } else { s.to_string() }
+}
+fn face(s: &str, size: f32) -> FontId {
+    if shouted(s) { pl::caps(size * 1.05) } else { FontId::proportional(size) }
 }
 
 /// Wrapped text inside a width; returns the height used.
 pub fn wrap(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
-    let galley = p.layout(s.to_string(), FontId::proportional(size), color, width);
+    let galley = p.layout(set(s), face(s, size), color, width);
     let h = galley.size().y;
     p.galley(pos, galley, color);
     h
 }
 
 fn panel(p: &Painter, r: Rect, edge: Color32, u: f32) {
-    p.rect_filled(r, 2.0 * u, PANEL);
-    p.rect_stroke(r, 2.0 * u, Stroke::new(2.0 * u, edge));
+    pl::plate(p, r, a(edge, 0.75 * edge.a() as f32 / 255.0), 0.9, u);
 }
 
 fn diamond(p: &Painter, c: Pos2, r: f32, fill: Color32, stroke: Option<Color32>) {
@@ -122,12 +121,8 @@ fn card_color(r: CardRarity) -> Color32 {
     }
 }
 
-fn bar(p: &Painter, r: Rect, k: f32, fill: Color32, back: Color32) {
-    p.rect_filled(r, 1.0, back);
-    let mut f = r;
-    f.set_width(r.width() * k.clamp(0.0, 1.0));
-    p.rect_filled(f, 1.0, fill);
-    p.rect_stroke(r, 1.0, Stroke::new(1.0, a(PAPER, 0.5)));
+fn bar(p: &Painter, r: Rect, k: f32, fill: Color32, _back: Color32) {
+    pl::gauge(p, r, k, fill, (r.height() / 8.0).clamp(0.6, 2.0));
 }
 
 // ------------------------------------------------------------------ HUD
@@ -165,9 +160,8 @@ pub fn draw_stage_card(p: &Painter, m: &Metrics, c: &crate::flow::StageCard, ink
     let band = Rect::from_center_size(mid, Vec2::new(m.w, 120.0 * u));
     p.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(4, 3, 14, (110.0 * k) as u8));
     moon(p, Pos2::new(mid.x, mid.y - 34.0 * u), 12.0 * u, crate::sleep::moon(c.stage), a(Color32::from_rgb(220, 224, 255), k));
-    let spaced: String = c.stage.name().chars().flat_map(|ch| [ch, ' ']).collect();
-    text(p, Pos2::new(mid.x, mid.y - 12.0 * u), Align2::CENTER_TOP, spaced.trim_end(), 34.0 * u, a(Color32::from_rgb(236, 232, 245), k));
-    text(p, Pos2::new(mid.x, mid.y + 30.0 * u), Align2::CENTER_TOP, c.stage.line(), 18.0 * u, a(ink, 0.85 * k));
+    p.text(Pos2::new(mid.x, mid.y - 12.0 * u), Align2::CENTER_TOP, &pl::spaced(&pl::sc(c.stage.name()), 3), pl::caps(34.0 * u), a(PAPER, k));
+    p.text(Pos2::new(mid.x, mid.y + 30.0 * u), Align2::CENTER_TOP, c.stage.line(), pl::italic(20.0 * u), a(ink, 0.85 * k));
 }
 
 /// The basement's quiet HUD: where you are, what you can touch, where to go next.
@@ -181,17 +175,17 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     text(p, Pos2::new(cx, 30.0 * u), Align2::CENTER_CENTER, &b.place_name(), 18.0 * u, a(ink, 0.8 * k));
     text(p, Pos2::new(20.0 * u, 26.0 * u), Align2::LEFT_CENTER, &format!("{} of 12 rooms", b.plan.own.len()), 15.0 * u, a(ink, 0.6));
     if let Some((line, _)) = b.next_step() {
-        let galley = p.layout_no_wrap(line, FontId::proportional(16.0 * u), a(PAPER, 0.95 * k));
+        let galley = p.layout_no_wrap(line, pl::italic(18.0 * u), a(PAPER, 0.95 * k));
         let sz = galley.size();
         let r = Rect::from_center_size(Pos2::new(cx, 62.0 * u), sz + Vec2::new(30.0 * u, 8.0 * u));
-        p.rect_filled(r, r.height() * 0.5, a(Color32::from_rgb(18, 10, 8), 0.5 * k));
-        diamond(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(GOLD, k * (0.7 + 0.3 * (t * 3.0).sin())), None);
+        pl::strip(p, r, GOLD, k, u);
+        pl::lozenge(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(GOLD, k * (0.7 + 0.3 * (t * 3.0).sin())));
         p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
     }
     if f.box_near {
         let pw = 460.0 * u;
         let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
-        p.rect_filled(r, 10.0 * u, a(Color32::from_rgb(18, 10, 8), 0.7));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.7));
         let now = f.music_box.map_or("silent".to_string(), |t| t.spec().name.to_lowercase());
         text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &format!("a music box  ·  {now}"), 19.0 * u, a(PAPER, 0.95));
         text(p, Pos2::new(cx, r.top() + 48.0 * u), Align2::CENTER_CENTER, "[T] wind it: the songs of the dreams you have been to", 15.0 * u, a(GOLD, 0.9));
@@ -199,7 +193,7 @@ fn draw_basement_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     if let Some(pin) = &f.base_hint {
         let pw = 460.0 * u;
         let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 150.0 * u), Vec2::new(pw, 70.0 * u));
-        p.rect_filled(r, 10.0 * u, a(Color32::from_rgb(18, 10, 8), 0.7));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.7));
         text(p, Pos2::new(cx, r.top() + 22.0 * u), Align2::CENTER_CENTER, &pin.label, 19.0 * u, a(PAPER, 0.95));
         let verb = match pin.kind {
             crate::basement::PinKind::Shadow => "[T] speak",
@@ -222,37 +216,43 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let spec = sim.dream.theme.spec();
     // Top-left, one small cluster: lucidity, depth, shard diamonds.
     let mut cx = crate::moments::draw_lucid_meter(p, m, sim, t);
-    let r = text(p, Pos2::new(cx, 26.0 * u), Align2::LEFT_CENTER, &format!("D{}", run.depth), 20.0 * u, a(ink, 0.9));
+    // The depth as the journal numbers its nights: small roman numerals.
+    let r = p.text(Pos2::new(cx, 26.0 * u), Align2::LEFT_CENTER, &format!("{}.", pl::roman_numeral(run.depth as u32)), pl::italic(21.0 * u), a(ink, 0.95));
     cx = r.right() + 12.0 * u;
     for i in 0..run.need {
         let have = i < run.shards;
-        diamond(p, Pos2::new(cx + i as f32 * 12.0 * u, 26.0 * u), 5.0 * u, if have { CYAN } else { a(CYAN, 0.15) }, Some(a(CYAN, 0.6)));
+        let c = Pos2::new(cx + i as f32 * 12.0 * u, 26.0 * u);
+        if have {
+            pl::lozenge(p, c, 5.5 * u, CYAN);
+        } else {
+            pl::lozenge_open(p, c, 5.5 * u, a(CYAN, 0.6), u);
+        }
     }
     // The stage of tonight's sleep, as a small moon.
     {
         let st = sim.sleep_stage();
         let mc = Pos2::new(cx + run.need as f32 * 12.0 * u + 14.0 * u, 26.0 * u);
         moon(p, mc, 6.5 * u, crate::sleep::moon(st), a(ink, 0.8));
-        let r = text(p, Pos2::new(mc.x + 12.0 * u, mc.y), Align2::LEFT_CENTER, st.name(), 11.0 * u, a(ink, 0.45));
+        let r = p.text(Pos2::new(mc.x + 12.0 * u, mc.y), Align2::LEFT_CENTER, &pl::sc(st.name()), pl::caps(14.0 * u), a(ink, 0.6));
         cx = r.right() + 18.0 * u;
     }
     if sim.p.ward {
-        text(p, Pos2::new(20.0 * u, 56.0 * u), Align2::LEFT_TOP, "WARDED", 14.0 * u, GOLD);
+        p.text(Pos2::new(20.0 * u, 56.0 * u), Align2::LEFT_TOP, "Warded", pl::caps(15.0 * u), GOLD);
     }
     if sim.p.float_t > 0.0 {
-        text(p, Pos2::new(20.0 * u, if sim.p.ward { 70.0 } else { 56.0 } * u), Align2::LEFT_TOP, "FLOATING", 14.0 * u, CYAN);
+        p.text(Pos2::new(20.0 * u, if sim.p.ward { 72.0 } else { 56.0 } * u), Align2::LEFT_TOP, "Floating", pl::caps(15.0 * u), CYAN);
     }
     // The route: where this dream sits in the act, and how long it holds.
     {
         let y = 26.0 * u;
         let mut x = cx;
         let (act, marks) = crate::route::act_strip(run.depth);
-        let r = text(p, Pos2::new(x, y), Align2::LEFT_CENTER, &format!("ACT {act}"), 12.0 * u, a(ink, 0.6));
+        let r = p.text(Pos2::new(x, y), Align2::LEFT_CENTER, &format!("Act {}", pl::roman_numeral(act as u32).to_uppercase()), pl::caps(14.0 * u), a(ink, 0.6));
         x = r.right() + 8.0 * u;
         for (done, here, nm) in marks {
             let c = Pos2::new(x, y);
             if nm {
-                diamond(p, c, 4.5 * u, if done || here { Color32::from_rgb(255, 90, 90) } else { a(Color32::from_rgb(255, 90, 90), 0.25) }, Some(a(Color32::from_rgb(255, 90, 90), 0.8)));
+                if done || here { pl::lozenge(p, c, 5.0 * u, RED) } else { pl::lozenge_open(p, c, 5.0 * u, a(RED, 0.8), u) }
             } else if here {
                 p.circle_filled(c, 4.0 * u, rgb(run.door.color()));
             } else {
@@ -266,14 +266,14 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         if sim.par > 0.0 && !sim.final_room && !sim.reached {
             let left = sim.par - sim.t;
             let fr = sim.fray();
-            let (label, col) = if fr > 0.0 { ("FRAYING".to_string(), Color32::from_rgb(255, 120, 110)) } else { (format!("holds {}:{:02}", (left as i32) / 60, (left as i32) % 60), a(ink, 0.55)) };
-            text(p, Pos2::new(x + 6.0 * u, y), Align2::LEFT_CENTER, &label, 12.0 * u, col);
+            let (label, col) = if fr > 0.0 { ("fraying".to_string(), RUBRIC) } else { (format!("holds {}:{:02}", (left as i32) / 60, (left as i32) % 60), a(ink, 0.6)) };
+            p.text(Pos2::new(x + 6.0 * u, y), Align2::LEFT_CENTER, &label, pl::italic(15.0 * u), col);
         }
     }
     // Behind a menu (a pick, the pause, a note) only that strip and the dust stay:
     // markers, door panels and banners would print through the menu.
     if f.screen != Screen::Playing {
-        text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 15.0 * u, a(ink, 0.8));
+        text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 18.0 * u, a(GOLD, 0.9));
         return;
     }
     {
@@ -329,17 +329,17 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let rows = objective_rows(sim, ink);
         let h = rows.len() as f32 * 19.0 * u + 14.0 * u;
         let r = Rect::from_min_size(Pos2::new(centre_x - 250.0 * u, 58.0 * u), Vec2::new(500.0 * u, h));
-        p.rect_filled(r, 8.0 * u, a(Color32::from_rgb(8, 6, 18), 0.7));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.7));
         for (i, (s, c)) in rows.iter().enumerate() {
             text(p, Pos2::new(centre_x, r.top() + 7.0 * u + i as f32 * 19.0 * u), Align2::CENTER_TOP, s, 15.0 * u, *c);
         }
     } else if let Some((line, _)) = &tgt {
         let k = (f.dream_clock / 0.6).clamp(0.0, 1.0);
-        let galley = p.layout_no_wrap(line.clone(), FontId::proportional(16.0 * u), a(PAPER, 0.95 * k));
+        let galley = p.layout_no_wrap(line.clone(), pl::italic(18.0 * u), a(PAPER, 0.95 * k));
         let sz = galley.size();
         let r = Rect::from_center_size(Pos2::new(centre_x, 76.0 * u), sz + Vec2::new(30.0 * u, 8.0 * u));
-        p.rect_filled(r, r.height() * 0.5, a(Color32::from_rgb(8, 6, 18), 0.5 * k));
-        diamond(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(CYAN, k * (0.7 + 0.3 * (t * 4.0).sin())), None);
+        pl::strip(p, r, RUBRIC, k, u);
+        pl::lozenge(p, Pos2::new(r.left() + 13.0 * u, r.center().y), 4.0 * u, a(RUBRIC, k * (0.7 + 0.3 * (t * 4.0).sin())));
         p.galley(Pos2::new(r.left() + 22.0 * u, r.center().y - sz.y * 0.5), galley, a(PAPER, 0.95 * k));
     }
     if intro > 0.02 && !f.show_list {
@@ -354,7 +354,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let pw = 640.0 * u;
         let r = Rect::from_min_size(Pos2::new((m.w - pw) * 0.5, m.h - 300.0 * u), Vec2::new(pw, 112.0 * u));
         panel(p, r, a(rgb(sim.look_spec().accent), 0.8), u);
-        text(p, r.min + Vec2::new(18.0 * u, 12.0 * u), Align2::LEFT_TOP, n.kind.name(), 16.0 * u, rgb(sim.look_spec().accent));
+        p.text(r.min + Vec2::new(18.0 * u, 12.0 * u), Align2::LEFT_TOP, &pl::spaced(&pl::sc(n.kind.name()), 1), pl::caps(17.0 * u), rgb(sim.look_spec().accent));
         let line = tk.lines.get(tk.line).map(|s| s.as_str()).unwrap_or("");
         wrap(p, r.min + Vec2::new(18.0 * u, 38.0 * u), pw - 36.0 * u, line, 19.0 * u, ink);
         let more = if tk.line + 1 < tk.lines.len() { "T  next" } else { "T  farewell" };
@@ -383,8 +383,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let size = e.theme.size_at(run.depth + 1, run.dream_seed().wrapping_add(1));
             let col = crate::scene::exit_color(sim, i);
             let r = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 262.0 * u), Vec2::new(560.0 * u, 78.0 * u));
-            p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.8));
-            p.rect_stroke(r, 4.0, Stroke::new(2.0 * u, rgb(col)));
+            pl::plate(p, r, a(rgb(col), 0.85), 0.85, u);
             text(p, r.center_top() + Vec2::new(0.0, 4.0 * u), Align2::CENTER_TOP, &format!("{}: {}", e.door.name(), e.theme.spec().name.to_uppercase()), 22.0 * u, rgb(col));
             text(p, r.center() + Vec2::new(0.0, 2.0 * u), Align2::CENTER_CENTER, e.door.line(), 17.0 * u, a(rgb(col), 0.85));
             let seen = f.save.booklet.seen_dream(e.theme).is_some();
@@ -408,7 +407,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     if let Some((i, k)) = sim.listen {
         let c = Pos2::new(m.w * 0.5, m.h * 0.70);
         let rad = 24.0 * u;
-        p.circle_filled(c, rad + 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.55));
+        p.circle_filled(c, rad + 6.0 * u, a(crate::plate::NIGHT, 0.55));
         p.circle_stroke(c, rad, Stroke::new(3.0 * u, a(PAPER, 0.2)));
         let n = 48;
         let upto = (k * n as f32) as usize;
@@ -425,7 +424,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let sz = galley.size();
         if show > 0.0 {
             let top = c.y + rad + 18.0 * u;
-            p.rect_filled(Rect::from_min_size(Pos2::new(c.x - sz.x * 0.5 - 18.0 * u, top - 6.0 * u), sz + Vec2::new(36.0 * u, 12.0 * u)), 6.0 * u, a(Color32::from_rgb(8, 6, 18), 0.62 * show));
+            p.rect_filled(Rect::from_min_size(Pos2::new(c.x - sz.x * 0.5 - 18.0 * u, top - 6.0 * u), sz + Vec2::new(36.0 * u, 12.0 * u)), 0.0, a(crate::plate::NIGHT, 0.62 * show));
             p.galley(Pos2::new(c.x - sz.x * 0.5, top), galley, a(PAPER, show));
         }
     } else if sim.foes.iter().any(|fo| !fo.dead && fo.calm > 0.0 && fo.calm < 1.0) {
@@ -437,7 +436,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         // The tutorial's step stays up until it is done.
         let line = crate::tutorial::prompt(tut.step, sim.mods.abilities.iter().any(|a| a.is_some()));
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
-        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, PAPER);
     } else if let Some((line, left)) = f.eye_hint.as_ref() {
         let k = (*left / 0.8).clamp(0.0, 1.0).min(((9.0 - *left) / 0.5).clamp(0.0, 1.0));
@@ -445,13 +444,13 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let galley = p.layout(line.clone(), FontId::proportional(20.0 * u), a(PAPER, k), w);
         let sz = galley.size();
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), sz + Vec2::new(40.0 * u, 18.0 * u));
-        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82 * k));
         p.galley(r.min + Vec2::new(20.0 * u, 9.0 * u), galley, a(PAPER, k));
     } else if f.dream_clock < 6.0 && f.save.settings.hints && run.depth <= 4 {
         let line = EYE_LINES[((sim.dream.seed >> 3) % 6) as usize];
         let k = ((6.0 - f.dream_clock) / 1.0).clamp(0.0, 1.0).min((f.dream_clock / 0.5).clamp(0.0, 1.0));
         let r = Rect::from_center_size(Pos2::new(m.w * 0.5, hint_y), Vec2::new((line.len() as f32 * 11.5 + 40.0) * u, 34.0 * u));
-        p.rect_filled(r, 4.0, a(Color32::from_rgb(10, 8, 24), 0.82 * k));
+        p.rect_filled(r, 0.0, a(crate::plate::NIGHT, 0.82 * k));
         text(p, r.center() - Vec2::new(0.0, 10.0 * u), Align2::CENTER_TOP, line, 20.0 * u, a(PAPER, k));
     }
     if let Some(c) = &f.stage_card {
@@ -487,21 +486,21 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let chip_h = 26.0 * u;
     let chip_y = m.h - 20.0 * u - chip_h;
     let mut cx = 20.0 * u;
+    // Each is a keycap and a small-capital word; a cooling ability draws a gauge under its word.
     let mut chip = |label: &str, key: &str, cd_k: f32, cd_txt: Option<String>, ready_col: Color32| {
-        let w = (label.len() as f32 * 7.6 + key.len() as f32 * 7.0 + 22.0) * u;
-        let r = Rect::from_min_size(Pos2::new(cx, chip_y), Vec2::new(w, chip_h));
-        p.rect_filled(r, chip_h * 0.5, a(Color32::from_rgb(8, 6, 18), 0.5));
+        let mid = chip_y + chip_h * 0.5;
+        let kr = pl::keycap(p, Pos2::new(cx, mid), key, 11.0 * u, a(PAPER, if cd_k > 0.0 { 0.45 } else { 0.85 }), u);
+        let lr = p.text(Pos2::new(kr.right() + 7.0 * u, mid), Align2::LEFT_CENTER, &pl::sc(label), pl::caps(17.0 * u), a(ink, if cd_k > 0.0 { 0.45 } else { 0.95 }));
+        let mut right = lr.right();
         if cd_k > 0.0 {
-            p.rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * cd_k, r.height())), chip_h * 0.5, a(Color32::BLACK, 0.4));
-        } else {
-            p.rect_stroke(r, chip_h * 0.5, Stroke::new(1.2 * u, a(ready_col, 0.7)));
+            let g = Rect::from_min_size(Pos2::new(lr.left(), lr.bottom() + 1.0 * u), Vec2::new(lr.width(), 2.0 * u));
+            p.rect_filled(g, 0.0, a(PAPER, 0.15));
+            p.rect_filled(Rect::from_min_size(g.min, Vec2::new(g.width() * (1.0 - cd_k), g.height())), 0.0, a(ready_col, 0.9));
         }
-        text(p, Pos2::new(r.left() + 9.0 * u, r.center().y), Align2::LEFT_CENTER, key, 12.0 * u, a(DIM, 0.95));
-        text(p, Pos2::new(r.left() + (14.0 + key.len() as f32 * 7.0) * u, r.center().y), Align2::LEFT_CENTER, label, 14.0 * u, a(ink, if cd_k > 0.0 { 0.55 } else { 1.0 }));
         if let Some(c) = cd_txt {
-            text(p, Pos2::new(r.right() - 8.0 * u, r.center().y), Align2::RIGHT_CENTER, &c, 13.0 * u, PAPER);
+            right = p.text(Pos2::new(right + 6.0 * u, mid), Align2::LEFT_CENTER, &c, pl::italic(15.0 * u), a(PAPER, 0.7)).right();
         }
-        cx = r.right() + 6.0 * u;
+        cx = right + 18.0 * u;
     };
     for (i, ab) in sim.mods.abilities.iter().enumerate().take(slots) {
         let Some(ab) = ab else { continue };
@@ -537,7 +536,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         }
     }
     // Dust, small, top right.
-    text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 15.0 * u, a(ink, 0.8));
+    text(p, Pos2::new(m.w - 20.0 * u, 26.0 * u), Align2::RIGHT_CENTER, &format!("{} dust", f.save.booklet.dust + run.dust_bonus), 18.0 * u, a(GOLD, 0.9));
     // Where your eyes are pointed: a small soft dot, so you know what you face when you
     // listen to a fear or strike.
     {
@@ -545,45 +544,32 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         p.circle_filled(c, 3.2 * u, a(Color32::BLACK, 0.35));
         p.circle_filled(c, 2.0 * u, a(PAPER, 0.7));
     }
-    // The first game's objective arrow: a rainbow pixel chevron (white-gold once the
-    // shard is yours) circling the middle of your view toward the next thing to do
-    // (pointing up means straight ahead), with a dotted trail and how far it is.
+    // The way to the next thing to do, and how far it is.
     if let Some((dir, dist)) = goal_dir(sim) {
         // Not over a conversation: you are looking at who you speak with.
         if dist > 6.0 && sim.talk.is_none() {
-            use crate::eye::{arrow_cells, hue, snap8};
-            let px = (4.0 * u).round().max(2.0);
-            let fs = snap8(dir);
-            let fv = Vec2::new(fs[0], fs[1]);
-            let bob = ((t * 5.0).sin() * 1.5).round() * px;
-            // It circles the middle of your view, so "up" reads as "straight ahead".
-            let centre = Pos2::new(m.w * 0.5, m.h * 0.5);
-            let raw = centre + Vec2::new(dir[0], dir[1] * 0.7) * (m.h * 0.22) + fv * bob;
-            let at = Pos2::new((raw.x / px).round() * px, (raw.y / px).round() * px);
-            let cell = |o: Pos2, x: i32, y: i32, col: Color32| {
-                p.rect_filled(Rect::from_min_size(Pos2::new(o.x + x as f32 * px - px * 0.5, o.y + y as f32 * px - px * 0.5), Vec2::splat(px)), 0.0, col);
-            };
-            let rgb8 = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-            let cells = arrow_cells(dir);
-            for &(x, y) in &cells {
-                cell(at + Vec2::splat(px), x, y, Color32::from_rgba_unmultiplied(0, 0, 0, 140));
-            }
-            for k in 1..=3 {
-                if ((t * 8.0) as i32 + k) % 2 == 0 {
-                    let back = at - fv * (px * (6.0 + 3.0 * k as f32));
-                    cell(back, 0, 0, a(rgb8(hue(t * 0.5 + 0.1 * k as f32)), 0.8 - 0.2 * k as f32));
-                }
-            }
+            // An engraved pointer circling the middle of your view ("up" is straight ahead):
+            // a slim rubric blade with a bone edge, and the distance in italic beneath.
             let lucid = sim.shard_taken;
-            for &(x, y) in &cells {
-                let c = if lucid {
-                    if (x + y + (t * 6.0) as i32) % 3 == 0 { [255, 255, 255] } else { [255, 210, 80] }
-                } else {
-                    hue(t * 0.6 - (x as f32 * fs[0] + y as f32 * fs[1]) * 0.06)
-                };
-                cell(at, x, y, a(rgb8(c), 0.95));
+            let col = if lucid { GOLD } else { RUBRIC };
+            let d = Vec2::new(dir[0], dir[1] * 0.7).normalized();
+            let bob = (t * 2.4).sin() * 3.0 * u;
+            let centre = Pos2::new(m.w * 0.5, m.h * 0.5);
+            let at = centre + Vec2::new(dir[0], dir[1] * 0.7) * (m.h * 0.22) + d * bob;
+            let side = Vec2::new(-d.y, d.x);
+            let tip = at + d * 13.0 * u;
+            let back = at - d * 9.0 * u;
+            let blade = vec![tip, at + side * 6.0 * u - d * 4.0 * u, back, at - side * 6.0 * u - d * 4.0 * u];
+            p.add(Shape::convex_polygon(blade.clone(), a(pl::NIGHT, 0.55), Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![tip, at + side * 6.0 * u - d * 4.0 * u, back], a(col, 0.95), Stroke::NONE));
+            p.add(Shape::closed_line(blade, Stroke::new(1.0 * u, a(PAPER, 0.9))));
+            // The engraver's tail: three short strokes behind it.
+            for k in 1..=3 {
+                let q = back - d * (4.0 + 4.0 * k as f32) * u;
+                let w = (4.0 - k as f32) * 1.2 * u;
+                p.line_segment([q - side * w, q + side * w], Stroke::new(1.0 * u, a(PAPER, 0.6 - 0.15 * k as f32)));
             }
-            text(p, at + Vec2::new(0.0, 8.0 * px), Align2::CENTER_TOP, &format!("{dist:.0}m"), 14.0 * u, a(ink, 0.8));
+            p.text(at + Vec2::new(0.0, 22.0 * u), Align2::CENTER_TOP, &format!("{dist:.0} m"), pl::italic(15.0 * u), a(ink, 0.85));
         }
     }
     if f.screen == Screen::Playing && !f.show_list { toasts(p, m, f); }
@@ -605,26 +591,25 @@ pub fn toasts(p: &Painter, m: &Metrics, f: &Flow) {
     let mut y = m.h * 0.2;
     for t in f.toasts.iter().rev().take(2) {
         let k = ((t.total - t.left) / 0.2).min(1.0).min(t.left / 0.25).clamp(0.0, 1.0);
-        let big = 22.0 * u;
-        // A soft dark pill behind it, so a toast reads over a bright burst or a pale floor.
-        let head = p.layout_no_wrap(t.text.clone(), FontId::proportional(big), a(PAPER, k));
-        let sub = (!t.sub.is_empty()).then(|| p.layout(t.sub.clone(), FontId::proportional(15.0 * u), a(GOLD, k * 0.9), m.w * 0.5));
+        // A headline in roman, the line under it in italic gold, on a strip of ink with a rule.
+        let head = p.layout_no_wrap(t.text.clone(), pl::roman(25.0 * u), a(PAPER, k));
+        let sub = (!t.sub.is_empty()).then(|| p.layout(t.sub.clone(), pl::italic(17.0 * u), a(GOLD, k * 0.9), m.w * 0.5));
         let w = head.size().x.max(sub.as_ref().map_or(0.0, |g| g.size().x));
         let h = head.size().y + sub.as_ref().map_or(0.0, |g| g.size().y);
-        let back = Rect::from_center_size(Pos2::new(m.w * 0.5, y + h * 0.5), Vec2::new(w + 36.0 * u, h + 10.0 * u));
-        p.rect_filled(back, 8.0 * u, a(Color32::from_rgb(8, 6, 18), 0.42 * k));
+        let back = Rect::from_center_size(Pos2::new(m.w * 0.5, y + h * 0.5), Vec2::new(w + 48.0 * u, h + 12.0 * u));
+        pl::strip(p, back, GOLD, k * 0.8, u);
         let hs = head.size();
         p.galley(Pos2::new(m.w * 0.5 - hs.x * 0.5, y), head, a(PAPER, k));
         if let Some(g) = sub {
             let gs = g.size();
             p.galley(Pos2::new(m.w * 0.5 - gs.x * 0.5, y + hs.y), g, a(GOLD, k * 0.9));
         }
-        y += h + 14.0 * u;
+        y += h + 18.0 * u;
     }
 }
 
 fn wrap_center(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
-    let galley = p.layout(s.to_string(), FontId::proportional(size), color, width);
+    let galley = p.layout(set(s), face(s, size), color, width);
     let sz = galley.size();
     p.galley(Pos2::new(pos.x - sz.x * 0.5, pos.y), galley, color);
     sz.y
@@ -638,22 +623,32 @@ pub struct Row {
     pub enabled: bool,
 }
 
+/// A menu, set like a table of contents: small-capital labels, a dotted leader, the value in
+/// italic at the right. The chosen row turns rubric red with a lozenge in the margin.
 fn rows(p: &Painter, origin: Pos2, width: f32, rows: &[Row], cursor: usize, size: f32, color: Color32, t: f32) {
     let line = size * 1.35;
+    let u = (size / 22.0).clamp(0.6, 2.0);
+    // Dark ink means a light page (the wake door): unselected rows stay dark too.
+    let on_light = (color.r() as u32 + color.g() as u32 + color.b() as u32) < 250;
+    let pick = if on_light { Color32::from_rgb(170, 40, 30) } else { RUBRIC };
     for (i, r) in rows.iter().enumerate() {
         let y = origin.y + i as f32 * line;
         let sel = i == cursor;
+        let rest = if on_light { a(color, 0.7) } else { a(PAPER, 0.88) };
+        let c = if !r.enabled { a(if on_light { color } else { DIM }, 0.45) } else if sel { pick } else { rest };
+        let mid = y + line * 0.45;
         if sel {
-            p.rect_filled(Rect::from_min_size(Pos2::new(origin.x - 14.0, y - 2.0), Vec2::new(width + 28.0, line)), 2.0, a(color, 0.12 + 0.04 * (t * 6.0).sin()));
-            text(p, Pos2::new(origin.x - 6.0, y), Align2::RIGHT_TOP, ">", size, color);
+            let breathe = 0.75 + 0.25 * (t * 3.0).sin();
+            pl::lozenge(p, Pos2::new(origin.x - 12.0 * u, mid), 4.5 * u, a(pick, breathe));
         }
-        // Dark ink means a light page (the wake door): unselected rows stay dark too.
-        let on_light = (color.r() as u32 + color.g() as u32 + color.b() as u32) < 250;
-        let rest = if on_light { a(color, 0.62) } else { a(PAPER, 0.85) };
-        let c = if !r.enabled { a(DIM, 0.5) } else if sel { color } else { rest };
-        text(p, Pos2::new(origin.x + 4.0, y), Align2::LEFT_TOP, &r.label, size, c);
+        let lr = p.text(Pos2::new(origin.x + if sel { 6.0 * u } else { 0.0 }, mid), Align2::LEFT_CENTER, &pl::sc(&r.label), pl::caps(size), c);
         if !r.value.is_empty() {
-            text(p, Pos2::new(origin.x + width, y), Align2::RIGHT_TOP, &r.value, size, if sel { color } else if on_light { a(color, 0.55) } else { a(PAPER, 0.72) });
+            let value = r.value.replace("< ", "\u{2039} ").replace(" >", " \u{203a}");
+            let vr = p.text(Pos2::new(origin.x + width, mid), Align2::RIGHT_CENTER, &value, pl::italic(size * 0.95), if sel { pick } else if on_light { a(color, 0.6) } else { a(PAPER, 0.7) });
+            pl::leader(p, lr.right() + 6.0 * u, vr.left() - 6.0 * u, lr.bottom() - size * 0.2, a(if sel { pick } else if on_light { color } else { DIM }, if sel { 0.8 } else { 0.45 }), u);
+        }
+        if sel {
+            pl::hairline(p, Pos2::new(lr.left(), lr.bottom() + 1.0 * u), Pos2::new(lr.right(), lr.bottom() + 1.0 * u), a(pick, 0.6), u);
         }
     }
 }
@@ -662,12 +657,12 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     let b = &f.save.booklet;
     let mut v = vec![];
     v.push(Row { label: "CONTINUE".into(), value: f.save.run.as_ref().map(|s| format!("depth {}", s.run.depth)).unwrap_or_default(), enabled: f.can_continue() });
-    v.push(Row { label: "NEW RUN".into(), value: format!("< {} >", if f.title_long { "LONG: 6 shards" } else { "SHORT: 3 shards" }), enabled: true });
-    v.push(Row { label: "ASCENSION".into(), value: format!("< {} {} >", f.title_asc, ASCENSION_NAMES[f.title_asc.min(10) as usize]), enabled: b.ascension_unlocked > 0 });
+    v.push(Row { label: "NEW RUN".into(), value: format!("< {} >", if f.title_long { "long, 6 shards" } else { "short, 3 shards" }), enabled: true });
+    v.push(Row { label: "ASCENSION".into(), value: format!("< {} {} >", f.title_asc, ASCENSION_NAMES[f.title_asc.min(10) as usize].to_lowercase()), enabled: b.ascension_unlocked > 0 });
     let done = b.daily_best.get(&f.date).copied();
     v.push(Row { label: "TODAY'S DREAM".into(), value: done.map(|d| format!("best {d}")).unwrap_or_else(|| f.date.clone()), enabled: true });
     let deck_n = f.deck_card_ids().len();
-    v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< ON: {deck_n} cards >") } else { "< OFF >".into() }, enabled: !b.cards.is_empty() });
+    v.push(Row { label: "DECK".into(), value: if f.save.deck_on { format!("< on, {deck_n} cards >") } else { "< off >".into() }, enabled: !b.cards.is_empty() });
     let fm = b.form;
     v.push(Row { label: "FORM".into(), value: format!("< {} >", fm.label()), enabled: b.codex_open() });
     let l = &f.save.lore;
@@ -690,121 +685,70 @@ pub fn title_rows(f: &Flow) -> Vec<Row> {
     v
 }
 
-/// The eye of the first game, exactly: its pixel cells (see `eye.rs`), breathing and
-/// blinking, looking along `gaze` (screen x right, y down), round-pupilled and ringed
-/// by a flickering rainbow sunburst once `lucid`.
+/// The watching eye, engraved: it breathes and blinks, looks along `gaze` (screen x right,
+/// y down) and wears a ring of gold rays once `lucid`. `px` is its old pixel size: the scale.
 pub fn pixel_eye(p: &Painter, c: Pos2, px: f32, t: f32, gaze: Option<[f32; 2]>, lucid: bool, ink: Color32) {
-    use crate::eye::{blink, eye_pixels, hue, EyePx};
-    let open = (1.0 + 0.05 * (t * 1.7).sin()).min(1.0) * blink(t);
-    let cells = eye_pixels(open, gaze, lucid);
-    let iris = if lucid { hue(t * 0.15) } else { hue(0.75) };
-    let o = Pos2::new(c.x.round(), c.y.round());
-    let cell = |x: i32, y: i32, dy: f32, col: Color32| {
-        let at = Pos2::new(o.x + x as f32 * px - px * 0.5, o.y + y as f32 * px - px * 0.5 + dy);
-        p.rect_filled(Rect::from_min_size(at, Vec2::splat(px)), 0.0, col);
-    };
-    let rgb8 = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-    // Pixel drop shadow, one cell down.
-    for &(x, y, k) in &cells {
-        if k != EyePx::Lash {
-            cell(x, y, px, Color32::from_rgba_unmultiplied(0, 0, 0, 115));
-        }
-    }
-    let rim = [iris[0] / 2, iris[1] / 2, iris[2] / 2];
-    for &(x, y, k) in &cells {
-        let col = match k {
-            EyePx::Lid => a(ink, 0.95),
-            EyePx::Lash => a(ink, 0.75),
-            EyePx::Sclera => Color32::from_rgba_unmultiplied(30, 18, 52, 235),
-            EyePx::Iris => rgb8(iris),
-            EyePx::IrisRim => rgb8(rim),
-            EyePx::Pupil => Color32::from_rgb(6, 0, 12),
-            EyePx::Glint => Color32::from_rgba_unmultiplied(255, 255, 255, 242),
-        };
-        cell(x, y, 0.0, col);
-    }
-    if lucid {
-        // Pixel sunburst: 8 flickering rays.
-        for i in 0..8 {
-            let ang = std::f32::consts::TAU * i as f32 / 8.0 + std::f32::consts::PI / 8.0;
-            for k in 0..3 {
-                if ((t * 6.0) as i32 + i + k) % 3 == 0 {
-                    continue;
-                }
-                let rad = 15.0 + k as f32 * 1.5;
-                cell((ang.cos() * rad).round() as i32, (ang.sin() * rad * 0.62).round() as i32, 0.0, a(rgb8(hue(t * 0.2 + i as f32 / 8.0)), 0.85));
-            }
-        }
+    let open = ((1.0 + 0.05 * (t * 1.7).sin()).min(1.0) * crate::eye::blink(t)).clamp(0.0, 1.0);
+    let iris = if lucid { GOLD } else { Color32::from_rgb(120, 104, 170) };
+    let u = px / 3.0;
+    pl::engraved_eye(p, c, px * 7.5, open, gaze.unwrap_or([0.0, 0.0]), iris, a(ink, 0.92), lucid, t, u);
+}
+
+/// A sparse field of printer's stars: small four-point crosses that only twinkle.
+fn star_field(p: &Painter, m: &Metrics, t: f32) {
+    for i in 0..70u32 {
+        let h = i.wrapping_mul(2654435761);
+        let x = (h & 0xffff) as f32 / 65535.0 * m.w;
+        let y = ((h >> 16) & 0xffff) as f32 / 65535.0 * m.h;
+        let tw = 0.25 + 0.75 * ((t * 0.9 + i as f32 * 1.7).sin() * 0.5 + 0.5);
+        let s = (1.5 + (i % 3) as f32 * 1.2) * m.u;
+        let c = Pos2::new(x, y);
+        let col = a(PAPER, 0.35 * tw);
+        p.line_segment([c - Vec2::new(s, 0.0), c + Vec2::new(s, 0.0)], Stroke::new(0.8 * m.u, col));
+        p.line_segment([c - Vec2::new(0.0, s), c + Vec2::new(0.0, s)], Stroke::new(0.8 * m.u, col));
     }
 }
 
-fn star_field(p: &Painter, m: &Metrics, t: f32) {
-    let pal = [Color32::from_rgb(255, 200, 80), Color32::from_rgb(60, 220, 160), Color32::from_rgb(90, 140, 255), Color32::from_rgb(255, 90, 110), Color32::from_rgb(180, 120, 255)];
-    for i in 0..110u32 {
-        let h = i.wrapping_mul(2654435761);
-        let x = (h & 0xffff) as f32 / 65535.0 * m.w;
-        let y0 = ((h >> 16) & 0xffff) as f32 / 65535.0 * m.h;
-        let y = (y0 + t * (4.0 + (i % 7) as f32 * 2.0) * m.u).rem_euclid(m.h);
-        let tw = 0.35 + 0.65 * ((t * 1.3 + i as f32).sin() * 0.5 + 0.5);
-        let s = (1.5 + (i % 3) as f32) * m.u;
-        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(s)), 0.0, a(pal[i as usize % pal.len()], 0.7 * tw));
+/// Key hints set as a line of keycaps and words: [("ENTER", "select"), ...], centred on `c`.
+pub fn key_hints(p: &Painter, c: Pos2, hints: &[(&str, &str)], size: f32, col: Color32, u: f32) {
+    let gap = 18.0 * u;
+    let widths: Vec<f32> = hints
+        .iter()
+        .map(|(k, w)| p.layout_no_wrap(k.to_string(), pl::key(size * 0.78), col).size().x + 9.0 * u + 6.0 * u + p.layout_no_wrap(w.to_string(), pl::italic(size), col).size().x)
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + gap * (hints.len().saturating_sub(1)) as f32;
+    let mut x = c.x - total * 0.5;
+    for ((k, w), wd) in hints.iter().zip(widths) {
+        let r = pl::keycap(p, Pos2::new(x, c.y), k, size * 0.78, col, u);
+        p.text(Pos2::new(r.right() + 6.0 * u, c.y), Align2::LEFT_CENTER, *w, pl::italic(size), col);
+        x += wd + gap;
     }
 }
 
 pub fn draw_title(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
-    let ink = ink(f);
-    // The dark of the first game, with coloured stars sinking through it.
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(4, 2, 12), 0.9));
+    let cx = m.w * 0.5;
+    // The dream behind, printed dark: a night page.
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(pl::NIGHT, 0.74));
     star_field(p, m, t);
     let k = (f.screen_t / 1.2).clamp(0.0, 1.0);
-    // The title wobbles like it is underwater, with a cyan and a magenta ghost.
-    let word = "DREAMSCAPE";
-    let size = 92.0 * u;
-    let mut widths = vec![];
-    for ch in word.chars() {
-        widths.push(p.layout_no_wrap(ch.to_string(), FontId::monospace(size), Color32::WHITE).size().x + 2.0 * u);
-    }
-    let total: f32 = widths.iter().sum();
-    let mut x = m.w * 0.5 - total * 0.5;
-    for (i, ch) in word.chars().enumerate() {
-        let wob = (t * 1.6 + i as f32 * 0.5).sin() * 4.0 * u;
-        let s = ch.to_string();
-        text(p, Pos2::new(x - 3.0 * u, 52.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(60, 220, 255), 0.55 * k));
-        text(p, Pos2::new(x + 3.0 * u, 54.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(255, 60, 200), 0.45 * k));
-        text(p, Pos2::new(x, 52.0 * u + wob), Align2::LEFT_TOP, &s, size, a(Color32::from_rgb(244, 240, 255), k));
-        x += widths[i];
-    }
-    text(p, Pos2::new(m.w * 0.5, 158.0 * u), Align2::CENTER_TOP, "you are asleep. you know you are asleep. find a way out.", 24.0 * u, a(Color32::from_rgb(190, 180, 220), k));
-    pixel_eye(p, Pos2::new(m.w * 0.5, 218.0 * u), 6.0 * u, t, None, false, ink);
-    // The boxed menu.
+    // The title page.
+    let open = (crate::eye::blink(t) * (0.9 + 0.1 * (t * 1.3).sin())).clamp(0.0, 1.0);
+    pl::engraved_eye(p, Pos2::new(cx, 58.0 * u), 30.0 * u, open, [0.0, 0.0], Color32::from_rgb(120, 104, 170), a(PAPER, 0.9 * k), false, t, u);
+    p.text(Pos2::new(cx, 98.0 * u), Align2::CENTER_CENTER, &pl::spaced("A JOURNAL OF SLEEP", 2), pl::caps(14.0 * u), a(DIM, k));
+    p.text(Pos2::new(cx, 150.0 * u), Align2::CENTER_CENTER, "Dreamscape", pl::roman(86.0 * u), a(PAPER, k));
+    pl::rule(p, Pos2::new(cx, 202.0 * u), 150.0 * u, a(RUBRIC, 0.85 * k), u);
+    p.text(Pos2::new(cx, 226.0 * u), Align2::CENTER_CENTER, "You are asleep. You know you are asleep. Find a way out.", pl::italic(20.0 * u), a(PAPER, 0.78 * k));
+    // The contents.
     let r = title_rows(f);
-    let line = 21.0 * u;
-    let box_w = 440.0 * u;
-    let box_h = r.len() as f32 * line + 16.0 * u;
-    let top = 268.0 * u;
-    let boxr = Rect::from_min_size(Pos2::new(m.w * 0.5 - box_w * 0.5, top), Vec2::new(box_w, box_h));
-    p.rect_filled(boxr, 2.0, a(Color32::from_rgb(8, 4, 24), 0.92));
-    p.rect_stroke(boxr, 2.0, Stroke::new(2.0 * u, Color32::from_rgb(98, 82, 170)));
-    for (i, row) in r.iter().enumerate() {
-        let y = top + 8.0 * u + i as f32 * line;
-        let sel = i == f.cursor;
-        if sel {
-            p.rect_filled(Rect::from_min_size(Pos2::new(boxr.left() + 3.0 * u, y - 1.0 * u), Vec2::new(box_w - 6.0 * u, line)), 0.0, a(Color32::from_rgb(20, 60, 190), 0.55 + 0.1 * (t * 6.0).sin()));
-            text(p, Pos2::new(boxr.left() + 8.0 * u, y), Align2::LEFT_TOP, ">", 17.0 * u, Color32::from_rgb(90, 170, 255));
-        }
-        let col = if !row.enabled { a(DIM, 0.55) } else if sel { Color32::from_rgb(120, 190, 255) } else { a(PAPER, 0.9) };
-        text(p, Pos2::new(boxr.left() + 28.0 * u, y), Align2::LEFT_TOP, &row.label.to_lowercase(), 17.0 * u, col);
-        if !row.value.is_empty() {
-            text(p, Pos2::new(boxr.right() - 14.0 * u, y), Align2::RIGHT_TOP, &row.value.to_lowercase(), 17.0 * u, a(col, 0.85));
-        }
-    }
+    let w = 440.0 * u;
+    let size = (18.0 * u).min((m.h - 262.0 * u - 92.0 * u) / (r.len() as f32 * 1.35));
+    rows(p, Pos2::new(cx - w * 0.5, 262.0 * u), w, &r, f.cursor, size, PAPER, t);
+    // The foot of the page.
     let b = &f.save.booklet;
-    let foot = Rect::from_center_size(Pos2::new(m.w * 0.5, m.h - 34.0 * u), Vec2::new(480.0 * u, 30.0 * u));
-    p.rect_filled(foot, 2.0, a(Color32::BLACK, 0.7));
-    p.rect_stroke(foot, 2.0, Stroke::new(2.0 * u, Color32::from_rgb(210, 160, 60)));
-    text(p, foot.center() - Vec2::new(0.0, 9.0 * u), Align2::CENTER_TOP, &format!("{} dust   ·   {} cards   ·   deepest {}", b.dust, b.cards.len(), b.best_depth), 18.0 * u, GOLD);
-    text(p, Pos2::new(m.w * 0.5, m.h - 66.0 * u), Align2::CENTER_BOTTOM, "up/down choose   left/right change   ENTER select   F1 controls", 17.0 * u, a(DIM, 0.9));
+    key_hints(p, Pos2::new(cx, m.h - 56.0 * u), &[("\u{2191}\u{2193}", "choose"), ("\u{2190}\u{2192}", "change"), ("ENTER", "select"), ("F1", "controls")], 15.0 * u, a(DIM, 0.95), u);
+    pl::hairline(p, Pos2::new(cx - 220.0 * u, m.h - 38.0 * u), Pos2::new(cx + 220.0 * u, m.h - 38.0 * u), a(DIM, 0.4), u);
+    p.text(Pos2::new(cx, m.h - 22.0 * u), Align2::CENTER_CENTER, &format!("{} dust  \u{00b7}  {} cards  \u{00b7}  deepest {}", b.dust, b.cards.len(), b.best_depth), pl::italic(16.0 * u), a(GOLD, 0.95));
     toasts(p, m, f);
 }
 
@@ -833,7 +777,7 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         };
         panel(p, r, a(col, if sel { 1.0 } else { 0.55 }), u);
         if sel {
-            p.rect_stroke(r.expand(4.0 * u), 3.0, Stroke::new(2.0 * u, a(col, 0.5 + 0.3 * (t * 6.0).sin())));
+            p.rect_stroke(r.expand(4.0 * u), 0.0, Stroke::new(2.0 * u, a(col, 0.5 + 0.3 * (t * 6.0).sin())));
         }
         let (kind, name_col) = match pk {
             Pick::Ability(_) => ("ABILITY", CYAN),
@@ -843,21 +787,28 @@ pub fn draw_pick(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         };
         text(p, r.left_top() + Vec2::new(14.0 * u, 12.0 * u), Align2::LEFT_TOP, &format!("{}  ·  {}", i + 1, kind), 20.0 * u, a(col, 0.9));
         text(p, r.right_top() + Vec2::new(-14.0 * u, 12.0 * u), Align2::RIGHT_TOP, pk.rarity().name(), 18.0 * u, a(col, 0.8));
-        diamond(p, r.center_top() + Vec2::new(0.0, 80.0 * u), 26.0 * u, a(col, 0.9), Some(PAPER));
-        wrap_center(p, r.left_top() + Vec2::new(cw * 0.5 - 0.0, 124.0 * u), cw - 28.0 * u, &name_of(pk), 30.0 * u, name_col);
-        wrap(p, r.left_top() + Vec2::new(16.0 * u, 190.0 * u), cw - 32.0 * u, &pk.text(), 24.0 * u, a(PAPER, 0.92));
+        // A seal: a lozenge in two rings, engraved.
+        let seal = r.center_top() + Vec2::new(0.0, 82.0 * u);
+        p.circle_stroke(seal, 30.0 * u, Stroke::new(1.0 * u, a(col, 0.7)));
+        p.circle_stroke(seal, 26.0 * u, Stroke::new(1.0 * u, a(col, 0.35)));
+        pl::lozenge(p, seal, 18.0 * u, a(col, 0.9));
+        pl::lozenge_open(p, seal, 18.0 * u, a(PAPER, 0.8), u);
+        let nh = wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 128.0 * u), cw - 28.0 * u, &name_of(pk), 30.0 * u, name_col);
+        pl::rule(p, r.left_top() + Vec2::new(cw * 0.5, 138.0 * u + nh), cw * 0.3, a(col, 0.6), u);
+        wrap(p, r.left_top() + Vec2::new(18.0 * u, 152.0 * u + nh), cw - 36.0 * u, &pk.text(), 22.0 * u, a(PAPER, 0.92));
     }
     // Footer.
-    let mut hint = format!("left/right choose   ENTER take");
+    let reroll = format!("reroll ({} left)", run.rerolls);
+    let mut hints: Vec<(&str, &str)> = vec![("\u{2190}\u{2192}", "choose"), ("ENTER", "take")];
     if run.pact_fx().no_reroll_skip {
-        hint += "   (no regrets: no reroll, no skip)";
+        hints.push(("\u{2014}", "no regrets: no reroll, no skip"));
     } else {
         if run.rerolls > 0 {
-            hint += &format!("   R reroll ({} left)", run.rerolls);
+            hints.push(("R", &reroll));
         }
-        hint += "   X skip for 5 dust";
+        hints.push(("X", "skip for 5 dust"));
     }
-    text(p, Pos2::new(m.w * 0.5, 510.0 * u), Align2::CENTER_TOP, &hint, 24.0 * u, a(PAPER, 0.8));
+    key_hints(p, Pos2::new(m.w * 0.5, 522.0 * u), &hints, 20.0 * u, a(PAPER, 0.85), u);
     // The build so far.
     let mut line = String::new();
     for (b, c) in tally(&run.boons) {
@@ -895,7 +846,7 @@ pub fn draw_moth(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let Some(run) = f.run.as_ref() else { return };
     let u = m.u;
     let ink = ink(f);
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(10, 6, 20), 0.82));
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(crate::plate::NIGHT, 0.82));
     star_field(p, m, t);
     text(p, Pos2::new(m.w * 0.5, 40.0 * u), Align2::CENTER_TOP, "THE MOTH'S ROOM", 40.0 * u, ink);
     text(p, Pos2::new(m.w * 0.5, 90.0 * u), Align2::CENTER_TOP, &format!("{} dust to spend", run.dust_bonus), 26.0 * u, GOLD);
@@ -904,7 +855,7 @@ pub fn draw_moth(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     for s in [-1.0f32, 1.0] {
         p.add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(s * 70.0 * u, -34.0 * u), c + Vec2::new(s * 58.0 * u, 26.0 * u)], a(Color32::from_rgb(190, 170, 230), 0.8), Stroke::NONE));
     }
-    p.rect_filled(Rect::from_center_size(c, Vec2::new(12.0 * u, 46.0 * u)), 5.0, PAPER);
+    p.rect_filled(Rect::from_center_size(c, Vec2::new(12.0 * u, 46.0 * u)), 0.0, PAPER);
     text(p, Pos2::new(m.w * 0.5, 232.0 * u), Align2::CENTER_TOP, &format!("\"{}\"", crate::moth::LINES[f.moth_line % 4]), 22.0 * u, a(PAPER, 0.85));
     let n = f.moth_stock.len();
     let mut r: Vec<Row> = f.moth_stock.iter().map(|(pk, cost)| Row { label: name_of(pk), value: format!("{cost} dust"), enabled: run.dust_bonus >= *cost }).collect();
@@ -939,8 +890,8 @@ pub fn draw_wake_door(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let k = (f.screen_t / 0.8).clamp(0.0, 1.0);
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(235, 238, 255), 0.12 + 0.55 * k));
     let door = Rect::from_center_size(Pos2::new(m.w * 0.5, 220.0 * u), Vec2::new(110.0 * u, 190.0 * u));
-    p.rect_filled(door.expand(10.0 * u + 4.0 * (t * 2.0).sin()), 4.0, a(Color32::WHITE, 0.25));
-    p.rect_filled(door, 3.0, Color32::WHITE);
+    p.rect_filled(door.expand(10.0 * u + 4.0 * (t * 2.0).sin()), 0.0, a(Color32::WHITE, 0.25));
+    p.rect_filled(door, 0.0, Color32::WHITE);
     text(p, Pos2::new(m.w * 0.5, 345.0 * u), Align2::CENTER_TOP, "THE WAKE DOOR", 42.0 * u, Color32::from_rgb(40, 40, 70));
     let dark = Color32::from_rgb(30, 30, 60);
     text(p, Pos2::new(m.w * 0.5, 392.0 * u), Align2::CENTER_TOP, &format!("{} lucidity shards. You could wake now.", run.shards), 26.0 * u, dark);
@@ -1009,12 +960,16 @@ pub fn draw_packs(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
 
 fn frame_title(p: &Painter, m: &Metrics, title: &str, sub: &str, f: &Flow) {
     let u = m.u;
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.78));
-    text(p, Pos2::new(60.0 * u, 36.0 * u), Align2::LEFT_TOP, title, 48.0 * u, ink(f));
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(pl::NIGHT, 0.8));
+    // A running head, as at the top of a book's page: the title in spaced small capitals over a rule.
+    let r = p.text(Pos2::new(60.0 * u, 34.0 * u), Align2::LEFT_TOP, &pl::spaced(&pl::sc(title), 1), pl::caps(40.0 * u), ink(f));
     if !sub.is_empty() {
-        text(p, Pos2::new(m.w - 60.0 * u, 48.0 * u), Align2::RIGHT_TOP, sub, 28.0 * u, GOLD);
+        p.text(Pos2::new(m.w - 60.0 * u, r.bottom() - 4.0 * u), Align2::RIGHT_BOTTOM, sub, pl::italic(22.0 * u), GOLD);
     }
-    text(p, Pos2::new(60.0 * u, m.h - 28.0 * u), Align2::LEFT_BOTTOM, "ESC back", 22.0 * u, a(DIM, 0.8));
+    pl::hairline(p, Pos2::new(60.0 * u, r.bottom() + 8.0 * u), Pos2::new(m.w - 60.0 * u, r.bottom() + 8.0 * u), a(PAPER, 0.35), u);
+    pl::lozenge(p, Pos2::new(60.0 * u, r.bottom() + 8.0 * u), 3.5 * u, a(RUBRIC, 0.9));
+    let kr = pl::keycap(p, Pos2::new(60.0 * u, m.h - 30.0 * u), "ESC", 12.0 * u, a(DIM, 0.9), u);
+    p.text(Pos2::new(kr.right() + 6.0 * u, m.h - 30.0 * u), Align2::LEFT_CENTER, "back", pl::italic(17.0 * u), a(DIM, 0.9));
 }
 
 pub const STORE_TABS: [&str; 4] = ["PERKS", "RELICS", "LOTTERY", "TICKETS"];
@@ -1048,8 +1003,8 @@ pub fn draw_relic_icon(p: &Painter, c: Pos2, size: f32, rel: &crate::relics::Rel
     let rc = relic_color(rel.rarity);
     let col = rgb(rel.theme.spec().accent);
     let r = Rect::from_center_size(c, Vec2::splat(size));
-    p.rect_filled(r, 4.0, a(Color32::BLACK, 0.55));
-    p.rect_stroke(r, 4.0, Stroke::new(2.0, rc));
+    p.rect_filled(r, 0.0, a(Color32::BLACK, 0.55));
+    p.rect_stroke(r, 0.0, Stroke::new(2.0, rc));
     let s = size * (0.22 + rel.scale_pct as f32 / 100.0 * 0.6);
     let ink = Stroke::new(2.0, a(Color32::WHITE, 0.7));
     match rel.shape % 11 {
@@ -1125,7 +1080,7 @@ pub fn draw_store(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
             let st = &sv.relic_state;
             text(p, Pos2::new(60.0 * u, 150.0 * u), Align2::LEFT_TOP, &format!("PULL A RELIC   {} dust", crate::shop::RELIC_PULL_COST), 30.0 * u, if f.cursor == 0 { ink(f) } else { a(PAPER, 0.85) });
             if f.cursor == 0 {
-                p.rect_stroke(Rect::from_min_size(Pos2::new(50.0 * u, 144.0 * u), Vec2::new(m.w * 0.5 - 40.0 * u, 42.0 * u)), 3.0, Stroke::new(2.0 * u, a(ink(f), 0.5 + 0.3 * (t * 6.0).sin())));
+                p.rect_stroke(Rect::from_min_size(Pos2::new(50.0 * u, 144.0 * u), Vec2::new(m.w * 0.5 - 40.0 * u, 42.0 * u)), 0.0, Stroke::new(2.0 * u, a(ink(f), 0.5 + 0.3 * (t * 6.0).sin())));
             }
             let (_, fin) = crate::relics::rarity_tables(st);
             text(p, Pos2::new(60.0 * u, 196.0 * u), Align2::LEFT_TOP, &format!("odds  cracked {:.0}%  worn {:.0}%  pristine {:.0}%  mythic {:.1}%", fin[0] * 100.0, fin[1] * 100.0, fin[2] * 100.0, fin[3] * 100.0), 18.0 * u, a(DIM, 0.95));
@@ -1143,7 +1098,7 @@ pub fn draw_store(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
                     diamond(p, ctr + Vec2::new(cell * 0.38, -cell * 0.38), 8.0 * u, GOLD, None);
                 }
                 if f.cursor == k + 1 {
-                    p.rect_stroke(Rect::from_center_size(ctr, Vec2::splat(cell + 8.0 * u)), 4.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
+                    p.rect_stroke(Rect::from_center_size(ctr, Vec2::splat(cell + 8.0 * u)), 0.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
                 }
             }
             if sv.relics.is_empty() {
@@ -1338,11 +1293,11 @@ pub fn draw_loadout(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
         let on = chosen.contains(&(k as u32));
         panel(p, r, a(rc, if on { 1.0 } else { 0.55 }), u);
         if on {
-            p.rect_filled(r, 4.0, a(CYAN, 0.08));
+            p.rect_filled(r, 0.0, a(CYAN, 0.08));
             diamond(p, r.right_top() + Vec2::new(-16.0 * u, 16.0 * u), 9.0 * u, CYAN, None);
         }
         if k == f.loadout_cursor {
-            p.rect_stroke(r.expand(4.0 * u), 3.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
+            p.rect_stroke(r.expand(4.0 * u), 0.0, Stroke::new(2.0 * u, a(Color32::WHITE, 0.6 + 0.3 * (t * 6.0).sin())));
         }
         wrap_center(p, r.left_top() + Vec2::new(cw * 0.5, 10.0 * u), cw - 16.0 * u, &c.name, 18.0 * u, PAPER);
         let pw = crate::cards::power(c.theme);
@@ -1386,7 +1341,7 @@ pub fn draw_achievements(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
 
 pub fn settings_rows(s: &Settings) -> Vec<Row> {
     let pct = |v: f32| format!("< {:>3.0}% >", v * 100.0);
-    let onoff = |v: bool| format!("< {} >", if v { "ON" } else { "OFF" });
+    let onoff = |v: bool| format!("< {} >", if v { "on" } else { "off" });
     vec![
         Row { label: "MUSIC".into(), value: pct(s.music), enabled: true },
         Row { label: "SOUND".into(), value: pct(s.sfx), enabled: true },
@@ -1397,13 +1352,13 @@ pub fn settings_rows(s: &Settings) -> Vec<Row> {
         Row { label: "HINTS".into(), value: onoff(s.hints), enabled: true },
         Row { label: "GUIDE THREAD".into(), value: onoff(s.thread), enabled: true },
         Row { label: "GUIDE HUM".into(), value: onoff(s.hum), enabled: true },
-        Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)]), enabled: true },
+        Row { label: "DREAM LOOK".into(), value: format!("< {} >", crate::mood::CHOICES[(s.look_style as usize).min(crate::mood::CHOICES.len() - 1)].to_lowercase()), enabled: true },
         Row { label: "LOOK SPEED".into(), value: pct(s.look_speed), enabled: true },
         Row { label: "INVERT LOOK".into(), value: onoff(s.invert_look), enabled: true },
         Row { label: "FIELD OF VIEW".into(), value: format!("< {:.0}° >", s.fov), enabled: true },
         Row { label: "HEAD BOB".into(), value: onoff(s.head_bob), enabled: true },
         Row { label: "SCREEN SHAKE".into(), value: pct(s.shake), enabled: true },
-        Row { label: "CROSSHAIR".into(), value: format!("< {} >", ["OFF", "DOT", "CROSS"][(s.crosshair as usize).min(2)]), enabled: true },
+        Row { label: "CROSSHAIR".into(), value: format!("< {} >", ["off", "dot", "cross"][(s.crosshair as usize).min(2)]), enabled: true },
         Row { label: "COLOUR-SAFE MARKERS".into(), value: onoff(s.color_safe), enabled: true },
         Row { label: "BACK".into(), value: String::new(), enabled: true },
     ]
@@ -1421,10 +1376,12 @@ pub fn draw_settings(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
 pub fn draw_pause(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     let u = m.u;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::BLACK, 0.6));
-    text(p, Pos2::new(m.w * 0.5, 130.0 * u), Align2::CENTER_TOP, "ASLEEP, BRIEFLY", 56.0 * u, ink(f));
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(pl::NIGHT, 0.35));
+    p.text(Pos2::new(m.w * 0.5, 150.0 * u), Align2::CENTER_CENTER, "Asleep, briefly", pl::italic(58.0 * u), ink(f));
+    pl::rule(p, Pos2::new(m.w * 0.5, 196.0 * u), 130.0 * u, a(RUBRIC, 0.8), u);
     let down = f.sim.as_ref().map_or(false, |s| s.basement.is_some());
     let r: Vec<Row> = ["RESUME", "CONTROLS", "SETTINGS", if down { "GO BACK UP" } else { "SAVE & QUIT TO MENU" }].iter().map(|l| Row { label: l.to_string(), value: String::new(), enabled: true }).collect();
-    rows(p, Pos2::new(m.w * 0.5 - 220.0 * u, 250.0 * u), 440.0 * u, &r, f.cursor, 34.0 * u, ink(f), t);
+    rows(p, Pos2::new(m.w * 0.5 - 160.0 * u, 240.0 * u), 320.0 * u, &r, f.cursor, 28.0 * u, ink(f), t);
     if let Some(run) = f.run.as_ref() {
         text(p, Pos2::new(m.w * 0.5, 460.0 * u), Align2::CENTER_TOP, &format!("depth {}  ·  {} / {} shards  ·  {}", run.depth, run.shards, run.need, if run.long { "long run" } else { "short run" }), 24.0 * u, a(PAPER, 0.75));
         text(p, Pos2::new(m.w * 0.5, 490.0 * u), Align2::CENTER_TOP, "Quitting resumes from the start of this dream.", 18.0 * u, a(DIM, 0.8));
@@ -1450,6 +1407,7 @@ pub fn draw_help(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
         ("mouse / arrows / Z C / right stick", "look around (through your own eyes)"),
         ("ESC / Start", "pause"),
         ("H", "stand still and look at your hands: you notice you are dreaming"),
+        ("hold V / pad right", "hand wheel: point at an emote (wave, thumbs up, count...) and let go. Tap to play the last one again"),
         ("P", "photo mode: look, zoom, pick a look, keep a postcard"),
         ("1 2 3 · left/right · ENTER", "pick an upgrade"),
         ("R / X (on a pick)", "reroll once a run / skip for dust"),
@@ -1558,7 +1516,7 @@ pub fn draw_ending(p: &Painter, m: &Metrics, f: &Flow, _t: f32) {
     let u = m.u;
     let age = f.screen_t;
     let dark = (age / 2.0).clamp(0.0, 1.0);
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(4, 2, 10), 0.7 * dark + 0.25));
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(crate::plate::NIGHT, 0.7 * dark + 0.25));
     let open = crate::lore::openness(age);
     let c = Pos2::new(m.w * 0.5, m.h * 0.38);
     // The eye: an almond that closes.
@@ -1616,7 +1574,7 @@ pub fn draw_meet(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
 fn draw_dialogue(p: &Painter, m: &Metrics, screen_t: f32, t: f32, story: &dust_engine::dialogue::Story, runner: &dust_engine::dialogue::Runner, shadow_col: Color32, dim: f32, fade: f32) {
     let u = m.u;
     let dark = (screen_t / fade).clamp(0.0, 1.0);
-    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(6, 3, 14), dim * dark));
+    p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(crate::plate::NIGHT, dim * dark));
     let v = runner.view(story, 1);
     let w = (m.w * 0.7).min(980.0 * u);
     let x0 = (m.w - w) * 0.5;
@@ -1627,22 +1585,21 @@ fn draw_dialogue(p: &Painter, m: &Metrics, screen_t: f32, t: f32, story: &dust_e
     let h = 66.0 * u + body_h + choices_h + 44.0 * u;
     let r = Rect::from_min_size(Pos2::new(x0, m.h - h - 50.0 * u), Vec2::new(w, h));
     let k = (screen_t / 0.6).clamp(0.0, 1.0);
-    p.rect_filled(r, 6.0 * u, a(Color32::from_rgb(8, 5, 20), 0.88 * k));
-    p.rect_stroke(r, 6.0 * u, Stroke::new(2.0 * u, a(if is_you { GOLD } else { shadow_col }, 0.8 * k)));
-    text(p, r.min + Vec2::new(30.0 * u, 18.0 * u), Align2::LEFT_TOP, &v.speaker, 20.0 * u, a(if is_you { GOLD } else { shadow_col }, k));
+    pl::plate(p, r, a(if is_you { GOLD } else { shadow_col }, 0.7 * k), 0.9 * k, u);
+    p.text(r.min + Vec2::new(30.0 * u, 18.0 * u), Align2::LEFT_TOP, &pl::spaced(&pl::sc(&v.speaker), 1), pl::caps(20.0 * u), a(if is_you { GOLD } else { shadow_col }, k));
     wrap(p, r.min + Vec2::new(30.0 * u, 52.0 * u), w - 60.0 * u, &line, 30.0 * u, a(PAPER, k));
     let mut y = r.min.y + 52.0 * u + body_h + 20.0 * u;
     for (i, c) in v.choices.iter().enumerate() {
         let on = i == v.cursor;
         let row = Rect::from_min_size(Pos2::new(r.left() + 24.0 * u, y), Vec2::new(w - 48.0 * u, 38.0 * u));
         if on {
-            p.rect_filled(row, 4.0 * u, a(shadow_col, 0.18 + 0.06 * (t * 5.0).sin()));
+            pl::lozenge(p, Pos2::new(row.left() + 4.0 * u, row.center().y), 4.5 * u, a(RUBRIC, 0.75 + 0.25 * (t * 3.0).sin()));
         }
-        text(p, Pos2::new(row.left() + 14.0 * u, row.center().y), Align2::LEFT_CENTER, &format!("{} {}", if on { ">" } else { " " }, c), 26.0 * u, if on { GOLD } else { a(PAPER, 0.85) });
+        p.text(Pos2::new(row.left() + 18.0 * u, row.center().y), Align2::LEFT_CENTER, c, pl::italic(26.0 * u), if on { RUBRIC } else { a(PAPER, 0.85) });
         y += 44.0 * u;
     }
     let hint = if v.choices.is_empty() { if v.line_done { "ENTER" } else { "ENTER to skip" } } else { "UP / DOWN choose · ENTER" };
-    text(p, r.max - Vec2::new(18.0 * u, 12.0 * u), Align2::RIGHT_BOTTOM, hint, 16.0 * u, a(DIM, 0.9));
+    p.text(r.max - Vec2::new(18.0 * u, 12.0 * u), Align2::RIGHT_BOTTOM, hint, pl::italic(16.0 * u), a(DIM, 0.9));
 }
 
 /// The full list of what this dream holds (shown while TAB is held, and when paused).
@@ -1697,8 +1654,8 @@ fn minimap(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, goal: Option<dust_en
     let cs = 3.4 * u;
     let mid = Pos2::new(m.w - 20.0 * u - rad, 44.0 * u + rad);
     // Soft disc: a few stacked circles fading outward, no box.
-    p.circle_filled(mid, rad + 3.0 * u, a(Color32::from_rgb(8, 6, 18), 0.16));
-    p.circle_filled(mid, rad, a(Color32::from_rgb(8, 6, 18), 0.42));
+    p.circle_filled(mid, rad + 3.0 * u, a(crate::plate::NIGHT, 0.16));
+    p.circle_filled(mid, rad, a(crate::plate::NIGHT, 0.42));
     p.circle_stroke(mid, rad, Stroke::new(1.0 * u, a(ink, 0.25)));
     let me = Vec2::new(sim.p.pos.x / crate::dream::CELL, sim.p.pos.z / crate::dream::CELL);
     // Cell-space point -> screen, and how far into the rim (1 = at the edge).

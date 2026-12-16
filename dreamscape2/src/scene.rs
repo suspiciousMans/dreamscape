@@ -83,6 +83,17 @@ impl Camera {
     }
 }
 
+/// The dream shot as claymation from end to end (the trial: the Garden). Everywhere else only
+/// the things standing about are clay. Debug: DREAMSCAPE_CLAYLEVEL=Theme picks another dream
+/// for it, or `none`.
+pub fn clay_level(sim: &Sim) -> bool {
+    static PICK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match PICK.get_or_init(|| std::env::var("DREAMSCAPE_CLAYLEVEL").ok()) {
+        Some(name) => format!("{:?}", sim.dream.theme).eq_ignore_ascii_case(name),
+        None => sim.dream.theme == crate::dream::Theme::Garden,
+    }
+}
+
 /// Exit colours, so you can tell them apart across the dream.
 /// Errand marks and the sign over someone with an errand.
 pub const QUEST_COL: [f32; 3] = [0.75, 0.5, 1.0];
@@ -277,10 +288,37 @@ impl Scene {
     }
 
     pub fn render(&mut self, gl: &glow::Context, sim: &Sim, cam: &Camera, aspect: f32, internal: (f32, f32), t: f32, dt: f32, settings_motion: bool, dream_t: f32) {
+        // The claymation dream is shot on twos: everything in it moves twelve poses a second.
+        let clay_world = clay_level(sim);
+        // On twos, and hand-timed: now and then a pose is held one frame longer.
+        let t = if clay_world {
+            let f = (t * 12.0).floor();
+            let held = hash2(f as i32, 77) < 0.18;
+            (f - held as i32 as f32) / 12.0
+        } else {
+            t
+        };
         let mut spec = sim.look_spec();
+        if clay_world {
+            // Plasticine colours: chosen, a little chalky and soft, never neon; the sky a
+            // painted backdrop, lighter than the night it stands for.
+            let chalk = |c: [f32; 3], lift: f32| {
+                let l = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+                [(l + (c[0] - l) * 0.6) * 0.8 + lift, (l + (c[1] - l) * 0.6) * 0.8 + lift, (l + (c[2] - l) * 0.6) * 0.8 + lift]
+            };
+            spec.floor = chalk(spec.floor, 0.14);
+            spec.wall = chalk(spec.wall, 0.12);
+            spec.accent = chalk(spec.accent, 0.1);
+            spec.fog = chalk(spec.fog, 0.16);
+            spec.sky_top = chalk(spec.sky_top, 0.1);
+            // A tabletop set under studio lamps: a painted daytime backdrop and warm air,
+            // never the dark of a night dream.
+            spec.fog = [0.9, 0.84, 0.74];
+            spec.sky_top = [0.55, 0.72, 0.9];
+        }
         // The stage of the night colours the fog and the sky, and thickens or thins the air.
         let feel = crate::sleep::feel(sim.sleep_units(), t);
-        {
+        if !clay_world {
             let dress = |c: [f32; 3]| {
                 let c = mix(c, feel.tint, feel.tint_k);
                 [(c[0] * feel.light).min(1.0), (c[1] * feel.light).min(1.0), (c[2] * feel.light).min(1.0)]
@@ -335,13 +373,13 @@ impl Scene {
         // Beyond your sight the dream is dark, as in the first one.
         let style = sim.look().style();
         // The pool of sight in the dark is the uncanny dreams' own; open skies stay open.
-        let spot_k = self.spot_k * match style {
+        let spot_k = if clay_world { 0.0 } else { self.spot_k } * match style {
             Style::Uncanny | Style::Trippy => 1.0,
             Style::Spirit => 0.6,
             Style::Playful => 0.4,
             Style::Vast => 0.25,
         };
-        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * feel.fog;
+        let fog_end = fog_end * if style == Style::Vast { 1.6 } else { 1.0 } * if clay_world { 2.2 } else { feel.fog };
         // Sight is measured from the dreamer, the fog from the eyes: push the fog back by any
         // gap between them (none while you play; photo mode and flashbacks may move the camera).
         let cam_back = Vec2::new(cam.pos.x - sim.p.pos.x, cam.pos.z - sim.p.pos.z).length();
@@ -403,6 +441,12 @@ impl Scene {
             lights.push((m.pos + Vec3::Y * 0.6, 2.5, [0.6, 0.45, 1.0]));
         }
         lights.truncate(14);
+        if clay_world {
+            // On a model set the little lamps are warm practicals, gentle, not coloured floods.
+            for l in lights.iter_mut() {
+                l.2 = scale3(mix(l.2, [1.0, 0.84, 0.62], 0.75), 0.55);
+            }
+        }
 
         // Every dream folds its own texture a little differently, and now and then wears a stranger one.
         let (pattern, warp, loud) = {
@@ -448,9 +492,11 @@ impl Scene {
         let frame = Frame {
             pal, pal_n, bands, nk, waves,
             view, proj: cam.proj(aspect), time: t, sun: Vec3::new(0.35, 1.0, 0.5),
-            sun_color: scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }),
-            ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), 0.52 * dim + 0.04),
-            fog_color: fog, fog_start, fog_end, snap: self.mood.snap(internal), accent,
+            // The clay set's key is a warm studio lamp.
+            sun_color: if clay_world { scale3([1.0, 0.9, 0.75], 0.62 * dim) } else { scale3(mix(match style { Style::Spirit => [1.0, 0.8, 0.6], Style::Vast => [1.0, 0.95, 0.85], Style::Uncanny => [0.85, 0.85, 0.9], _ => [0.9, 0.9, 1.0] }, spec.accent, 0.2), 0.55 * dim * if style == Style::Vast { 1.1 } else { 1.0 }) },
+            // A stop-motion set is lit brighter than it would look by eye.
+            ambient: scale3(mix(spec.fog, [0.5, 0.5, 0.6], 0.5), (0.52 * dim + 0.04) * if clay_world { 1.3 } else { 1.0 }),
+            fog_color: fog, fog_start, fog_end, snap: if clay_world { [0.0, 0.0] } else { self.mood.snap(internal) }, accent,
             pattern, warp, spot: [sim.p.pos.x, sim.p.pos.z, (sight * 1.05).max(8.0), spot_k], glow: mood.glow, breathe: if sim.mods.has_twist(Twist::Breathing) { 1.0 } else { mood.breathe }, rise,
             pulse, lights, style: self.mood.shader_mode(), style_k: self.mood.k,
         };
@@ -465,21 +511,36 @@ impl Scene {
         let (giant_cam, look) = giant_view.unwrap_or((cam.pos, (cam.target - cam.pos).normalize_or_zero()));
         // The last dream is a plain room: no giants, no floating fragments.
         if !sim.final_room && sim.basement.is_none() {
+            if clay_world {
+                self.gfx.set_clay_parts(gl, 0.9, 0.6);
+            }
             self.draw_sky_pieces(gl, sim, &spec, t);
             self.draw_colossi(gl, sim, &spec, t, giant_cam, look);
             self.draw_fragments(gl, sim, &spec, t);
         }
         // Draw everything the fog has not swallowed yet (the camera is within cam_back of the dreamer).
         let far = fog_end + cam_back;
+        // In the claymation dream the ground and the walls are clay too, pressed but still.
+        self.gfx.set_clay_parts(gl, if clay_world { 0.8 } else { 0.0 }, 0.0);
         self.draw_cells(gl, sim, &spec, t, far);
+        // Most of what stands about in a dream is modelling clay, pressed with thumbs and a
+        // little wobbly: props, pickups, foes, the real place, the basement's things, people
+        // and critters. The ground, walls, sky, giants and your shadow stay as they are.
+        self.draw_clay_shadows(gl, sim, far);
+        self.gfx.set_clay(gl, if clay_world { 1.0 } else { 0.7 });
         self.draw_props(gl, sim, &spec, t, far);
+        self.gfx.set_clay(gl, 1.0);
         self.draw_objects(gl, sim, &spec, t, dream_t, far);
         self.draw_foes(gl, sim, &spec, t);
+        self.gfx.set_clay(gl, 0.8);
         self.draw_place(gl, sim, &spec, t, far);
         self.draw_basement(gl, sim, &spec, t, far);
+        self.gfx.set_clay(gl, if clay_world { 0.6 } else { 0.0 });
         self.draw_shadow(gl, sim, t);
+        self.gfx.set_clay(gl, 1.0);
         self.draw_beings(gl, sim, &spec, t, far);
         self.draw_dreamers(gl, sim, t, far);
+        self.gfx.set_clay(gl, 0.0);
         self.draw_player(gl, sim, t, settings_motion);
         // The sea, the wind and the doors.
         {
@@ -666,7 +727,9 @@ impl Scene {
             }
             let col = tame_floor(col);
             let pulse = if feature == Feature::Beat || spec.mood.bpm > 0.0 { let ph = (t * spec.mood.bpm.max(1.0) / 60.0).fract(); (1.0 - ph * 3.0).max(0.0) * 0.2 } else { 0.0 };
-            g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern: style.pattern(), breathe: false });
+            // The claymation ground is plain pressed plasticine, the dream's pattern only a ghost in it.
+            let pattern = if clay_level(sim) { style.pattern() * 0.15 } else { style.pattern() };
+            g.draw_ground(gl, sim.plane, Vec3::ZERO, &Look { color: [col[0], col[1], col[2], 1.0], emissive: 0.03 + pulse, pattern, breathe: false });
             self.draw_other_levels(gl, sim, t);
         }
         for cz in (pc.1 - rad).max(0)..=(pc.1 + rad).min(grid.h as i32 - 1) {
@@ -692,9 +755,12 @@ impl Scene {
                                 g.draw(gl, Mesh::Cylinder, &xform(at, Vec3::new(1.6, 0.05, 1.6)), &Look::glow(spec.accent, e));
                             }
                             if sim.dream.fog[idx] {
-                                let c = if feature == Feature::Amber { [1.0, 0.65, 0.15] } else { [0.55, 0.2, 0.75] };
+                                // In the clay level the mist is cotton wool, as on a real miniature set.
+                                let wool = clay_level(sim);
+                                let c = if wool { [0.95, 0.92, 0.86] } else if feature == Feature::Amber { [1.0, 0.65, 0.15] } else { [0.55, 0.2, 0.75] };
+                                let a = if wool { 0.2 } else { 0.35 };
                                 g.set_blend(gl, true);
-                                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.2, Vec3::new(2.8, 0.9 + 0.2 * (t + k * 5.0).sin(), 2.8)), &Look::glow(c, 0.6).alpha(0.35));
+                                g.draw(gl, Mesh::Sphere, &xform(at + Vec3::Y * 0.2, Vec3::new(2.8, 0.9 + 0.2 * (t + k * 5.0).sin(), 2.8)), &Look::glow(c, 0.6).alpha(a));
                                 g.set_blend(gl, false);
                             }
                             self.underside(gl, grid, cx, cz, wx, wz, spec, style);
@@ -731,7 +797,20 @@ impl Scene {
                             let s = ((sim.t * 0.55 + h).sin() - 0.7).max(0.0);
                             drop = -s * 1.5;
                         }
-                        g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile)), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: if sim.basement.is_some() { 0.0 } else { style.pattern() }, breathe: false });
+                        // A sculpted tile (blend.rs) in the dream's style, turned a random quarter so
+                        // the same chips and cracks do not line up.
+                        let tile_mesh = if sim.basement.is_some() {
+                            Part::TileStone
+                        } else {
+                            match style {
+                                Style::Vast => Part::TileStone,
+                                Style::Playful => Part::TileSoft,
+                                Style::Spirit => Part::TileEarth,
+                                Style::Uncanny | Style::Trippy => Part::TileFloor,
+                            }
+                        };
+                        let quarter = ((hash2(cx + 11, cz + 7) * 4.0) as i32) as f32 * std::f32::consts::FRAC_PI_2;
+                        g.draw(gl, Mesh::Blend(tile_mesh), &xform_rot(Vec3::new(wx, -0.3 + drop, wz), Vec3::new(CELL * tile, 0.6, CELL * tile), quarter, 0.0, 0.0), &Look { color: [col[0], col[1], col[2], 1.0], emissive: emis, pattern: if sim.basement.is_some() { 0.0 } else { style.pattern() }, breathe: false });
                         self.underside(gl, grid, cx, cz, wx, wz, spec, style);
                     }
                     Cell::Wall => {
@@ -786,24 +865,25 @@ impl Scene {
         let h = if edge { 2.0 + k * 5.0 } else { 3.0 + k * 3.0 };
         let (wx, wz) = (wx + (hash2(cx + 5, cz) - 0.5) * 1.2, wz + (hash2(cx, cz + 5) - 0.5) * 1.2);
         let base = scale3(spec.floor, 0.42);
-        let pi = std::f32::consts::PI;
+        // Sculpted in Blender (blend.rs): unit size, top at y 0.5, hanging down to y -0.5.
+        let yaw = k * 6.28;
         match style {
             Style::Playful => {
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, -0.8 - h * 0.25, wz), Vec3::new(CELL * 1.1, h * 0.6, CELL * 1.1)), &Look::flat(mix(base, spec.accent, 0.25)));
+                // Soft heaps of cloud.
+                g.draw(gl, Mesh::Blend(Part::UnderCloud), &xform_rot(Vec3::new(wx, -0.2 - h * 0.3, wz), Vec3::new(CELL * 1.1, h * 0.6, CELL * 1.1), yaw, 0.0, 0.0), &Look::flat(mix(base, spec.accent, 0.25)));
             }
             Style::Uncanny => {
-                // Square foundations that just stop.
-                g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9)), &Look::flat(scale3(base, 0.8)));
+                // Square foundations that just stop: a stub column, bent rebar, a cut pipe.
+                g.draw(gl, Mesh::Blend(Part::UnderFound), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), (k * 4.0).floor() * std::f32::consts::FRAC_PI_2, 0.0, 0.0), &Look::flat(scale3(base, 0.8)));
             }
             Style::Spirit => {
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 1.05, h, CELL * 1.05), k * 3.0, pi, 0.0), &Look::flat(mix(base, [0.2, 0.15, 0.1], 0.4)));
-                if edge && k > 0.6 {
-                    // A root, or a rope, trailing down.
-                    g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx + 0.4, -h - 1.5, wz), Vec3::new(0.08, h * 1.2, 0.08)), &Look::flat([0.25, 0.2, 0.15]));
-                }
+                // A root ball, roots trailing down.
+                g.draw(gl, Mesh::Blend(Part::UnderRoots), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 1.05, h, CELL * 1.05), yaw, 0.0, 0.0), &Look::flat(mix(base, [0.2, 0.15, 0.1], 0.4)));
             }
             _ => {
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.95, h, CELL * 0.95), k * 3.0, pi, 0.0), &Look::flat(base));
+                // Rock: stalactite clusters, or stepped strata to one long point.
+                let m = if hash2(cx + 2, cz + 9) > 0.5 { Part::UnderRock } else { Part::UnderRock2 };
+                g.draw(gl, Mesh::Blend(m), &xform_rot(Vec3::new(wx, -0.6 - h * 0.5, wz), Vec3::new(CELL * 0.95, h, CELL * 0.95), yaw, 0.0, 0.0), &Look::flat(base));
             }
         }
     }
@@ -824,7 +904,9 @@ impl Scene {
                 let lift = 0.25 + k * 0.6 + 0.08 * (t * 0.8 + k * 9.0).sin();
                 let lean = (k - 0.5) * 0.06;
                 let thin = if k > 0.5 { 0.35 } else { 0.86 };
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 1.1, h, CELL * thin), yaw, 0.0, lean), &look(col, base_e));
+                // Sculpted (blend.rs): a fabric office partition, or a wall of filing drawers.
+                let panel = if k > 0.5 { Part::WallPanel } else { Part::WallPanel2 };
+                g.draw(gl, Mesh::Blend(panel), &xform_rot(Vec3::new(wx, lift + h * 0.5, wz), Vec3::new(CELL * 1.1, h, CELL * thin), yaw, 0.0, lean), &look(col, base_e));
                 g.set_blend(gl, true);
                 g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, 0.02, wz), Vec3::new(CELL * 0.9, 0.02, CELL * 0.9)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.45));
                 g.set_blend(gl, false);
@@ -834,15 +916,19 @@ impl Scene {
                 }
                 if k > 0.82 && k <= 0.9 {
                     // A door in the wall that does not open.
-                    g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, 1.1, wz + CELL * 0.5), Vec3::new(0.9, 2.1, 0.08)), &Look::flat(scale3(spec.accent, 0.6)));
-                    g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx + 0.3, 1.05, wz + CELL * 0.52), Vec3::splat(0.09)), &Look::glow([1.0, 0.9, 0.6], 1.0));
+                    // The real place's fire door (blend.rs), in its frame, its push bar lit.
+                    let at = xform(Vec3::new(wx, 0.0, wz + CELL * 0.5), Vec3::splat(0.95));
+                    g.draw(gl, Mesh::Blend(Part::PlDoorD), &at, &Look::flat(scale3(col, 0.45)));
+                    g.draw(gl, Mesh::Blend(Part::PlDoor), &at, &Look::flat(scale3(spec.accent, 0.6)));
+                    g.draw(gl, Mesh::Blend(Part::PlDoorA), &at, &Look::glow([1.0, 0.9, 0.6], 1.0));
                 }
             }
             Style::Vast => {
                 // Monoliths and broken columns.
                 let r = CELL * (0.42 + 0.1 * k);
-                g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(r * 2.0, h, r * 2.0)), &look(col, base_e));
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), yaw, (k - 0.5) * 0.3, 0.0), &look(scale3(col, 1.1), base_e));
+                // A broken fluted column under a cracked capstone (blend.rs).
+                g.draw(gl, Mesh::Blend(Part::WallColumn), &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(r * 2.0, h, r * 2.0), yaw, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallCapstone), &xform_rot(Vec3::new(wx, h - 0.05, wz), Vec3::new(CELL * 0.95, 0.35, CELL * 0.95), yaw, (k - 0.5) * 0.3, 0.0), &look(scale3(col, 1.1), base_e));
                 if k > 0.75 {
                     g.draw(gl, Mesh::Gem, &xform_rot(Vec3::new(wx, h + 1.0 + 0.15 * (t * 0.8 + k * 9.0).sin(), wz), Vec3::new(0.8, 1.6, 0.8), t * 0.3 + k * 6.0, 0.0, 0.0), &Look::glow(spec.accent, 0.5));
                     g.draw(gl, Mesh::Torus, &xform_rot(Vec3::new(wx, h + 1.0, wz), Vec3::new(1.8, 1.8, 0.12), t * 0.2, std::f32::consts::FRAC_PI_2 + 0.3, 0.0), &Look::glow(spec.accent, 0.6));
@@ -854,7 +940,7 @@ impl Scene {
             Style::Playful => {
                 // Soft round lumps that breathe.
                 let bob = 0.08 * (t * 2.0 + k * 6.0).sin();
-                g.draw(gl, Mesh::Sphere, &xform(Vec3::new(wx, h * 0.42, wz), Vec3::new(CELL * 1.12, h * 0.95 + bob, CELL * 1.12)), &look(col, base_e + 0.05));
+                g.draw(gl, Mesh::Blend(Part::WallGumdrop), &xform_rot(Vec3::new(wx, h * 0.42, wz), Vec3::new(CELL * 1.12, h * 0.95 + bob, CELL * 1.12), yaw, 0.0, 0.0), &look(col, base_e + 0.05));
                 if k > 0.65 {
                     g.draw(gl, Mesh::Knot, &xform_rot(Vec3::new(wx, h * 0.95 + bob + 0.3, wz), Vec3::splat(CELL * 0.9), t * 0.4 + k * 6.0, 0.4, 0.0), &Look::glow(mix(spec.accent, [1.0, 1.0, 1.0], 0.2), 0.5));
                 } else {
@@ -864,8 +950,9 @@ impl Scene {
             Style::Spirit => {
                 // Little wooden houses with roofs; some keep a light on.
                 let body = h * 0.72;
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92), yaw, 0.0, 0.0), &look(col, base_e));
-                g.draw(gl, Mesh::Cone, &xform_rot(Vec3::new(wx, body + 0.55, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), yaw + 0.785, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
+                // Timber frame, paper windows and a curled roof (blend.rs).
+                g.draw(gl, Mesh::Blend(Part::WallHouse), &xform_rot(Vec3::new(wx, body * 0.5 - 0.1, wz), Vec3::new(CELL * 0.92, body, CELL * 0.92), yaw, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallRoof), &xform_rot(Vec3::new(wx, body + 0.5, wz), Vec3::new(CELL * 1.45, 1.2, CELL * 1.45), yaw, 0.0, 0.0), &Look::flat(mix(scale3(spec.accent, 0.45), [0.35, 0.12, 0.08], 0.5)));
                 if k > 0.7 {
                     g.draw(gl, Mesh::Cube, &xform(Vec3::new(wx, body * 0.55, wz + CELL * 0.47), Vec3::new(0.5, 0.5, 0.05)), &Look::glow([1.0, 0.75, 0.35], 1.4));
                 }
@@ -883,7 +970,7 @@ impl Scene {
             Style::Trippy => {
                 // Twisted pillars, each turned a little further than the last.
                 let twist = (t * 0.2 + k * 6.0).sin() * 0.25;
-                g.draw(gl, Mesh::Cube, &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), yaw * 0.5 + twist, 0.0, 0.0), &look(col, base_e));
+                g.draw(gl, Mesh::Blend(Part::WallTwist), &xform_rot(Vec3::new(wx, h * 0.5 - 0.1, wz), Vec3::new(CELL * 0.9, h, CELL * 0.9), yaw * 0.5 + twist, 0.0, 0.0), &look(col, base_e));
                 let top = if k > 0.5 { Mesh::Spiky } else { Mesh::Octahedron };
                 g.draw(gl, top, &xform_rot(Vec3::new(wx, h + 0.6 + 0.2 * (t + k * 4.0).sin(), wz), Vec3::splat(if k > 0.5 { 0.9 } else { 0.6 }), t * 0.8 + k * 6.0, 0.0, 0.0), &Look::glow(spec.accent, 1.0));
                 if k < 0.3 {
@@ -1013,14 +1100,18 @@ impl Scene {
                 Style::Uncanny => match kind {
                     0 => {
                         // A door standing in the sky, its frame doubled.
-                        g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(s * 0.5, s, s * 0.06), spin, 0.0, 0.0), &Look::flat(scale3(spec.accent, 0.5)));
-                        g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(s * 0.36, s * 0.86, s * 0.08), spin, 0.0, 0.0), &Look::glow([1.0, 0.95, 0.8], 0.8));
+                        // The crooked door (blend.rs) swung ajar, light pouring through.
+                        let foot = xform_rot(p - Vec3::Y * s * 0.6, Vec3::splat(s * 0.4), spin, 0.0, 0.0);
+                        g.draw(gl, Mesh::Blend(Part::DoorFrame), &foot, &Look::flat(scale3(spec.accent, 0.5)));
+                        g.draw(gl, Mesh::Blend(Part::DoorLeaf), &(foot * Mat4::from_translation(Vec3::new(-0.75, 0.13, 0.0)) * Mat4::from_rotation_y(-0.7 - 0.2 * (t * 0.3 + i as f32).sin())), &Look::flat(wallc));
+                        g.draw(gl, Mesh::Cube, &xform_rot(p - Vec3::Y * s * 0.07, Vec3::new(s * 0.6, s * 1.04, s * 0.03), spin, 0.0, 0.0), &Look::glow([1.0, 0.95, 0.8], 0.8));
                         g.draw(gl, Mesh::Frame, &xform_rot(p, Vec3::new(s * 0.7, s * 1.2, s * 0.2), spin + 0.2, 0.0, 0.08), &Look::flat(wallc));
                     }
                     1 => {
                         // A house, upside down.
-                        g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::splat(s), spin, 0.0, pi), &Look::flat(wallc));
-                        g.draw(gl, Mesh::Cone, &xform_rot(p - Vec3::Y * s * 0.9, Vec3::new(s * 1.3, s * 0.8, s * 1.3), spin + 0.785, 0.0, pi), &Look::flat(scale3(spec.accent, 0.4)));
+                        // A cottage on its patch of garden, hanging upside down (blend.rs).
+                        g.draw(gl, Mesh::Blend(Part::SkyCottage), &xform_rot(p, Vec3::splat(s), spin, 0.0, pi), &Look::flat(wallc));
+                        g.draw(gl, Mesh::Blend(Part::SkyCottageRoof), &xform_rot(p, Vec3::splat(s), spin, 0.0, pi), &Look::flat(scale3(spec.accent, 0.4)));
                         g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * s * 0.9, Vec3::splat(s * 0.9), spin, 0.0, 0.3), &Look::flat(scale3(wallc, 0.6)));
                     }
                     2 => kit.spiral_stair(p - Vec3::Y * s, s * 0.5, s * 2.0, 10, t * 0.3, wallc, spec.accent),
@@ -1040,9 +1131,9 @@ impl Scene {
                 Style::Vast => match kind {
                     0 | 1 => {
                         // An island with a ruin on it, ringed.
-                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(s * 1.6, s * 1.8, s * 1.6), spin, pi, 0.0), &Look::flat(scale3(spec.floor, 0.5)));
+                        g.draw(gl, Mesh::Blend(Part::UnderRock2), &xform_rot(p, Vec3::new(s * 1.6, s * 1.8, s * 1.6), spin, 0.0, 0.0), &Look::flat(scale3(spec.floor, 0.5)));
                         kit.broken_column(p + Vec3::Y * s * 0.1, s * 1.6, s * 0.12, t, i as f32, wallc, spec.accent);
-                        g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::new(s * 0.5, s * 0.6, 0.0), Vec3::new(s * 0.2, s * 0.9, s * 0.2)), &Look::flat(wallc));
+                        g.draw(gl, Mesh::Blend(Part::SkyArch), &xform_rot(p + Vec3::new(s * 0.45, s * 1.25, 0.0), Vec3::splat(s * 1.0), spin, 0.0, 0.0), &Look::flat(wallc));
                     }
                     2 => kit.gimbal(p, s * 1.1, t * 0.05 + spin, &Look::glow(spec.accent, 0.3), s * 0.15),
                     3 => {
@@ -1050,14 +1141,14 @@ impl Scene {
                         kit.orbit(p, s * 1.6, 5, spin, 0.3, Mesh::Gem, s * 0.25, &Look::flat(scale3(spec.floor, 0.6)));
                     }
                     _ => {
-                        g.draw(gl, Mesh::Cone, &xform(p, Vec3::new(s * 0.5, s * 3.0, s * 0.5)), &Look::flat(wallc));
+                        g.draw(gl, Mesh::Blend(Part::SkySpire), &xform_rot(p, Vec3::new(s * 0.6, s * 3.0, s * 0.6), spin, 0.0, 0.0), &Look::flat(wallc));
                     }
                 },
                 Style::Playful => match kind {
                     0 | 1 => {
                         // A balloon on a curly string.
                         let hue = [[1.0, 0.4, 0.5], [0.4, 0.8, 1.0], [1.0, 0.85, 0.3], [0.6, 1.0, 0.5]][i % 4];
-                        g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(s * 0.8, s, s * 0.8)), &Look::glow(hue, 0.35));
+                        g.draw(gl, Mesh::Blend(Part::BalloonToy), &xform_rot(p, Vec3::new(s * 0.9, s, s * 0.9), spin, 0.0, 0.0), &Look::glow(hue, 0.35));
                         g.draw(gl, Mesh::Helix, &xform(p - Vec3::Y * s * 1.6, Vec3::new(s * 0.3, s * 1.3, s * 0.3)), &Look::flat([0.9, 0.9, 0.9]));
                     }
                     2 => {
@@ -1072,23 +1163,25 @@ impl Scene {
                     0 | 1 => {
                         // A drifting lantern.
                         let lp = p + Vec3::Y * ((t * 0.6 + i as f32 * 3.0) % 30.0);
-                        g.draw(gl, Mesh::Sphere, &xform(lp, Vec3::new(s * 0.25, s * 0.35, s * 0.25)), &Look::glow([1.0, 0.65, 0.3], 1.6));
-                        g.draw(gl, Mesh::Frame, &xform_rot(lp, Vec3::new(s * 0.32, s * 0.42, s * 0.32), spin, 0.0, 0.0), &Look::flat([0.3, 0.12, 0.08]));
+                        // A paper lantern (blend.rs), ribbed, with dark caps and a tassel.
+                        g.draw(gl, Mesh::Blend(Part::SkyLantern), &xform_rot(lp, Vec3::splat(s * 0.45), spin, 0.0, 0.0), &Look::glow([1.0, 0.65, 0.3], 1.6));
+                        g.draw(gl, Mesh::Blend(Part::SkyLanternFrame), &xform_rot(lp, Vec3::splat(s * 0.45), spin, 0.0, 0.0), &Look::flat([0.3, 0.12, 0.08]));
                     }
                     2 | 3 => {
                         // A floating bathhouse: tiers of roofs.
-                        g.draw(gl, Mesh::Cone, &xform_rot(p, Vec3::new(s * 1.4, s * 1.5, s * 1.4), spin, pi, 0.0), &Look::flat(scale3(spec.floor, 0.4)));
+                        // On its rock: tiers of timber house under curled roofs (blend.rs).
+                        g.draw(gl, Mesh::Blend(Part::UnderRock2), &xform_rot(p, Vec3::new(s * 1.4, s * 1.5, s * 1.4), spin, 0.0, 0.0), &Look::flat(scale3(spec.floor, 0.4)));
                         for k in 0..3 {
                             let kf = k as f32;
                             let w = s * (1.2 - kf * 0.3);
-                            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.6 + kf * 1.1) * s * 0.6, Vec3::new(w, s * 0.4, w)), &Look::flat(wallc));
-                            g.draw(gl, Mesh::Cone, &xform_rot(p + Vec3::Y * (0.95 + kf * 1.1) * s * 0.6, Vec3::new(w * 1.5, s * 0.3, w * 1.5), 0.785, 0.0, 0.0), &Look::flat([0.45, 0.12, 0.1]));
+                            g.draw(gl, Mesh::Blend(Part::WallHouse), &xform_rot(p + Vec3::Y * (0.6 + kf * 1.1) * s * 0.6, Vec3::new(w, s * 0.4, w), spin, 0.0, 0.0), &Look::flat(wallc));
+                            g.draw(gl, Mesh::Blend(Part::WallRoof), &xform_rot(p + Vec3::Y * (0.97 + kf * 1.1) * s * 0.6, Vec3::new(w * 1.5, s * 0.4, w * 1.5), spin, 0.0, 0.0), &Look::flat([0.45, 0.12, 0.1]));
                         }
                         g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * s * 0.5, Vec3::splat(s * 0.15)), &Look::glow([1.0, 0.7, 0.35], 1.5));
                     }
                     _ => {
                         // A spirit: a soft body trailing a twisted ribbon.
-                        g.draw(gl, Mesh::Sphere, &xform(p, Vec3::new(s * 0.5, s * 0.7, s * 0.5)), &Look::glow(mix(spec.accent, [1.0, 0.8, 0.5], 0.5), 0.7));
+                        g.draw(gl, Mesh::Blend(Part::SkySpirit), &xform_rot(p, Vec3::new(s * 0.8, s * 1.2, s * 0.8), spin, 0.0, 0.0), &Look::glow(mix(spec.accent, [1.0, 0.8, 0.5], 0.5), 0.7));
                         g.draw(gl, Mesh::Mobius, &xform_rot(p - Vec3::Y * s * 0.5, Vec3::splat(s * 1.4), t * 0.2, half, 0.0), &Look::glow([1.0, 0.95, 0.9], 0.4));
                     }
                 },
@@ -1111,6 +1204,41 @@ impl Scene {
             }
         }
         g.set_fog_cap(gl, 1.0);
+    }
+
+    /// Soft contact shadows under the clay things, as under models on a lit table: three
+    /// dark discs, each smaller and adding to the last, so the edge falls off.
+    fn draw_clay_shadows(&self, gl: &glow::Context, sim: &Sim, far: f32) {
+        if std::env::var_os("DREAMSCAPE_NOCLAY").is_some() {
+            return;
+        }
+        let g = &self.gfx;
+        let me = sim.p.pos;
+        let plane = sim.plane as u8;
+        let mut spots: Vec<(Vec3, f32)> = Vec::new();
+        if sim.level() == 0 {
+            for (cell, _) in &sim.dream.props {
+                if sim.dream.grid.at(cell.0 as i32, cell.1 as i32) == Cell::Wall {
+                    continue;
+                }
+                let (wx, wz) = Dream::center(*cell);
+                spots.push((Vec3::new(wx, 0.0, wz), 1.2));
+            }
+        }
+        spots.extend(sim.npcs.iter().filter(|n| n.plane == plane).map(|n| (n.pos, 0.75)));
+        spots.extend(sim.critters.iter().filter(|c| c.plane == plane).map(|c| (c.pos, 0.4)));
+        spots.extend(sim.foes.iter().filter(|f| !f.dead && !matches!(f.kind, FoeKind::Drifter | FoeKind::Moths)).map(|f| (f.pos, 1.1)));
+        g.set_blend(gl, true);
+        for (p, r) in spots {
+            if (p - me).length() > far {
+                continue;
+            }
+            for k in 0..3 {
+                let s = r * (1.0 - 0.25 * k as f32);
+                g.draw(gl, Mesh::Cylinder, &xform(Vec3::new(p.x, p.y + 0.02 + 0.004 * k as f32, p.z), Vec3::new(s * 2.0, 0.01, s * 2.0)), &Look::flat([0.0, 0.0, 0.0]).alpha(0.22));
+            }
+        }
+        g.set_blend(gl, false);
     }
 
     fn draw_props(&self, gl: &glow::Context, sim: &Sim, spec: &Spec, t: f32, far: f32) {
@@ -1236,13 +1364,16 @@ impl Scene {
                 Prop::Tree => match style {
                     Style::Spirit | Style::Vast => {
                         // Twisting trunk with tiers of floating canopy discs.
-                        g.draw(gl, Mesh::Helix, &xform_rot(at + Vec3::Y * 1.4, Vec3::new(0.9, 2.8, 0.9), h, 0.0, 0.0), &Look::flat([0.3, 0.22, 0.17]));
-                        g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.4, Vec3::new(0.35, 2.8, 0.35)), &Look::flat([0.28, 0.2, 0.16]));
+                        // A twisting trunk (blend.rs) holding up floating pads of leaves, with
+                        // reeds and toadstools round its roots.
+                        g.draw(gl, Mesh::Blend(Part::TreeTrunk), &xform_rot(at, Vec3::ONE, h, 0.0, 0.0), &Look::flat([0.3, 0.22, 0.17]));
                         for i in 0..3 {
                             let fi = i as f32;
                             let w = 3.0 - fi * 0.8;
-                            g.draw(gl, Mesh::Sphere, &xform_rot(at + Vec3::Y * (2.9 + fi * 0.75 + 0.05 * (t + fi).sin()), Vec3::new(w, 0.45, w), fi + h, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, fi * 0.15)));
+                            g.draw(gl, Mesh::Blend(Part::TreePad), &xform_rot(at + Vec3::Y * (2.9 + fi * 0.75 + 0.05 * (t + fi).sin()), Vec3::new(w, 1.2, w), fi + h, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, fi * 0.15)));
                         }
+                        g.draw(gl, Mesh::Blend(Part::Reeds), &xform_rot(at + Vec3::new(h.cos() * 1.1, 0.0, h.sin() * 1.1), Vec3::splat(1.1), h * 2.0, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.7), [0.45, 0.5, 0.3], 0.4)));
+                        g.draw(gl, Mesh::Blend(Part::Mushrooms), &xform_rot(at + Vec3::new(-h.sin() * 0.9, 0.0, h.cos() * 0.9), Vec3::splat(1.0), h, 0.0, 0.0), &Look::flat(mix(c, [0.85, 0.75, 0.65], 0.5)));
                         kit.orbit(at + Vec3::Y * 3.4, 1.8, 3, t * 0.3 + h, 0.2, Mesh::Sphere, 0.15, &Look::glow([1.0, 0.85, 0.5], 1.6));
                     }
                     Style::Trippy => {
@@ -1251,12 +1382,14 @@ impl Scene {
                     }
                     _ => {
                         // A trunk of stacked gems and a crown of leaf-planes.
-                        g.draw(gl, Mesh::Cylinder, &xform(at + Vec3::Y * 1.3, Vec3::new(0.4, 2.6, 0.4)), &Look::flat([0.28, 0.2, 0.16]));
-                        for i in 0..5 {
-                            let a = i as f32 / 5.0 * TAU + h;
-                            let o = Vec3::new(a.cos() * 0.8, 3.0 + (i % 2) as f32 * 0.5, a.sin() * 0.8);
-                            g.draw(gl, Mesh::Gem, &xform_rot(at + o, Vec3::new(1.3, 1.0, 1.3), a + t * 0.1, 0.3, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, 0.1 * i as f32)));
+                        // A trunk of stacked crystal nodes (blend.rs) and a crown of leaf blades.
+                        g.draw(gl, Mesh::Blend(Part::TreeCrystal), &xform_rot(at, Vec3::ONE, h, 0.0, 0.0), &Look::flat([0.28, 0.2, 0.16]));
+                        for i in 0..7 {
+                            let a = i as f32 / 7.0 * TAU + h;
+                            let sway = 0.06 * (t * 0.9 + i as f32).sin();
+                            g.draw(gl, Mesh::Blend(Part::TreeBlade), &xform_rot(at + Vec3::Y * (2.9 + (i % 2) as f32 * 0.2), Vec3::new(2.2, 1.8, 1.6), a + t * 0.05, 0.55 + 0.25 * (i % 3) as f32 + sway, 0.0), &Look::flat(mix(scale3(spec.floor, 0.8), c, 0.08 * i as f32)));
                         }
+                        g.draw(gl, Mesh::Blend(Part::Reeds), &xform_rot(at + Vec3::new(h.cos() * 1.0, 0.0, h.sin() * 1.0), Vec3::splat(0.9), h * 2.0, 0.0, 0.0), &Look::flat(mix(scale3(spec.floor, 0.7), c, 0.2)));
                     }
                 },
                 Prop::Hedge => {
@@ -2324,19 +2457,19 @@ impl Scene {
             // The sealed shard: dim, caged in turning rings.
             let p = sim.shard_pos + Vec3::Y * (1.2 + 0.15 * (t * 2.0).sin());
             g.set_fog_cap(gl, 0.35);
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.78, 0.0), &Look::glow([0.55, 0.45, 0.8], 0.6));
-            for k in 0..3 {
-                let a = t * (0.6 + k as f32 * 0.3);
-                g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.0, 2.0, 0.25), a, 0.8 + k as f32, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
-            }
+            // A crystal (blend.rs) locked in a wrought cage, a ring still turning round it.
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 0.5, 0.0, 0.2), &Look::glow([0.55, 0.45, 0.8], 0.6));
+            g.draw(gl, Mesh::Blend(Part::PickCage), &xform_rot(p - Vec3::Y * 0.1, Vec3::splat(1.5), -t * 0.25, 0.0, 0.0), &Look::glow([0.4, 0.3, 0.55], 0.4));
+            g.draw(gl, Mesh::Torus, &xform_rot(p, Vec3::new(2.2, 2.2, 0.2), t * 0.6, 0.8, 0.0), &Look::glow([0.62, 0.42, 0.95], 0.5));
             g.set_fog_cap(gl, 1.0);
         } else if !sim.shard_taken && !sim.dream.nightmare {
             let p = sim.shard_pos + Vec3::Y * (0.15 * (t * 2.0).sin());
             if sim.shard_visible_far() {
                 g.set_fog_cap(gl, 0.25);
             }
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5, 0.78, t * 0.9), &Look::glow([0.5, 1.0, 1.0], 1.6));
-            g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.55, 0.9, 0.55), t * 1.5 + 0.8, 0.78, -t * 0.9), &Look::glow([0.8, 1.0, 1.0], 1.6));
+            // The shard: a faceted crystal (blend.rs), a fainter twin turning inside it.
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.6, 1.0, 0.6), t * 1.5, 0.0, 0.15 * (t * 0.9).sin()), &Look::glow([0.5, 1.0, 1.0], 1.6));
+            g.draw(gl, Mesh::Blend(Part::PickShard), &xform_rot(p, Vec3::new(0.45, 0.8, 0.45), -t * 1.1 + 0.8, 0.0, 0.6), &Look::glow([0.8, 1.0, 1.0], 1.6));
             g.draw(gl, Mesh::Knot, &xform_rot(p, Vec3::splat(2.2), t * 0.7, 0.5 * (t * 0.5).sin(), 0.0), &Look::glow([0.5, 0.9, 1.0], 1.2));
             crate::models::Kit { g, gl }.orbit(p, 1.7, 5, t * 1.2, 0.6, Mesh::Gem, 0.18, &Look::glow([0.9, 1.0, 1.0], 1.8));
             g.set_blend(gl, true);
@@ -2364,6 +2497,25 @@ impl Scene {
         let col = if open { if sim.dream.nightmare { [1.0, 0.9, 0.6] } else { exit_color(sim, ei) } } else { [0.35, 0.1, 0.12] };
         g.set_fog_cap(gl, if open { 0.5 } else { 0.9 });
         g.draw(gl, Mesh::Cylinder, &xform(pp + Vec3::Y * 0.06, Vec3::new(3.0, 0.12, 3.0)), &Look::glow(col, if open { 0.8 } else { 0.2 }));
+        // The doorway itself (blend.rs), its shape telling the kind of dream beyond; it turns
+        // to face you.
+        {
+            use crate::route::Door;
+            let door = sim.dream.exits.get(ei).map(|e| e.door).unwrap_or_default();
+            let m = match door {
+                Door::Plain => Part::ExitPlain,
+                Door::Calm => Part::ExitCalm,
+                Door::Hunt => Part::ExitHunt,
+                Door::Hoard => Part::ExitHoard,
+                Door::Rest => Part::ExitRest,
+                Door::Moth => Part::ExitMoth,
+                Door::Red => Part::ExitRed,
+                Door::Rift => Part::ExitRift,
+            };
+            let to = sim.p.pos - pp;
+            let face = to.x.atan2(to.z);
+            g.draw(gl, Mesh::Blend(m), &xform_rot(pp + Vec3::Y * 0.12, Vec3::splat(0.85), face, 0.0, 0.0), &Look::glow(scale3(col, 0.6), if open { 0.45 } else { 0.08 }));
+        }
         for k in 0..8 {
             let a = k as f32 / 8.0 * std::f32::consts::TAU + t * 0.6;
             let r = 1.3;
@@ -2412,7 +2564,8 @@ impl Scene {
             for k in 0..4 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.785;
                 let o = Vec3::new(a.cos() * 4.2, 0.0, a.sin() * 4.2);
-                g.draw(gl, Mesh::Cone, &xform(c + o + Vec3::Y * 3.0, Vec3::new(0.9, 6.0, 0.9)), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
+                // A lamp tower (blend.rs): stacked stone, a gallery, a lantern cage.
+                g.draw(gl, Mesh::Blend(Part::PickBeacon), &xform_rot(c + o, Vec3::ONE, a, 0.0, 0.0), &Look::glow(scale3(mix(spec.wall, col, 0.35), 0.8), 0.15 + spec.mood.glow * 0.25));
                 g.draw(gl, Mesh::Sphere, &xform(c + o + Vec3::Y * (6.4 + 0.2 * (t * 2.0 + k as f32).sin()), Vec3::splat(0.5)), &Look::glow(col, 1.6));
             }
             g.set_blend(gl, true);
@@ -2437,7 +2590,7 @@ impl Scene {
             }
             let p = at(*c, 1.0 + 0.2 * (t * 2.5 + i as f32).sin());
             g.set_fog_cap(gl, 0.35);
-            g.draw(gl, Mesh::Octahedron, &xform_rot(p, Vec3::new(0.45, 0.7, 0.45), t * 2.0 + i as f32, 0.0, 0.0), &Look::glow([0.6, 1.0, 1.0], 1.7));
+            g.draw(gl, Mesh::Blend(Part::PickSplinter), &xform_rot(p, Vec3::new(0.45, 0.8, 0.45), t * 2.0 + i as f32, 0.0, 0.2), &Look::glow([0.6, 1.0, 1.0], 1.7));
             crate::models::Kit { g, gl }.gimbal(p, 0.65, t * 1.4 + i as f32, &Look::glow([0.7, 1.0, 1.0], 1.3), 0.12);
             g.set_blend(gl, true);
             g.draw(gl, Mesh::Cylinder, &xform(p + Vec3::Y * 10.0, Vec3::new(0.12, 20.0, 0.12)), &Look::glow([0.6, 1.0, 1.0], 1.4).alpha(0.3));
@@ -2459,13 +2612,17 @@ impl Scene {
                 continue;
             }
             if sim.caches_open[i] {
-                g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * 0.25, Vec3::new(0.9, 0.5, 0.7)), &Look::flat([0.35, 0.3, 0.25]));
+                // Opened: the chest (blend.rs) with its lid thrown back.
+                g.draw(gl, Mesh::Blend(Part::PickChest), &xform(p, Vec3::splat(0.9)), &Look::flat([0.35, 0.3, 0.25]));
+                g.draw(gl, Mesh::Blend(Part::PickChestLid), &xform_rot(p + Vec3::new(0.0, 0.54, -0.34), Vec3::splat(0.9), 0.0, -1.9, 0.0), &Look::flat([0.3, 0.25, 0.2]));
                 continue;
             }
             let bob = 0.06 * (t * 3.0 + i as f32).sin();
-            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.35 + bob), Vec3::new(1.0, 0.7, 0.8)), &Look::glow([0.95, 0.7, 0.25], 0.5));
-            g.draw(gl, Mesh::Cube, &xform(p + Vec3::Y * (0.78 + bob), Vec3::new(1.06, 0.18, 0.86)), &Look::glow([1.0, 0.85, 0.4], 1.2));
-            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.4 + bob) + Vec3::Z * 0.42, Vec3::splat(0.18)), &Look::glow([1.0, 1.0, 0.8], 1.6));
+            // A little travelling chest (blend.rs), its lid lifting on its hum, light at the lock.
+            let hum = 0.12 + 0.1 * (t * 3.0 + i as f32).sin();
+            g.draw(gl, Mesh::Blend(Part::PickChest), &xform(p + Vec3::Y * bob, Vec3::ONE), &Look::glow([0.95, 0.7, 0.25], 0.5));
+            g.draw(gl, Mesh::Blend(Part::PickChestLid), &xform_rot(p + Vec3::new(0.0, 0.6 + bob, -0.38), Vec3::ONE, 0.0, -hum, 0.0), &Look::glow([1.0, 0.85, 0.4], 1.2));
+            g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.48 + bob) + Vec3::Z * 0.41, Vec3::splat(0.1)), &Look::glow([1.0, 1.0, 0.8], 1.6));
             g.draw(gl, Mesh::Frame, &xform_rot(p + Vec3::Y * (0.9 + bob * 2.0), Vec3::splat(1.6), t * 0.4, 0.62, 0.78), &Look::glow([1.0, 0.8, 0.35], 0.9));
             g.draw(gl, Mesh::Spiky, &xform_rot(p + Vec3::Y * (2.0 + bob * 3.0), Vec3::splat(0.45), t, 0.0, 0.0), &Look::glow([1.0, 0.9, 0.5], 1.6));
             g.set_blend(gl, true);
@@ -2495,8 +2652,9 @@ impl Scene {
                 let cream = [1.0, 0.93, 0.7];
                 let bob = 0.12 * (t * 2.2).sin();
                 let p = at(c, 1.15 + bob);
-                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.9, 0.06, 1.2), t * 0.6, 0.2, 0.1), &Look::glow([0.95, 0.86, 0.62], 0.45));
-                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * 0.04, Vec3::new(0.84, 0.03, 0.55), t * 0.6, 0.2, 0.1), &Look::glow([0.85, 0.7, 0.4], 0.5));
+                // A folded letter (blend.rs), its flap lifted, a wax seal on it.
+                g.draw(gl, Mesh::Blend(Part::PickLetter), &xform_rot(p, Vec3::ONE, t * 0.6, 0.2, 0.1), &Look::glow([0.95, 0.86, 0.62], 0.45));
+                g.draw(gl, Mesh::Blend(Part::PickLetterSeal), &xform_rot(p, Vec3::ONE, t * 0.6, 0.2, 0.1), &Look::glow([0.75, 0.2, 0.18], 0.6));
                 g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.55 + 0.1 * (t * 3.0).sin()), Vec3::splat(0.14)), &Look::glow([1.0, 1.0, 0.85], 1.8));
                 g.set_fog_cap(gl, 0.3);
                 g.set_blend(gl, true);
@@ -2514,6 +2672,14 @@ impl Scene {
                 self.draw_effect_item(gl, e, at(c, 0.0), t);
             }
         }
+        // Debug: DREAMSCAPE_DOOR_ROW=1 stands every kind of exit doorway in a row ahead.
+        if std::env::var("DREAMSCAPE_DOOR_ROW").is_ok() {
+            let parts = [Part::ExitPlain, Part::ExitCalm, Part::ExitHunt, Part::ExitHoard, Part::ExitRest, Part::ExitMoth, Part::ExitRed, Part::ExitRift];
+            for (i, m) in parts.iter().enumerate() {
+                let at = sim.p.pos + Vec3::new(-10.5 + i as f32 * 3.0, 0.0, -9.0);
+                g.draw(gl, Mesh::Blend(*m), &xform(at, Vec3::splat(0.85)), &Look::glow(scale3(plain_exit_color(i), 0.6), 0.45));
+            }
+        }
         // Debug: DREAMSCAPE_FX_ROW=1 lays every effect out in a row ahead, for a close-up.
         if std::env::var("DREAMSCAPE_FX_ROW").is_ok() {
             for (i, e) in crate::effects::ALL.iter().enumerate() {
@@ -2527,11 +2693,9 @@ impl Scene {
                 let bob = 0.1 * (t * 1.8).sin();
                 let p = at(c, 1.05 + bob);
                 let yaw = t * 0.9;
-                g.draw(gl, Mesh::Cube, &xform_rot(p, Vec3::new(0.62, 0.9, 0.07), yaw, 0.0, 0.08), &Look::glow(foil, 0.9));
-                // The crimped ends, a shade darker.
-                for dy in [-0.47f32, 0.47] {
-                    g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * dy, Vec3::new(0.66, 0.06, 0.09), yaw, 0.0, 0.08), &Look::glow(mix(spec.accent, [0.2, 0.2, 0.3], 0.3), 1.0));
-                }
+                // A pillowed foil wrapper (blend.rs); the crimped ends a shade darker.
+                g.draw(gl, Mesh::Blend(Part::PickPacket), &xform_rot(p, Vec3::ONE, yaw, 0.0, 0.08), &Look::glow(foil, 0.9));
+                g.draw(gl, Mesh::Blend(Part::PickPacketCrimp), &xform_rot(p, Vec3::ONE, yaw, 0.0, 0.08), &Look::glow(mix(spec.accent, [0.2, 0.2, 0.3], 0.3), 1.0));
                 g.draw(gl, Mesh::Sphere, &xform(p + Vec3::Y * (0.75 + 0.08 * (t * 3.0).sin()), Vec3::splat(0.11)), &Look::glow(foil, 1.8));
                 g.set_fog_cap(gl, 0.3);
                 g.set_blend(gl, true);
@@ -3113,6 +3277,7 @@ impl Scene {
     /// A person: a robe cut to how they carry themselves, a head, arms, the tool of their
     /// trade, and a soft glow of their weight's colour.
     fn draw_person(&self, gl: &glow::Context, l: &crate::meet::Look, at: Vec3, face: f32, t: f32, alpha: f32, seed: f32) {
+        use crate::blend::Part;
         use crate::meet::Prop;
         let g = &self.gfx;
         let kit = crate::models::Kit { g, gl };
@@ -3138,7 +3303,7 @@ impl Scene {
         let lean = fwd * l.stoop * 0.55;
         // The robe, shoulders, head.
         g.draw(gl, Mesh::Blend(crate::blend::Part::PersonRobe), &xform_rot(p, Vec3::new(w * breathe, h, w * breathe), face, 0.0, 0.0), &Look::flat(cloth).alpha(alpha));
-        g.draw(gl, Mesh::Sphere, &xform_rot(p + Vec3::Y * h * 0.74 + lean * 0.6, Vec3::new(0.95 * w, 0.42, 0.62 * w), face, 0.0, 0.0), &Look::flat(light).alpha(alpha));
+        g.draw(gl, Mesh::Blend(Part::PersonMantle), &xform_rot(p + Vec3::Y * h * 0.74 + lean * 0.6, Vec3::new(0.95 * w, 0.42, 0.62 * w), face, 0.0, 0.0), &Look::flat(light).alpha(alpha));
         let head = top + Vec3::Y * 0.28 + lean;
         g.draw(gl, Mesh::Blend(crate::blend::Part::PersonHead), &xform_rot(head, Vec3::ONE, face, 0.0, 0.0), &Look::flat(skin).alpha(alpha));
         // Hair or a hood, so each has a silhouette of their own.
@@ -3157,54 +3322,44 @@ impl Scene {
         let shoulder_r = p + Vec3::Y * h * 0.72 + lean * 0.6 + side * 0.5 * w;
         let hand_l = p + Vec3::Y * h * 0.42 + fwd * 0.2 - side * 0.62 * w + lean * 0.5;
         let hand_r = p + Vec3::Y * h * 0.5 + fwd * 0.55 + side * 0.5 * w;
-        kit.limb(Mesh::Cylinder, shoulder_l, hand_l, 0.07, &Look::flat(light).alpha(alpha));
-        kit.limb(Mesh::Cylinder, shoulder_r, hand_r, 0.07, &Look::flat(light).alpha(alpha));
+        // Sleeved arms and hands, sculpted in Blender (blend.rs).
+        kit.limb(Mesh::Blend(Part::PersonArm), shoulder_l, hand_l, 0.09, &Look::flat(light).alpha(alpha));
+        kit.limb(Mesh::Blend(Part::PersonArm), shoulder_r, hand_r, 0.09, &Look::flat(light).alpha(alpha));
         for hnd in [hand_l, hand_r] {
-            g.draw(gl, Mesh::Sphere, &xform(hnd, Vec3::splat(0.17)), &Look::flat(skin).alpha(alpha));
+            g.draw(gl, Mesh::Blend(Part::PersonHand), &xform_rot(hnd + Vec3::Y * 0.06, Vec3::splat(0.3), face, 0.0, 0.0), &Look::flat(skin).alpha(alpha));
         }
+        let held = |part: Part, at: Vec3, pitch: f32, look: &Look| g.draw(gl, Mesh::Blend(part), &xform_rot(at, Vec3::ONE, face, pitch, 0.0), look);
         // The tool of their trade.
         let warm = [1.0, 0.85, 0.55];
         match l.prop {
             Prop::Lantern => {
-                g.draw(gl, Mesh::Cylinder, &xform(hand_r - Vec3::Y * 0.2, Vec3::new(0.2, 0.28, 0.2)), &Look::flat(dark).alpha(alpha));
-                g.draw(gl, Mesh::Sphere, &xform(hand_r - Vec3::Y * 0.2, Vec3::splat(0.22)), &Look::glow(warm, 1.6).alpha(alpha));
+                held(Part::PropLantern, hand_r, 0.0, &Look::flat(dark).alpha(alpha));
+                held(Part::PropLanternGlass, hand_r, 0.0, &Look::glow(warm, 1.6).alpha(alpha));
             }
-            Prop::Book => g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.08, Vec3::new(0.34, 0.07, 0.44), face, 0.25, 0.0), &Look::flat([0.55, 0.3, 0.25]).alpha(alpha)),
-            Prop::Tray => {
-                g.draw(gl, Mesh::Cylinder, &xform(hand_r + Vec3::Y * 0.05, Vec3::new(0.7, 0.04, 0.7)), &Look::flat([0.75, 0.75, 0.78]).alpha(alpha));
-                g.draw(gl, Mesh::Sphere, &xform(hand_r + Vec3::Y * 0.2, Vec3::splat(0.2)), &Look::flat([0.95, 0.9, 0.85]).alpha(alpha));
-            }
-            Prop::Tool => {
-                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.35, hand_r + Vec3::Y * 0.35, 0.035, &Look::flat([0.5, 0.35, 0.2]).alpha(alpha));
-                g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.38, Vec3::new(0.3, 0.12, 0.1), face, 0.0, 0.0), &Look::flat([0.7, 0.72, 0.75]).alpha(alpha));
-            }
+            Prop::Book => held(Part::PropBook, hand_r + Vec3::Y * 0.05, 0.25, &Look::flat([0.55, 0.3, 0.25]).alpha(alpha)),
+            Prop::Tray => held(Part::PropTray, hand_r, 0.0, &Look::flat([0.82, 0.8, 0.78]).alpha(alpha)),
+            Prop::Tool => held(Part::PropWrench, hand_r, 0.0, &Look::flat([0.7, 0.72, 0.75]).alpha(alpha)),
             Prop::Flowers => {
+                held(Part::PropStems, hand_r, 0.0, &Look::flat([0.3, 0.55, 0.3]).alpha(alpha));
                 for k in 0..3 {
                     let o = (k as f32 - 1.0) * 0.1;
-                    kit.limb(Mesh::Cylinder, hand_r, hand_r + Vec3::new(0.0, 0.5, 0.0) + side * o * 2.0, 0.02, &Look::flat([0.3, 0.55, 0.3]).alpha(alpha));
-                    g.draw(gl, Mesh::Sphere, &xform(hand_r + Vec3::new(0.0, 0.55, 0.0) + side * o * 2.0, Vec3::splat(0.16)), &Look::glow([[1.0, 0.6, 0.7], [1.0, 0.85, 0.4], [0.9, 0.7, 1.0]][k], 0.7).alpha(alpha));
+                    g.draw(gl, Mesh::Blend(Part::PropBloom), &xform_rot(hand_r + Vec3::new(0.0, 0.52, 0.0) + side * o * 2.0, Vec3::splat(1.2), face + k as f32, 0.5, 0.0), &Look::glow([[1.0, 0.6, 0.7], [1.0, 0.85, 0.4], [0.9, 0.7, 1.0]][k], 0.7).alpha(alpha));
                 }
             }
             Prop::Satchel => {
-                g.draw(gl, Mesh::Cube, &xform_rot(p + Vec3::Y * h * 0.38 + side * 0.62 * w, Vec3::new(0.2, 0.42, 0.5), face, 0.0, 0.0), &Look::flat([0.5, 0.38, 0.25]).alpha(alpha));
+                held(Part::PropSatchel, p + Vec3::Y * h * 0.38 + side * 0.62 * w, 0.0, &Look::flat([0.5, 0.38, 0.25]).alpha(alpha));
                 kit.limb(Mesh::Cylinder, shoulder_r, p + Vec3::Y * h * 0.5 + side * 0.62 * w, 0.03, &Look::flat(dark).alpha(alpha));
             }
             Prop::Headset => {
-                g.draw(gl, Mesh::Torus, &xform_rot(head + Vec3::Y * 0.12, Vec3::new(0.75, 0.75, 0.12), face, 0.0, 0.0), &Look::flat([0.2, 0.2, 0.25]).alpha(alpha));
-                g.draw(gl, Mesh::Sphere, &xform(head + fwd * 0.18 - side * 0.12 - Vec3::Y * 0.12, Vec3::splat(0.07)), &Look::glow([0.5, 1.0, 0.8], 1.2).alpha(alpha));
+                held(Part::PropHeadset, head, 0.0, &Look::flat([0.2, 0.2, 0.25]).alpha(alpha));
+                g.draw(gl, Mesh::Sphere, &xform(head + fwd * 0.22 - side * 0.12 - Vec3::Y * 0.14, Vec3::splat(0.05)), &Look::glow([0.5, 1.0, 0.8], 1.2).alpha(alpha));
             }
-            Prop::Clipboard => g.draw(gl, Mesh::Cube, &xform_rot(hand_r + Vec3::Y * 0.12, Vec3::new(0.34, 0.46, 0.04), face, 0.0, 0.0), &Look::flat([0.85, 0.82, 0.7]).alpha(alpha)),
-            Prop::Bucket => {
-                g.draw(gl, Mesh::Cylinder, &xform(hand_r - Vec3::Y * 0.3, Vec3::new(0.34, 0.34, 0.34)), &Look::flat([0.4, 0.55, 0.65]).alpha(alpha));
-                g.draw(gl, Mesh::Torus, &xform_rot(hand_r - Vec3::Y * 0.1, Vec3::new(0.34, 0.34, 0.05), face, 0.0, 0.0), &Look::flat([0.6, 0.6, 0.62]).alpha(alpha));
-            }
-            Prop::Instrument => {
-                g.draw(gl, Mesh::Sphere, &xform_rot(hand_r - Vec3::Y * 0.15, Vec3::new(0.34, 0.42, 0.12), face, 0.0, 0.0), &Look::flat([0.7, 0.42, 0.2]).alpha(alpha));
-                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.1, hand_r + Vec3::Y * 0.7 + side * 0.1, 0.03, &Look::flat([0.4, 0.28, 0.18]).alpha(alpha));
-            }
+            Prop::Clipboard => held(Part::PropClipboard, hand_r + Vec3::Y * 0.12, 0.0, &Look::flat([0.85, 0.82, 0.7]).alpha(alpha)),
+            Prop::Bucket => held(Part::PropBucket, hand_r, 0.0, &Look::flat([0.5, 0.6, 0.68]).alpha(alpha)),
+            Prop::Instrument => held(Part::PropViolin, hand_r, 0.0, &Look::flat([0.7, 0.42, 0.2]).alpha(alpha)),
             Prop::Brush => {
-                kit.limb(Mesh::Cylinder, hand_r - Vec3::Y * 0.2, hand_r + Vec3::Y * 0.4, 0.03, &Look::flat([0.45, 0.35, 0.25]).alpha(alpha));
-                g.draw(gl, Mesh::Cone, &xform(hand_r + Vec3::Y * 0.5, Vec3::new(0.1, 0.2, 0.1)), &Look::glow(l.glow, 1.0).alpha(alpha));
+                held(Part::PropBrush, hand_r, 0.0, &Look::flat([0.45, 0.35, 0.25]).alpha(alpha));
+                held(Part::PropBrushTip, hand_r + Vec3::Y * 0.52, 0.0, &Look::glow(l.glow, 1.0).alpha(alpha));
             }
         }
         // How they carry the weight (a hint, never a label).
@@ -3221,24 +3376,23 @@ impl Scene {
             // Guilt: a stone on a cord.
             (_, true, ..) => {
                 kit.limb(Mesh::Cylinder, top + lean, p + Vec3::Y * h * 0.52 + fwd * 0.35 + lean, 0.015, &Look::flat(dark).alpha(alpha));
-                g.draw(gl, Mesh::Gem, &xform(p + Vec3::Y * h * 0.48 + fwd * 0.38 + lean, Vec3::splat(0.2)), &Look::flat([0.25, 0.22, 0.3]).alpha(alpha));
+                g.draw(gl, Mesh::Blend(Part::PropStone), &xform_rot(p + Vec3::Y * h * 0.48 + fwd * 0.38 + lean, Vec3::splat(0.32), face, 0.0, 0.0), &Look::flat([0.25, 0.22, 0.3]).alpha(alpha));
             }
             // Pressure: a stack balanced overhead.
             (_, _, true, ..) => {
                 for k in 0..3 {
                     let wob = (t * 1.3 + k as f32).sin() * 0.03 * (k as f32 + 1.0);
-                    g.draw(gl, Mesh::Cube, &xform_rot(head + Vec3::new(wob, 0.55 + k as f32 * 0.2, 0.0), Vec3::new(0.5 - k as f32 * 0.06, 0.18, 0.4), face + wob * 3.0, 0.0, 0.0), &Look::glow(mix(w_acc, [1.0, 1.0, 1.0], 0.3), 0.5).alpha(alpha));
+                    g.draw(gl, Mesh::Blend(Part::PropStackBook), &xform_rot(head + Vec3::new(wob, 0.55 + k as f32 * 0.2, 0.0), Vec3::new(0.5 - k as f32 * 0.06, 0.18, 0.4), face + wob * 3.0, 0.0, 0.0), &Look::glow(mix(w_acc, [1.0, 1.0, 1.0], 0.3), 0.5).alpha(alpha));
                 }
             }
             // Loneliness: a second glass of light beside them, set for no one.
             (_, _, _, true, ..) => {
                 let seat = p + side * 1.7 + fwd * 0.2;
-                g.draw(gl, Mesh::Cylinder, &xform(seat + Vec3::Y * 0.5, Vec3::new(0.7, 0.05, 0.7)), &Look::glow(w_acc, 0.5).alpha(0.35 * alpha));
-                g.draw(gl, Mesh::Cylinder, &xform(seat + Vec3::Y * 0.25, Vec3::new(0.1, 0.5, 0.1)), &Look::glow(w_acc, 0.5).alpha(0.3 * alpha));
+                g.draw(gl, Mesh::Blend(Part::PropGlass), &xform(seat + Vec3::Y * 0.45, Vec3::new(0.55, 0.9, 0.55)), &Look::glow(w_acc, 0.5).alpha(0.4 * alpha));
             }
             // Insomnia: a thin moon turning near the head, and stars.
             (_, _, _, _, true, _) => {
-                g.draw(gl, Mesh::Torus, &xform_rot(head + Vec3::new(0.0, 0.9, 0.0), Vec3::new(0.7, 0.7, 0.07), t * 0.6, 0.5, 0.0), &Look::glow([0.9, 0.92, 1.0], 1.3).alpha(0.9 * alpha));
+                g.draw(gl, Mesh::Blend(Part::PropMoon), &xform_rot(head + Vec3::new(0.0, 0.9, 0.0), Vec3::splat(0.6), t * 0.6, 0.0, 0.2), &Look::glow([0.9, 0.92, 1.0], 1.3).alpha(0.9 * alpha));
                 for k in 0..4 {
                     let a = k as f32 * 1.6 + t * 0.4;
                     g.draw(gl, Mesh::Octahedron, &xform_rot(head + Vec3::new(a.cos() * 0.9, 0.5 + 0.4 * (a * 2.0).sin(), a.sin() * 0.9), Vec3::splat(0.08), t, 0.0, 0.0), &Look::glow([0.9, 0.92, 1.0], 1.6).alpha(0.8 * alpha));
@@ -3247,7 +3401,9 @@ impl Scene {
             // Heartbreak: a gem, split in two, held apart at the chest.
             (_, _, _, _, _, true) => {
                 for sgn in [-1.0f32, 1.0] {
-                    g.draw(gl, Mesh::Gem, &xform_rot(p + Vec3::Y * h * 0.58 + fwd * 0.6 + side * 0.14 * sgn, Vec3::new(0.16, 0.26, 0.16), t * 0.5 * sgn, 0.0, 0.3 * sgn), &Look::glow(w_acc, 1.4).alpha(alpha));
+                    // Each half turned so its broken edge faces the other.
+                    let turn = face + if sgn > 0.0 { std::f32::consts::PI } else { 0.0 } + 0.15 * (t * 0.5).sin() * sgn;
+                    g.draw(gl, Mesh::Blend(Part::PropHeartHalf), &xform_rot(p + Vec3::Y * h * 0.58 + fwd * 0.6 + side * 0.14 * sgn, Vec3::splat(0.36), turn, 0.0, 0.3 * sgn), &Look::glow(w_acc, 1.4).alpha(alpha));
                 }
             }
             // Grief and burnout: small things falling, cold and warm.
@@ -3283,8 +3439,19 @@ impl Scene {
             g.set_blend(gl, true);
             let a = sh.fade;
             // A faint violet rim, then the dark body: you, with the light taken out.
-            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size * 1.16, spin, 0.0, 0.0), &Look::glow([0.4, 0.25, 0.8], 0.9).alpha(0.35 * a));
-            g.draw(gl, Mesh::Octahedron, &xform_rot(centre, size, spin, 0.0, 0.0), &Look::flat([0.015, 0.01, 0.04]).alpha(0.94 * a));
+            // A hooded figure (blend.rs), smeared at the hem and fingertips, no face but two
+            // pin-lights where its eyes should be.
+            let _ = (size, spin);
+            let feet = sh.pos + Vec3::Y * bob;
+            let sway = 0.04 * (t * 1.1).sin();
+            g.draw(gl, Mesh::Blend(Part::ShadowBody), &xform_rot(feet - Vec3::Y * 0.04, Vec3::new(1.07, 1.03, 1.07), sh.face, 0.0, sway), &Look::glow([0.4, 0.25, 0.8], 0.9).alpha(0.35 * a));
+            g.draw(gl, Mesh::Blend(Part::ShadowBody), &xform_rot(feet, Vec3::ONE, sh.face, 0.0, sway), &Look::flat([0.015, 0.01, 0.04]).alpha(0.94 * a));
+            let fwd = Vec3::new(sh.face.sin(), 0.0, sh.face.cos());
+            let side = Vec3::new(fwd.z, 0.0, -fwd.x);
+            let blink = if (t * 0.6).sin() > 0.97 { 0.2 } else { 1.0 };
+            for s in [-1.0f32, 1.0] {
+                g.draw(gl, Mesh::Sphere, &xform(feet + Vec3::Y * 1.64 + fwd * 0.17 + side * 0.055 * s, Vec3::new(0.035, 0.035 * blink, 0.035)), &Look::glow([0.85, 0.75, 1.0], 2.0).alpha(a));
+            }
             for k in 0..5 {
                 let kf = k as f32;
                 let rise = (t * 0.5 + kf * 0.2) % 1.0;

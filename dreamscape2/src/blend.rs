@@ -49,6 +49,36 @@ parts!(
     WhaleBody, WhaleTail, TrainCar, TinyHouse, BusStop, PaperBird,
     // The basement.
     MusicBox, MusicLid, Dancer, Plinth, Armchair,
+    // The recurring real place (place.rs), split by tone: base, A accent, D dark, L light.
+    PlSeats, PlSeatsD, PlSeatsA, PlSign, PlSignD, PlSignL, PlMachines, PlMachinesD, PlMachinesA,
+    PlShelves, PlShelvesD, PlShelvesA, PlLift, PlLiftD, PlLiftL, PlStairs, PlStairsA, PlStairsD,
+    PlBooth, PlBoothD, PlBoothA, PlBench, PlBenchD, PlLampD, PlLampL, PlRailingA, PlRailingD,
+    PlLockers, PlLockersD, PlLockersA, PlDoor, PlDoorA, PlDoorD, PlDoorL, PlPillar, PlPillarD, PlPillarA,
+    PlClockD, PlClockA, PlBarrier, PlBarrierD, PlBarrierA, PlDesk, PlDeskA, PlDeskD, PlDeskL, PlTree, PlTreeD,
+    // Island floors: tile tops (unit cube) and hanging undersides (unit, top at y 0.5).
+    TileStone, TileFloor, TileSoft, TileEarth,
+    UnderRock, UnderRock2, UnderRoots, UnderFound, UnderCloud,
+    // Your hands (wrist origin, fingers up, palm to your eyes).
+    // Dream walls, a kit per style.
+    WallPanel, WallPanel2, WallColumn, WallCapstone, WallGumdrop, WallHouse, WallRoof, WallTwist,
+    // Trees and plants.
+    TreeTrunk, TreePad, TreeCrystal, TreeBlade, Reeds, Mushrooms,
+    // Other dreamers: shoulders, arms, hands, trade tools and the weights they carry.
+    PersonMantle, PersonArm, PersonHand,
+    PropLantern, PropLanternGlass, PropBook, PropTray, PropWrench, PropStems, PropBloom, PropSatchel,
+    PropHeadset, PropClipboard, PropBucket, PropViolin, PropBrush, PropBrushTip,
+    PropStone, PropStackBook, PropGlass, PropMoon, PropHeartHalf,
+    // The shadow you.
+    ShadowBody,
+    // Far sky pieces.
+    SkyCottage, SkyCottageRoof, SkyArch, SkySpire, BalloonToy, SkyLantern, SkyLanternFrame, SkySpirit,
+    // Pickups and markers.
+    PickShard, PickCage, PickSplinter, PickLetter, PickLetterSeal, PickChest, PickChestLid, PickPacket, PickPacketCrimp, PickBeacon,
+    // Exit doorways, one per door kind (route.rs).
+    ExitPlain, ExitCalm, ExitHunt, ExitHoard, ExitRest, ExitMoth, ExitRed, ExitRift,
+    // The basement's leftovers, and the objects the notes speak of.
+    BaseRug, BaseCellarDoor, BaseStep, BaseJournal, BaseFrame,
+    ObjPlane, ObjKey, ObjSeed, ObjBark, ObjLeaf, ObjPhoto, ObjPage,
 );
 
 const SRC: &str = include_str!("../assets/models/dreamscape.obj");
@@ -130,7 +160,9 @@ mod tests {
     #[test]
     fn parts_stay_light_for_the_web() {
         let total: usize = parse_obj(SRC).iter().map(|(_, m)| m.indices.len() / 3).sum();
-        assert!(total < 60_000, "{total} triangles");
+        // Raised from 60k for the third batch (the real place, floors and more): still one
+        // upload at start, and each part is drawn on its own, so the web build stays light.
+        assert!(total < 90_000, "{total} triangles");
     }
 
     #[test]

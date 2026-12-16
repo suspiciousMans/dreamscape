@@ -84,7 +84,7 @@ as `Mesh::Blend(Part::…)` in one colour. To change a model, edit its function 
 `none` just clears the floor), `DREAMSCAPE_PROPS=Pillar,Doorway,...` does the same with props,
 `DREAMSCAPE_FX=Umbrella` lays an effect ahead, `DREAMSCAPE_FX_ROW=1` lays all six out, `DREAMSCAPE_WEAR=Lamp`
 puts one on, `DREAMSCAPE_GRAY_AT=metres` stands the Gray Man ahead, and `DREAMSCAPE_SIGHT_NOW=i`
-(`DREAMSCAPE_SIGHT_AGE=seconds`) shows a sighting.
+(`DREAMSCAPE_SIGHT_AGE=seconds`) shows a sighting. `DREAMSCAPE_DOOR_ROW=1` stands every kind of exit doorway in a row ahead. `DREAMSCAPE_HANDS=1` raises your hands at once (shoot at `DREAMSCAPE_SHOT_AT=30`..`60`); they are James's real hands, cut out of his video and photos by `python3 -I tools/handcut/cut.py VIDEO PHOTO_DIR` (u2net via `pip install rembg opencv-python-headless`, plus `pngquant`), which also writes `src/hand_pics.rs`. `DREAMSCAPE_HANDS_DEMO=1` plays every hand gesture in turn; add `DREAMSCAPE_REC=dir` to save each frame for a video. Hand emotes (hold V in play): `DREAMSCAPE_EMOTE=thumbs_up` plays one at frame `DREAMSCAPE_EMOTE_AT` (default 20); `DREAMSCAPE_WHEEL=wave` holds the wheel open on it; `DREAMSCAPE_EMOTE_DEMO=440` plays the wheel and every emote in turn (record with `DREAMSCAPE_REC=dir DREAMSCAPE_REC_FROM=430`). `DREAMSCAPE_NOCLAY=1` turns the clay look off (for comparisons); `DREAMSCAPE_NOFP=1` hides your hands. The claymation trial dream is the Garden (`scene::clay_level`); `DREAMSCAPE_CLAYLEVEL=Theme` tries it in another dream.
 
 ## Testing
 `cargo test` runs headless tests, including a bot that finishes every theme at several depths and a
@@ -132,3 +132,13 @@ cargo test --release     # storyscript tests check the script loads and answers
 
 Oxidized has no string methods, only free functions (`starts_with(s, p)`, `replace(s, a, b)`), and a script `ui_text`
 answer with a missing slot is treated as no answer.
+
+## House style: the night-printed journal
+Every dream is drawn like an engraving pulled on warm paper, and every screen is set like the journal it is
+printed in. Shaders: `mesh.frag` cuts shadows with screen-space hatching (cross-hatched in deep shade) and inks
+the contours of props and beings; `sky.frag` rules the sky with lines of latitude and outlines the clouds;
+`post.frag` lays the frame between one ink and one paper, inks edges, adds paper tooth and a plate-mark vignette
+(amount in overlay slot `look::PRINT_SLOT`, from `Mood::print()`; the retro looks keep their own character).
+Interface: `src/plate.rs` holds the inks (bone, night, rubric red, ochre, verdigris, madder), the type (IM Fell
+English roman, italic and small caps; IBM Plex Mono for keys only, both OFL) and the pieces (plates, rules,
+lozenges, keycaps, dotted leaders, the engraved eye). Lines written in capitals are set in small capitals.
