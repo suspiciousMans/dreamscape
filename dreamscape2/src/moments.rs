@@ -125,19 +125,6 @@ pub fn draw_lucid_meter(p: &Painter, m: &Metrics, sim: &crate::sim::Sim, t: f32)
     bar.right() + 12.0 * u
 }
 
-/// Looking at your hands: the world dims behind them and the words come. The hands
-/// (too many fingers until you look properly) are drawn in the scene.
-/// Your right hand as pixel art, rendered by tools/blender/render_hands.py: four frames of
-/// the dream hand (six fingers, wriggling) and two of the true one. The left is its mirror.
-const HAND_PNGS: [&[u8]; 6] = [
-    include_bytes!("../assets/hands/six_0.png"),
-    include_bytes!("../assets/hands/six_1.png"),
-    include_bytes!("../assets/hands/six_2.png"),
-    include_bytes!("../assets/hands/six_3.png"),
-    include_bytes!("../assets/hands/five_0.png"),
-    include_bytes!("../assets/hands/five_1.png"),
-];
-
 thread_local! {
     static HAND_TEX: std::cell::RefCell<std::collections::HashMap<&'static str, Vec<TextureHandle>>> = std::cell::RefCell::new(Default::default());
 }
@@ -152,7 +139,9 @@ pub fn load_hand_textures(p: &Painter, key: &'static str, pngs: &[&[u8]]) -> Vec
                     let img = image::load_from_memory(png).expect("hand png").to_rgba8();
                     let size = [img.width() as usize, img.height() as usize];
                     let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-                    p.ctx().load_texture(key, ci, TextureOptions::NEAREST)
+                    // James's real hands are photographs: smooth. Anything else is pixel art.
+                    let filter = if key == "real" { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
+                    p.ctx().load_texture(key, ci, filter)
                 })
                 .collect()
         });
@@ -174,6 +163,8 @@ pub fn hand_quad(p: &Painter, tex: TextureId, wrist: Pos2, w: f32, h: f32, roll:
     p.add(Shape::mesh(mesh));
 }
 
+/// Looking at your hands: the world dims behind them and the words come. The hands
+/// (too many fingers until you look properly) are drawn in the scene.
 pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     if l.hands <= 0.0 {
         return;
@@ -186,13 +177,15 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
     let fall = (1.0 - (k - 0.9).max(0.0) * 10.0).clamp(0.0, 1.0);
     let dim = 0.35 * fall;
     p.rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(m.w, m.h)), 0.0, a(Color32::from_rgb(8, 6, 20), dim * rise));
-    // Your hands, held up from the bottom of the screen: pixel art at a whole-number scale.
-    let texs = load_hand_textures(p, "palms", &HAND_PNGS);
+    // Your own palms (James's photos), held up from the bottom of the screen: until you look
+    // properly, the dream hand has six fingers that will not keep still.
+    let texs = crate::fphands::pics(p);
     let lift = rise * fall;
-    let frame = if clear > 0.0 { 4 + ((t * 2.0) as usize % 2) } else { (t * 9.0) as usize % 4 };
+    let six = |i: usize| crate::fphands::pic("six", i % 4);
+    let frame = if clear > 0.0 { crate::fphands::pic("palm", (t * 2.0) as usize % 2) } else { six((t * 9.0) as usize) };
     let (tex, size) = texs[frame];
-    let px = ((m.h * 0.66 / size.y).round()).max(1.0);
-    let (w, h) = (size.x * px, size.y * px);
+    let h = m.h * 0.82;
+    let w = h * size.x / size.y;
     for side in [-1.0f32, 1.0] {
         let sway = 0.02 * (t * 1.3 + side).sin();
         let wrist = Pos2::new(m.w * 0.5 + side * m.h * 0.3, m.h + h * 0.04 + (1.0 - lift) * h * 1.05);
@@ -200,7 +193,7 @@ pub fn draw_hands(p: &Painter, m: &Metrics, l: &lucid::Lucid, t: f32) {
         // Before you are sure, a ghost of each hand slides about out of step with it.
         let ghost = 1.0 - clear;
         if ghost > 0.0 {
-            let g = texs[(frame + 2) % 4].0;
+            let g = texs[six((t * 9.0) as usize + 2)].0;
             let wob = (t * 4.0 + side * 2.0).sin() * 0.09 * ghost;
             hand_quad(p, g, wrist + Vec2::new(side * 12.0 * u * ghost, 0.0), w, h, roll + side * 0.07 + wob, side < 0.0, a(Color32::from_rgb(200, 190, 230), 0.35 * ghost));
         }

@@ -32,6 +32,7 @@ mod packs;
 mod pack_ui;
 mod moments;
 mod fphands;
+mod hand_pics;
 mod models;
 mod blend;
 mod pacts;
