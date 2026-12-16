@@ -130,6 +130,19 @@ float smudge(vec3 p) {
     return mix(a, b, f.z);
 }
 
+// ---- The engraving. Shadows are not darkened but cut: parallel lines that thicken as the
+// light falls away, a second set across them in the deepest shade, the way a burin shades a
+// plate. Lines are laid in screen space (so they stay crisp at any distance) and bent a little
+// by the world so they wander like a hand cut them.
+float hatch(vec2 p, float ang, float spacing, float k) {
+    float c = cos(ang), s = sin(ang);
+    float y = (p.x * s + p.y * c) / spacing;
+    float d = abs(fract(y) - 0.5) * 2.0;       // 0 on a line, 1 between
+    float w = k * 0.7;                        // line width grows with shade
+    float aa = 2.0 / spacing;
+    return (1.0 - smoothstep(w - aa, w + aa, d)) * smoothstep(0.02, 0.12, k);
+}
+
 void main() {
     vec3 base = uColor.rgb;
     vec3 wp = vWorld;
@@ -231,6 +244,26 @@ void main() {
         glow = mix(glow, vec3(1.0, 0.06, 0.08) * (lum3(glow) * 1.6 + uEmissive * 0.3), uStyleK);
     }
     vec3 col = base * lit + glow + emis;
+    // The print: every look but the hard pixel ones is cut like an engraving.
+    float own = (uStyle == 0 || uStyle == 4) ? 1.0 : (uStyle == 3 ? 0.8 : (uStyle == 2 ? 0.45 : 0.0));
+    float cut = mix(1.0, own, uStyleK) * (1.0 - 0.8 * uClay); // clay is shot, not engraved
+    if (cut > 0.0) {
+        // The ink is the night of this dream: a deep blue-black, leaning toward its fog.
+        vec3 inkc = mix(vec3(0.05, 0.045, 0.08), uFogColor * 0.32, 0.3);
+        float L = lum3(lit);
+        float shade = (1.0 - smoothstep(0.06, 0.55, L)) * (1.0 - clamp(uEmissive * 1.5, 0.0, 1.0));
+        vec2 sp = gl_FragCoord.xy + vec2(noise(vWorld.xz * 0.6 + vWorld.y * 0.3), noise(vWorld.zy * 0.6)) * 3.0;
+        float h = hatch(sp, 0.785, 5.0, shade);
+        h = max(h, hatch(sp, -0.52, 5.5, clamp((shade - 0.55) * 2.2, 0.0, 1.0)));
+        float far = 1.0 - smoothstep(0.15, 0.85, vFog);
+        col = mix(col, inkc, h * 0.5 * cut * far);
+        // Ink contour: things (not the dream's own surfaces) darken toward their outline.
+        vec3 cam = -transpose(mat3(uView)) * uView[3].xyz;
+        vec3 V = normalize(cam - vWorld);
+        float fres = 1.0 - abs(dot(normalize(vNormal), V));
+        float edge = smoothstep(0.68, 0.94, fres) * (1.0 - uPatternAmt) * (1.0 - clamp(uEmissive, 0.0, 1.0));
+        col = mix(col, inkc, edge * 0.75 * cut * far);
+    }
     col = mix(col, uFogColor, vFog);
     if (uSpot.w > 0.0) {
         float pool = 1.0 - smoothstep(uSpot.z * 0.45, uSpot.z, distance(vWorld.xz, uSpot.xy));
