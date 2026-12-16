@@ -139,11 +139,15 @@ pub struct Settings {
     pub shake: f32,
     pub crosshair: u8,
     pub color_safe: bool,
+    /// Controllers: shake the pad, and which button prompts to draw (0 follows the last device
+    /// touched, 1 keyboard, 2 Xbox, 3 PlayStation, 4 Switch).
+    pub rumble: bool,
+    pub prompts: u8,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0, look_speed: 0.5, invert_look: false, fov: 75.0, head_bob: true, shake: 1.0, crosshair: 0, color_safe: false }
+        Settings { music: 0.6, sfx: 0.8, grain: 0.5, vignette: 0.6, reduced_motion: false, res_scale: 0.5, hints: true, thread: true, hum: true, look_style: 0, look_speed: 0.5, invert_look: false, fov: 75.0, head_bob: true, shake: 1.0, crosshair: 0, color_safe: false, rumble: true, prompts: 0 }
     }
 }
 
