@@ -79,14 +79,14 @@ impl Tutorial {
 /// What the eye says for each step. `has_card`: an ability is in hand to use.
 pub fn prompt(s: Step, has_card: bool) -> &'static str {
     match s {
-        Step::Move => "You're dreaming. Walk with me. [WASD / left stick]",
-        Step::Look => "Look around. Move the mouse. [arrows / right stick]",
-        Step::Jump => "Good. Now jump. [SPACE / A]",
+        Step::Move => "You're dreaming. Walk with me. [WASD]",
+        Step::Look => "Look around. [MOUSE]",
+        Step::Jump => "Good. Now jump. [SPACE]",
         Step::Strike => "Fears can hurt you. Face one and HOLD [L] to listen. [F] strikes.",
         Step::Shard => "Somewhere here is a shape of lucidity. Find it and take it.",
         Step::Portal => "The portal is open. It goes deeper. Step into it.",
-        Step::Card if has_card => "That card is an ability now. Use it. [SHIFT / E]",
-        Step::Card => "Between dreams you pick cards. Each one becomes an ability. [SHIFT / E]",
+        Step::Card if has_card => "That card is an ability now. Use it. [SHIFT] or [E]",
+        Step::Card => "Between dreams you pick cards. Each one becomes an ability. [SHIFT] [E]",
         Step::Done => "",
     }
 }

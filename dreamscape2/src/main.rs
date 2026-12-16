@@ -4,6 +4,8 @@ mod audio;
 mod basement;
 mod beings;
 mod chart;
+mod controls;
+mod craft;
 mod bot;
 mod cine;
 mod cards;
@@ -69,6 +71,7 @@ use dust_engine::app::{App, Context, Game};
 use dust_engine::glam::{Vec2, Vec3};
 use dust_engine::glow::{self, HasContext};
 use dust_engine::renderer::{BloomSettings, PostParams, Renderer, ScreenOverlay};
+use dust_engine::input::NavDir;
 use dust_engine::sdl2::controller::Button as Pad;
 use dust_engine::sdl2::event::Event as SdlEvent;
 use dust_engine::sdl2::keyboard::Keycode as K;
@@ -158,6 +161,8 @@ struct Dreamscape {
     cine: Option<cine::Cine>,
     /// Debug: switch to photo mode at this frame.
     photo_at: Option<u32>,
+    /// Controllers: bindings, glyph family, trigger edges and rumble (controls.rs).
+    pads: controls::Pads,
 }
 
 impl Dreamscape {
@@ -175,6 +180,7 @@ impl Dreamscape {
             flow, opts: o, scene: None, renderer: None, egui: None, fonts_ready: false, cam: Camera::new(), menu_sim: None, wall: 0.0, fp: fphands::Hands::new(), wheel: fphands::Wheel::new(), clay_cam: None,
             frame: 0, flash: 0.0, last_screen: Screen::Help, bot: Bot::new(true), auto_wait: 0.0, snap_cam: true, mouse_captured: false, mouse_skip: 0, settings_seen: settings,
             res_applied: -1.0, cine: None, photo_at: std::env::var("DREAMSCAPE_PHOTO_AT").ok().and_then(|v| v.parse().ok()),
+            pads: controls::Pads::new(),
         }
     }
 
@@ -182,10 +188,11 @@ impl Dreamscape {
         let i = &ctx.input;
         let pad = |b: Pad| i.controller_just_pressed(b);
         Nav {
-            up: i.just_pressed(K::Up) || i.just_pressed(K::W) || pad(Pad::DPadUp),
-            down: i.just_pressed(K::Down) || i.just_pressed(K::S) || pad(Pad::DPadDown),
-            left: i.just_pressed(K::Left) || i.just_pressed(K::A) || pad(Pad::DPadLeft),
-            right: i.just_pressed(K::Right) || i.just_pressed(K::D) || pad(Pad::DPadRight),
+            // The d-pad, or the left stick leaned like one.
+            up: i.just_pressed(K::Up) || i.just_pressed(K::W) || i.nav_just_pressed(NavDir::Up),
+            down: i.just_pressed(K::Down) || i.just_pressed(K::S) || i.nav_just_pressed(NavDir::Down),
+            left: i.just_pressed(K::Left) || i.just_pressed(K::A) || i.nav_just_pressed(NavDir::Left),
+            right: i.just_pressed(K::Right) || i.just_pressed(K::D) || i.nav_just_pressed(NavDir::Right),
             ok: i.just_pressed(K::Return) || i.just_pressed(K::KpEnter) || i.just_pressed(K::Space) || pad(Pad::A),
             back: i.just_pressed(K::Escape) || pad(Pad::B) || pad(Pad::Back),
         }
@@ -214,23 +221,18 @@ impl Dreamscape {
         if mv.length() > 1.0 {
             mv = mv.normalize();
         }
-        let pad = |b: Pad| i.controller_just_pressed(b);
+        use controls::Act;
+        let pr = |a: Act| self.pads.pressed(i, a);
         Input {
             mv,
             view: Vec2::new(0.0, -1.0),
-            jump: i.just_pressed(K::Space) || pad(Pad::A),
-            strike: i.just_pressed(K::F) || pad(Pad::B),
-            shift: i.just_pressed(K::Q) || pad(Pad::RightStick),
-            talk: i.just_pressed(K::T) || i.just_pressed(K::Return) || pad(Pad::DPadUp),
-            hands: i.just_pressed(K::H) || pad(Pad::LeftStick),
-            calm: i.is_key_down(K::L) || i.controller_button_down(Pad::DPadDown),
-            ability: [
-                i.just_pressed(K::LShift) || i.just_pressed(K::RShift) || i.just_pressed(K::Num1) || pad(Pad::X) || pad(Pad::LeftShoulder),
-                i.just_pressed(K::E) || i.just_pressed(K::Num2) || pad(Pad::Y) || pad(Pad::RightShoulder),
-                i.just_pressed(K::Num3),
-                i.just_pressed(K::Num4),
-                i.just_pressed(K::Num5),
-            ],
+            jump: pr(Act::Jump),
+            strike: pr(Act::Strike),
+            shift: pr(Act::Shift),
+            talk: pr(Act::Talk),
+            hands: pr(Act::Hands),
+            calm: self.pads.down(i, Act::Calm),
+            ability: [pr(Act::Ability(0)), pr(Act::Ability(1)), pr(Act::Ability(2)), pr(Act::Ability(3)), pr(Act::Ability(4))],
         }
     }
 
@@ -800,6 +802,13 @@ impl Dreamscape {
                             s.color_safe = !s.color_safe;
                             scene::set_color_safe(s.color_safe);
                         }
+                        17 => s.prompts = (s.prompts as i32 + if dx < 0.0 { -1 } else { 1 }).rem_euclid(5) as u8,
+                        18 => {
+                            s.rumble = !s.rumble;
+                            // A little buzz so you feel what you turned on.
+                            self.pads.rumble = s.rumble;
+                            self.pads.buzz(0.4, 0.4, 180);
+                        }
                         _ => {
                             if n.ok {
                                 f.commit_settings();
@@ -1180,7 +1189,7 @@ impl Dreamscape {
                         let k: usize = v.parse().unwrap_or(0);
                         if let Some(n) = sim.npcs.get(k.min(sim.npcs.len().saturating_sub(1))) {
                             // With DREAMSCAPE_NPC_TALK, close enough to speak (and the shot starts the talk).
-                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
+                            let off = if std::env::var("DREAMSCAPE_NPC_TALK").is_ok() || std::env::var("DREAMSCAPE_NPC_CLOSE").is_ok() { dust_engine::glam::Vec3::new(1.2, 0.0, 1.6) } else { dust_engine::glam::Vec3::new(2.0, 0.0, 3.0) };
                             sim.p.pos = n.pos + off;
                         }
                     }
@@ -1590,13 +1599,29 @@ impl Game for Dreamscape {
         Ok(())
     }
 
-    fn handle_event(&mut self, _ctx: &mut Context, _event: &SdlEvent) {}
+    fn handle_event(&mut self, ctx: &mut Context, event: &SdlEvent) {
+        self.pads.handle_event(event, &ctx.platform.game_controller);
+    }
 
     fn update(&mut self, ctx: &mut Context, real_dt: f32) -> Result<()> {
         let shot = self.opts.shot.is_some();
         let dt = if shot { 1.0 / 30.0 } else { real_dt.min(0.1) };
         self.wall += dt;
         self.frame += 1;
+        self.pads.rumble = self.flow.save.settings.rumble;
+        self.pads.force = self.flow.save.settings.prompts;
+        self.pads.begin(&ctx.input);
+        // Debug: DREAMSCAPE_TOAST="HEAD|sub" slaps a sticker on a little before the shot.
+        if let (Some(_), Ok(v)) = (self.opts.shot.as_ref(), std::env::var("DREAMSCAPE_TOAST")) {
+            if self.frame + 9 == self.opts.shot_at {
+                let (h, sub) = v.split_once('|').unwrap_or((v.as_str(), ""));
+                self.flow.toast(h, sub, 3.0);
+            }
+        }
+        // Debug: DREAMSCAPE_PROMPTS=xbox|ps|switch draws pad prompts without a pad.
+        if let Ok(v) = std::env::var("DREAMSCAPE_PROMPTS") {
+            controls::set_shown(match v.as_str() { "ps" => controls::Family::PlayStation, "switch" => controls::Family::Switch, "keys" => controls::Family::Keys, _ => controls::Family::Xbox });
+        }
         self.cam.base_fov = self.flow.save.settings.fov.clamp(60.0, 110.0);
         self.flash = (self.flash - dt * 2.5).max(0.0);
         if let Some(c) = Some(&mut self.cam) {
@@ -1668,22 +1693,24 @@ impl Game for Dreamscape {
             }
         }
         if playing {
-            if n.back || ctx.input.controller_just_pressed(Pad::Start) {
+            // On a pad, B strikes and View holds the list: only Start pauses.
+            if ctx.input.just_pressed(K::Escape) || self.pads.pressed(&ctx.input, controls::Act::Pause) {
                 if !shot && !self.opts.autopilot {
                     self.flow.set_screen(Screen::Pause);
                 }
             }
             let photo_now = self.photo_at.map_or(false, |f| self.frame == f);
             let blank = self.flow.run.as_ref().map_or(false, |r| r.log.gray);
-            if blank && ctx.input.just_pressed(K::P) {
+            let photo_key = self.pads.pressed(&ctx.input, controls::Act::Photo);
+            if blank && photo_key {
                 self.flow.toast("NO PICTURES", "since the gray man, nothing sticks tonight", 2.0);
-            } else if (ctx.input.just_pressed(K::P) && !shot && !self.opts.autopilot) || photo_now {
+            } else if (photo_key && !shot && !self.opts.autopilot) || photo_now {
                 self.flow.set_screen(Screen::Photo);
             }
-            if ctx.input.just_pressed(K::G) || ctx.input.controller_just_pressed(Pad::DPadLeft) {
+            if self.pads.pressed(&ctx.input, controls::Act::Effect) {
                 self.flow.cycle_effect();
             }
-            self.flow.show_list = ctx.input.is_key_down(K::Tab) || std::env::var("DREAMSCAPE_LIST").is_ok();
+            self.flow.show_list = self.pads.down(&ctx.input, controls::Act::List) || std::env::var("DREAMSCAPE_LIST").is_ok();
             if self.snap_cam {
                 // Wake into a new dream looking level, toward the first thing to do.
                 if let Some((p, goal)) = self.flow.sim.as_ref().and_then(|s| s.next_step().map(|g| (s.p.pos, g.1))) {
@@ -1760,7 +1787,7 @@ impl Game for Dreamscape {
                 let (dx, dy) = if self.mouse_skip > 0 { (0, 0) } else { i.mouse_delta() };
                 // Holding V (or the d-pad's right) opens the hand wheel: the mouse and the
                 // right stick pick an emote instead of turning your head.
-                let held = i.is_key_down(K::V) || i.controller_button_down(Pad::DPadRight);
+                let held = self.pads.down(i, controls::Act::Wheel);
                 if let Some(e) = self.wheel.step(held, (dx, dy), i.right_stick(), dt) {
                     self.fp.play(e);
                 }
@@ -1891,6 +1918,7 @@ impl Game for Dreamscape {
                 }
                 match ev {
                     Ev::Hit | Ev::Woke => {
+                        self.pads.buzz(0.8, 0.5, 260);
                         self.flash = 1.0;
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = self.flow.save.settings.shake;
@@ -1899,8 +1927,12 @@ impl Game for Dreamscape {
                     Ev::Linked => self.flash = 0.8,
                     // The music drops out right before something frightening (and for the strange and rare).
                     Ev::GrayCame | Ev::Sighted(_) | Ev::BossWindup | Ev::ShadowSeen | Ev::Turn(_) => self.audio.hush(2.5),
-                    Ev::GrayTouch => self.flash = 1.0,
+                    Ev::GrayTouch => {
+                        self.pads.buzz(0.3, 0.9, 700);
+                        self.flash = 1.0;
+                    }
                     Ev::BossLunge | Ev::BossDown => {
+                        self.pads.buzz(1.0, 0.4, 420);
                         if !self.flow.save.settings.reduced_motion {
                             self.cam.shake = 0.7 * self.flow.save.settings.shake;
                         }
@@ -1908,7 +1940,12 @@ impl Game for Dreamscape {
                     // Landing: the knees take it, and so do the eyes.
                     Ev::Land if !self.flow.save.settings.reduced_motion => {
                         self.cam.bob = -0.14;
+                        self.pads.buzz(0.25, 0.0, 70);
                     }
+                    // Small purrs for good things.
+                    Ev::StrikeHit | Ev::Kill => self.pads.buzz(0.5, 0.2, 90),
+                    Ev::Shard | Ev::Piece | Ev::Note | Ev::Wish => self.pads.buzz(0.15, 0.55, 160),
+                    Ev::Calm => self.pads.buzz(0.0, 0.25, 220),
                     _ => {}
                 }
             }

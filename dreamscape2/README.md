@@ -20,8 +20,39 @@ cargo run --release
 Linux build deps: `libasound2-dev libudev-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libdbus-1-dev`.
 
 ## Controls
-WASD/arrows/stick move, Space/A jump (again in the air with Double Jump or Float), F/B strike,
-Shift/E and X/Y abilities, mouse / arrows / right stick to look (always first person), Esc pause, H look at your hands, P photo mode, 1-3 / arrows / Enter to pick, R reroll, X skip.
+One table in `src/controls.rs` (`bind`) says what every key and pad button does; the game, the
+prompts and the CONTROLS page all read it.
+
+| action | keyboard | pad (Xbox names) |
+|---|---|---|
+| move / look | WASD, arrows / mouse, Z C | left stick / right stick |
+| jump | Space | A |
+| strike | F | B |
+| talk, read | T, Enter | X |
+| shift sides | Q | Y |
+| abilities 1-5 | Shift, E, 3, 4, 5 | LB, RB, RT, R3, d-pad down |
+| hold: calm a fear | L | LT |
+| look at your hands | H | L3 |
+| hand wheel (hold) | V | d-pad right |
+| photo / effect | P / G | d-pad up / d-pad left |
+| everything this dream holds (hold) | Tab | View |
+| pause | Esc | Start (B no longer pauses: it strikes) |
+
+Menus: arrows / d-pad / left stick, Enter / A, Esc / B, Q E / LB RB. Prompts follow the last device
+you touched and the pad's family (Xbox letters, PlayStation shapes, Switch letters), or Settings >
+BUTTON PROMPTS pins one. Settings > CONTROLLER RUMBLE: hits, landings, finds and the Gray Man buzz.
+
+## The in-game HUD: a craft box (src/craft.rs)
+While you play, the HUD is made of the same goofy stuff as your hands; the journal menus stay
+engraved. Buttons are lumps of plasticine (`controls::clay_act`: thumbprint, 8 fps boil, squash
+flat while held; keyboard keys in tub colours, pad buttons in their own). The objective and hints
+are marker on masking tape, abilities are a clay button with a tape label that refills in marker
+as it cools, talk prompts hang as a paper tag, news slaps on as a sticker and peels off, and
+holding L stretches a ball of clay into a ring. Text with `[KEY]` tokens ("[Q] to shift") turns
+into the shown button, as a clay lump (`craft::rich_line`) or a word (`controls::fill`).
+Fonts: Chewy (clay) and Gochi Hand (marker). Debug: `DREAMSCAPE_PROMPTS=xbox|ps|switch|keys`,
+`DREAMSCAPE_TOAST="HEAD|sub"`, `DREAMSCAPE_NEAR_NPC=0 DREAMSCAPE_NPC_CLOSE=1` (talk tag),
+`DREAMSCAPE_FOES=Weeper DREAMSCAPE_FOES_AT=2.5 DREAMSCAPE_HOLD_CALM=1 DREAMSCAPE_SHOT_AT=42` (ring).
 
 ## Comfort and touch to link
 Settings has FIELD OF VIEW (60 to 110), HEAD BOB, SCREEN SHAKE, CROSSHAIR (off, dot, cross) and COLOUR-SAFE MARKERS
