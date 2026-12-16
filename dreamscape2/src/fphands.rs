@@ -210,11 +210,11 @@ impl Hands {
             // Where the picture's arm corner sits: `ix` in from the screen's side and `dy`
             // below its bottom (both in screen heights), its tilt and size.
             let mut ix = -0.02f32;
-            let mut dy = 0.2f32;
+            let mut dy = 0.16f32;
             let mut roll = 0.0f32;
             let mut scale = 1.0f32;
             // At rest the back of your hand breathes (the filmed frames, slowly back and forth).
-            let mut pic = pingpong("rest", t + if right { 0.0 } else { 0.7 }, 4.0);
+            let mut img = pingpong("rest", t + if right { 0.0 } else { 0.7 }, 4.0);
             // Walking: the hands swing in turn and bob with each step.
             let sw = (self.step + if right { 0.0 } else { std::f32::consts::PI }).sin();
             dy += self.walk * (sw * 0.022 + (self.step * 2.0).sin().abs() * 0.012);
@@ -225,22 +225,22 @@ impl Hands {
             dy -= self.air * 0.1;
             roll -= self.air * 0.08;
             if self.air > 0.5 {
-                pic = looped("open", t, 6.0);
+                img = pic("pback", 1);
             }
             dy += land * 0.04;
             // Gliding: arms out wide, fingers spread.
             ix -= self.glide * 0.05;
             roll += self.glide * 0.25;
             if self.glide > 0.5 {
-                pic = looped("open", t, 6.0);
+                img = pic("pback", 1);
             }
-            // Calming a fear: both palms up towards it, trembling a little.
+            // Calming a fear: both hands up, palms out towards it, trembling a little.
             if self.calm > 0.01 {
                 ix += self.calm * 0.18 + (t * 23.0 + side).sin() * 0.002 * self.calm;
                 dy -= self.calm * 0.16;
                 roll -= self.calm * 0.1;
                 if self.calm > 0.3 {
-                    pic = looped("palm", t, 1.5);
+                    img = pic("pback", 0);
                 }
             }
             // Striking: a fist driven in towards the middle, the other hand pulled back.
@@ -250,7 +250,7 @@ impl Hands {
                     dy -= 0.14 * punch;
                     roll -= 0.25 * punch;
                     scale *= 1.0 - 0.22 * punch;
-                    pic = pic_at("fist", punch);
+                    img = pic_at("fist", punch);
                 } else {
                     dy += 0.05 * punch;
                     ix -= 0.03 * punch;
@@ -260,32 +260,35 @@ impl Hands {
             if self.grab >= 0.0 && right {
                 ix += 0.16 * grab;
                 dy -= 0.1 * grab;
-                pic = once("clench", self.grab, 22.0);
+                img = once("clench", self.grab, 22.0);
             }
             // Shifting sides: the fingers fold down until the index points ahead.
             if self.point >= 0.0 && right {
                 ix += 0.12 * point;
                 dy -= 0.1 * point;
-                pic = once("point", self.point, 16.0);
+                img = once("point", self.point, 16.0);
             }
             if let Some((e, et)) = self.emote {
                 if let Some(k) = e.hand(right, et) {
                     // Brought from where the hand was to the emote's place, and back at the end.
                     let up = e.up(et);
                     ix += (k.x - ix) * up;
-                    dy += (0.2 - k.lift - dy) * up;
+                    dy += (0.16 - k.lift - dy) * up;
                     roll += (k.roll - roll) * up;
                     scale *= 1.0 + (k.scale - 1.0) * up;
                     if up > 0.25 {
-                        pic = k.pic;
+                        img = k.pic;
                     }
                 }
             }
+            let (ww, hh) = (w * scale, h * scale);
+            // The arm runs off the bottom of each picture: keep that edge (and its corners,
+            // when the hand tilts) below the screen, so the arm never shows where it ends.
+            dy = dy.max(0.03 + roll.sin().abs() * ww * 0.5 / m.h);
             // Coming in and out of view (looking at your palms, talking).
             dy += (1.0 - self.shown) * 0.9;
-            let (id, _): (TextureId, Vec2) = tex[pic];
+            let (id, _): (TextureId, Vec2) = tex[img];
             // The right hand's corner at the screen's bottom right; the left is its mirror.
-            let (ww, hh) = (w * scale, h * scale);
             let cx = m.w - ix * m.h;
             let wrist_x = cx - ww * 0.5;
             let x = if right { wrist_x } else { m.w - wrist_x };
@@ -379,10 +382,10 @@ impl Emote {
     /// The picture shown for it on the wheel.
     fn icon(self) -> usize {
         match self {
-            Emote::Wave => pic("open", 1),
+            Emote::Wave => pic("pback", 1),
             Emote::ThumbsUp => pic("thumb", 1),
             Emote::Point => pic("point", 10),
-            Emote::Hello => pic("palm", 0),
+            Emote::Hello => pic("pback", 0),
             Emote::Wiggle => pic("wiggle", 10),
             Emote::Clench => pic("clench", 12),
             Emote::RockOn => pic("horns", 3),
@@ -417,8 +420,8 @@ impl Emote {
     fn hand(self, right: bool, t: f32) -> Option<Place> {
         let tau = std::f32::consts::TAU;
         Some(match (self, right) {
-            // The open hand up, the whole forearm swinging side to side.
-            (Emote::Wave, true) => place(looped("open", t, 8.0), 0.14, 0.17, 0.32 * (t * 9.0).sin(), 1.0),
+            // The open hand up, palm out, the whole forearm swinging side to side.
+            (Emote::Wave, true) => place(pic("pback", 1), 0.16, 0.16, 0.22 * (t * 9.0).sin(), 1.0),
             // The thumb photo, pumped up into view with a bounce.
             (Emote::ThumbsUp, true) => {
                 let b = (-(t - 0.16).max(0.0) * 6.0).exp() * ((t - 0.16).max(0.0) * 20.0).sin();
@@ -429,8 +432,8 @@ impl Emote {
                 let jab = ((t - 0.8).max(0.0) * 10.0).sin().max(0.0) * if t < 1.45 { 1.0 } else { 0.0 };
                 place(once("point", t, 14.0), 0.16, 0.16 + 0.02 * jab, 0.0, 1.0 - 0.08 * jab)
             }
-            // The palm photo: a plain hello.
-            (Emote::Hello, true) => place(pingpong("palm", t, 2.5), 0.24, 0.18, 0.04 * (t * 5.0).sin(), 1.0),
+            // The hand held up, palm out: a plain hello.
+            (Emote::Hello, true) => place(pic("pback", 0), 0.2, 0.17, 0.04 * (t * 5.0).sin(), 1.0),
             // Every finger going, straight from the video.
             (Emote::Wiggle, true) => place(looped("wiggle", t, 14.0), 0.12, 0.12, 0.0, 1.0),
             // Spread, claw, fist and back again, twice over.
@@ -671,7 +674,7 @@ mod tests {
         for (name, s, n) in CLIPS {
             assert!(s + n <= PICS.len(), "{name}");
         }
-        for name in ["rest", "open", "clench", "wiggle", "horns", "point", "fist", "gun", "bird", "palm", "thumb", "six"] {
+        for name in ["rest", "pback", "clench", "wiggle", "horns", "point", "fist", "gun", "bird", "palm", "thumb", "six"] {
             assert!(CLIPS.iter().any(|c| c.0 == name), "clip {name} is missing");
         }
         for e in Emote::ALL {

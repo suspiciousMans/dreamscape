@@ -7,9 +7,13 @@
 2. The mask is cleaned: only skin-coloured pixels are kept (that drops the backpack, the
    strap and the shoes the mask also catches), then the biggest pieces, holes filled, the
    edge pulled in a pixel and softened, and the grey floor's spill taken off the rim.
-3. Each clip is cropped by one fixed window (so the motion stays as filmed), anchored at
-   the frame's bottom-right corner where the arm leaves the picture, scaled so the hands
-   in every clip come out the same size, and saved as a 320x448 picture.
+3. Four photos are of the left hand (the phone was in the right): they are mirrored, so
+   every picture is a right hand and the game mirrors it for the left.
+4. Where the arm leaves the frame it is carried on (extruded along the arm), so no picture
+   has an arm that just stops.
+5. Each clip gets one fixed placement (so the motion stays as filmed): the palm (the
+   widest round part of the mask) is scaled to the same size and put in the same spot in
+   every clip, and the picture saved at 320x448.
 
 The clip list (`CLIPS`) names the source frames and how each one is framed.
 """
@@ -26,10 +30,10 @@ OUT = os.path.join(ROOT, "dreamscape2", "assets", "hands", "real")
 TMP = "/tmp/handcut"
 CW, CH = 320, 448  # canvas size of one picture
 
-# name: (source, frames, k, (ox, oy), mirror)
+# name: (source, frames, size, (ox, oy), mirror)
 #   source "v" = video frames at 12 fps (1-based), "p" = photo ids
-#   k = source pixels per canvas pixel (bigger = the hand smaller); None fits the whole hand
-#   ox, oy = where the crop's bottom-right corner sits, from the source's bottom-right
+#   size = how much bigger than the others this clip's hand should come out (None = 1);
+#   used where the widest part is not the palm (a fist seen side on)
 CLIPS = {}
 
 
@@ -117,43 +121,149 @@ def match_skin(rgb, inside):
     if len(px) < 100:
         return rgb
     mu, sd = px.mean(0), px.std(0) + 1e-3
-    lab = (lab - mu) / sd * REF[1] + REF[0]
+    # Lightness: mean and spread. Colour: the mean only (scaling it brings out green).
+    lab[..., 0] = (lab[..., 0] - mu[0]) / sd[0] * REF[1][0] + REF[0][0]
+    lab[..., 1:] = lab[..., 1:] - mu[1:] + REF[0][1:]
     return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
 
 
-def fit(src, frames):
-    """Source pixels per canvas pixel that fits every frame's hand into the canvas, which is
-    anchored at the picture's bottom-right corner."""
-    k = 1.9
-    for n in frames:
-        im = cutout(src, n)
-        h, w = im.shape[:2]
-        ys, xs = np.nonzero(im[..., 3] > 40)
-        if len(xs):
-            k = max(k, (w - xs.min()) / CW * 1.04, (h - ys.min()) / CH * 1.04)
-    return k
+# Left-hand photos (mirrored into right hands).
+LEFT = {"3231", "3232", "3233", "3234"}
+PALM_R = 56.0  # palm radius in the canvas, pixels
+PALM_AT = (160.0, 255.0)  # palm centre in the canvas
+PAD = 700  # room around a source frame for the carried-on arm
 
 
-def frame(src, n, k, off, mirror):
+def hand_of(src, n, mirror=False):
     im = cutout(src, n)
+    if (src == "p" and n in LEFT) or mirror:
+        im = im[:, ::-1].copy()
+    return im
+
+
+def exit_point(a):
+    """Where the arm leaves the frame (the middle of the hand on the bottom and right edges)."""
+    h, w = a.shape
+    pts = [np.c_[np.nonzero(a[-1])[0], np.full(a[-1].sum(), h - 1)], np.c_[np.full(a[:, -1].sum(), w - 1), np.nonzero(a[:, -1])[0]]]
+    pts = [p for p in pts if len(p)]
+    if not pts:
+        ys, xs = np.nonzero(a)
+        return np.array([xs.mean(), h - 1], np.float32)
+    return np.concatenate(pts).mean(axis=0).astype(np.float32)
+
+
+def palm(im):
+    """The palm: the widest round part of the hand, away from where the arm leaves the frame
+    (close to the camera the forearm is wider than the palm, so plain width is not enough)."""
+    a = (im[..., 3] > 128).astype(np.uint8)
+    d = cv2.distanceTransform(a, cv2.DIST_L2, 5)
+    e = exit_point(a > 0)
+    yy, xx = np.mgrid[0 : a.shape[0], 0 : a.shape[1]].astype(np.float32)
+    far = np.hypot(xx - e[0], yy - e[1]) * a
+    k = far / (far.max() + 1e-6)
+    score = d * k * k
+    y, x = np.unravel_index(score.argmax(), score.shape)
+    return np.array([x, y], np.float32), float(d[y, x])
+
+
+def arm_dir(im, c):
+    """Which way the arm leaves the frame: from the palm to where it crosses the edge."""
+    d = exit_point(im[..., 3] > 128) - c
+    return d / (np.linalg.norm(d) + 1e-6), None
+
+
+def cut_edges(im, c, d):
+    """How much of the hand (not the arm) touches the frame edge: fingers cut off by the camera."""
+    a = im[..., 3] > 128
+    h, w = a.shape
+    pts = np.concatenate([np.c_[np.nonzero(a[0])[0], np.zeros(a[0].sum())], np.c_[np.zeros(a[:, 0].sum()), np.nonzero(a[:, 0])[0]],
+                          np.c_[np.full(a[:, -1].sum(), w - 1), np.nonzero(a[:, -1])[0]], np.c_[np.nonzero(a[-1])[0], np.full(a[-1].sum(), h - 1)]])
+    if not len(pts):
+        return 0
+    return int(((pts - c) @ d < 0).sum())
+
+
+def extrude(im, d):
+    """The frame padded all round, the arm carried on past the edge in direction `d`."""
     h, w = im.shape[:2]
-    x1, y1 = w + off[0], h + off[1]
-    x0, y0 = x1 - CW * k, y1 - CH * k
-    pil = Image.fromarray(im, "RGBA")
-    pad = (int(CW * k) + 2, int(CH * k) + 2)
-    big = Image.new("RGBA", (w + 2 * pad[0], h + 2 * pad[1]), (0, 0, 0, 0))
-    big.paste(pil, pad)
-    box = (int(x0 + pad[0]), int(y0 + pad[1]), int(x1 + pad[0]), int(y1 + pad[1]))
-    out = big.crop(box).resize((CW, CH), Image.LANCZOS)
-    if mirror:
-        out = ImageOps.mirror(out)
-    # Soften the straight cut where the arm leaves the picture (right and bottom edges).
-    a = np.array(out.split()[3]).astype(np.float32)
-    ramp = np.clip(np.arange(12, dtype=np.float32) / 12.0, 0, 1)
-    a[:, CW - 12 :] *= ramp[::-1][None, :]
-    a[CH - 6 :, :] *= np.linspace(1.0, 0.4, 6, dtype=np.float32)[:, None]
-    out.putalpha(Image.fromarray(a.astype(np.uint8)))
-    return out
+    H, W = h + 2 * PAD, w + 2 * PAD
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    qx, qy = xx - PAD, yy - PAD
+    dx, dy = float(d[0]), float(d[1])
+    big = np.inf
+
+    def enter(q, dc, hi):
+        # Smallest t >= 0 with q - t*dc inside [0, hi], per axis (inf if it never is).
+        t = np.zeros_like(q)
+        if abs(dc) < 1e-4:
+            t[(q < 0) | (q > hi)] = big
+            return t
+        t = np.where(q > hi, (q - hi) / dc, t)
+        t = np.where(q < 0, q / dc, t)
+        t[t < 0] = big
+        return t
+
+    t = np.maximum(enter(qx, dx, w - 1.0), enter(qy, dy, h - 1.0)) + 3.0
+    t = np.where(np.isfinite(t), t, 0.0)
+    px, py = qx - t * dx, qy - t * dy
+    never = t == 0.0
+    inside = (qx >= 0) & (qx <= w - 1) & (qy >= 0) & (qy <= h - 1)
+    ok = ~never & (px >= 0) & (px <= w - 1) & (py >= 0) & (py <= h - 1)
+    mx = np.where(inside, qx, np.where(ok, px, -10)).astype(np.float32)
+    my = np.where(inside, qy, np.where(ok, py, -10)).astype(np.float32)
+    out = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+    # The carried-on arm copies one row of skin along its length, which streaks: soften it
+    # across, and shade it a little as it goes away.
+    soft = cv2.GaussianBlur(out, (0, 0), 6)
+    ext = (~inside & ok)[..., None]
+    shade = np.clip(1.0 - np.where(ok, t, 0) / 900.0, 0.82, 1.0)[..., None]
+    soft = soft.astype(np.float32)
+    soft[..., :3] *= shade
+    soft[..., 3:] = out[..., 3:]
+    return np.where(ext, soft, out).clip(0, 255).astype(np.uint8)
+
+
+# Clips whose turn is set by hand (the close-up point would lean over too far).
+TURN = {}
+ARM_TO = np.array([0.3, 1.0], np.float32) / np.hypot(0.3, 1.0)  # the arm runs down and a little right
+
+
+def place_clip(src, frames, size, mirror=False):
+    """One placement for the clip: its palms' mean centre and radius -> PALM_AT, PALM_R, and a
+    turn that points its arm down off the bottom of the picture (so an arm never ends at the
+    picture's side, which would show when the hand moves in)."""
+    cs, rs, ds = [], [], []
+    for n in frames:
+        im = hand_of(src, n, mirror)
+        c, r = palm(im)
+        cs.append(c)
+        rs.append(r)
+        ds.append(arm_dir(im, c)[0])
+    d = np.mean(ds, axis=0)
+    turn = np.arctan2(ARM_TO[1], ARM_TO[0]) - np.arctan2(d[1], d[0])
+    turn = float(np.clip((turn + np.pi) % (2 * np.pi) - np.pi, -0.7, 0.7))
+    return np.mean(cs, axis=0), float(np.median(rs)) / size, turn
+
+
+def frame(src, n, c, r, turn, mirror=False):
+    im = hand_of(src, n, mirror)
+    pc, _ = palm(im)
+    d, _ = arm_dir(im, pc)
+    bad = cut_edges(im, pc, d)
+    big = extrude(im, d)
+    s = PALM_R / r
+    co, si = np.cos(turn) * s, np.sin(turn) * s
+    cx, cy = c[0] + PAD, c[1] + PAD
+    m = np.float32([[co, -si, PALM_AT[0] - co * cx + si * cy], [si, co, PALM_AT[1] - si * cx - co * cy]])
+    out = cv2.warpAffine(big, m, (CW, CH), flags=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+    a = out[..., 3].astype(np.float32)
+    # Soften where the arm meets the picture's edges.
+    ramp = np.linspace(0.0, 1.0, 14, dtype=np.float32)
+    a[:, -14:] *= ramp[::-1][None, :]
+    a[-14:, :] *= ramp[::-1][:, None]
+    a[:, :14] *= ramp[None, :]
+    out[..., 3] = a.astype(np.uint8)
+    return Image.fromarray(out, "RGBA"), bad
 
 
 def wriggle(pic, phase):
@@ -183,22 +293,44 @@ def six_fingers(pic, which):
         if len(runs) >= 4:
             gaps = [int((r0[-1] + r1[0]) / 2) for r0, r1 in zip(runs, runs[1:])]
             break
+    # Where the fingers join the palm: the first row below that is one piece.
+    knuckle = CH
+    for y2 in range(y if gaps else CH, CH):
+        xs = np.nonzero(al[y2])[0]
+        if len(xs) and len(np.split(xs, np.nonzero(np.diff(xs) > 1)[0] + 1)) <= 2:
+            knuckle = y2
+            break
     if len(gaps) < 2:
         return pic
     gaps = sorted(gaps)
-    i = min(which, len(gaps) - 2)
+    # The finger nearest the middle of the hand (its strip of palm is all palm, no edge).
+    xs = np.nonzero(al.any(axis=0))[0]
+    mid = (xs.min() + xs.max()) / 2
+    i = min(range(len(gaps) - 1), key=lambda j: abs((gaps[j] + gaps[j + 1]) / 2 - mid))
     x0, x1 = gaps[i], gaps[i + 1]
     # Both halves meet at a finger gap, so the join only shows across the palm: cross-fade it.
-    ov = 16
+    ov = 40
     left = a[:, : x1 + ov // 2].astype(np.float32)
     right = a[:, x0 - ov // 2 :].astype(np.float32)
     w = left.shape[1] + right.shape[1] - ov
     wide = np.zeros((CH, w, 4), np.float32)
     wide[:, : left.shape[1]] = left
-    t = np.linspace(0, 1, ov, dtype=np.float32)[None, :, None]
+    # A sharp join between the fingers (a soft one would leave a ghost finger), a soft one
+    # across the palm and wrist.
+    j = np.arange(ov, dtype=np.float32)[None, :]
+    width = np.where(np.arange(CH)[:, None] < knuckle - 6, 3.0, ov)
+    t = np.clip((j - ov / 2) / width + 0.5, 0, 1)[..., None]
     o0 = left.shape[1] - ov
     wide[:, o0 : o0 + ov] = left[:, -ov:] * (1 - t) + right[:, :ov] * t
     wide[:, o0 + ov :] = right[:, ov:]
+    # Below the palm the strip would cut through the wrist's edge (a double edge): there,
+    # stretch the original row to the new width instead, blending into it over the heel.
+    widths = al.sum(axis=1)
+    palm_w = widths[knuckle : knuckle + 60].max() if knuckle < CH else widths.max()
+    wrist = next((y2 for y2 in range(knuckle + 20, CH) if widths[y2] < 0.75 * palm_w), CH)
+    stretched = cv2.resize(a, (w, CH), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    k = np.clip((np.arange(CH) - (wrist - 30)) / 30.0, 0, 1)[:, None, None]
+    wide = wide * (1 - k) + stretched * k
     im = Image.fromarray(wide.clip(0, 255).astype(np.uint8), "RGBA")
     # Squeeze back to the canvas, keeping the wrist where it was (bottom middle).
     return im.resize((CW, CH), Image.LANCZOS)
@@ -211,15 +343,18 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     for f in os.listdir(OUT):
         os.remove(os.path.join(OUT, f))
-    for name, (src, frames, k, off, mirror) in CLIPS.items():
-        k = k or fit(src, frames)
-        print(name, "k =", round(k, 2))
+    for name, (src, frames, size, off, mirror) in CLIPS.items():
+        c, r, turn = place_clip(src, frames, size or 1.0, mirror)
+        turn = TURN.get(name, turn)
+        bads = []
         for i, n in enumerate(frames):
             path = os.path.join(OUT, f"{name}_{i}.png")
-            frame(src, n, k, off, mirror).save(path)
+            pic, bad = frame(src, n, c, r, turn, mirror)
+            bads.append(bad)
+            pic.save(path)
             # 256 colours with soft alpha: small enough to ship, no visible banding.
             os.system(f'pngquant --force --quality 75-98 --speed 1 --ext .png "{path}"')
-    # The dream hand (six fingers) and the true one (five), for looking at your hands.
+        print(name, "palm r", round(r, 1), "turn", round(turn, 2))
     six = six_fingers(Image.open(os.path.join(OUT, "palm_0.png")).convert("RGBA"), 0)
     for i in range(4):
         path = os.path.join(OUT, f"six_{i}.png")
@@ -252,20 +387,19 @@ def main():
 
 # The hands while you play: the back of your hand, relaxed (video), breathing a little.
 clip("rest", "v", [37, 39, 41, 43, 45, 47], None)
-# Fingers spread (the open hand, held up close).
-clip("open", "v", [207, 209, 211, 213], None)
 # Spread -> claw -> fist, as filmed.
-clip("clench", "v", range(111, 130), None)
+clip("clench", "v", [111, 115] + list(range(117, 128)), None)  # 112-114 and 116 are blurred into the bag
 # Every finger going.
 clip("wiggle", "v", range(131, 167), None)
 # Rock on: from the wiggle, the moment the middle fingers fold and the horns go up.
 clip("horns", "v", [140, 142, 143, 144, 145], None)
-# Fingers folding down until only the index is left.
-clip("point", "v", range(219, 240, 2), None)
-# The back of a fist.
-clip("fist", "v", [245, 247, 249], None)
+# Fingers folding down until only the index is left. From about 16 s in, the video is of
+# the left hand (the phone changed hands): mirrored.
+clip("point", "v", range(219, 240, 2), None, mirror=True)
+# The back of a fist (the clench at its tightest).
+clip("fist", "v", [121, 123, 125], None)
 # Finger gun, then the bird (both from the video).
-clip("gun", "v", [178, 179, 180], None)
+clip("gun", "v", [178], None)  # 179-180 are mid-flick blurs
 clip("bird", "v", [181, 182, 183, 184], None)
 # Photos: back of the hand, palm, pointing, thumbs up.
 clip("pback", "p", ["3231", "3235"], None)
