@@ -14778,6 +14778,7 @@ pub extern "C" fn SDL_main(
         Ok((_, saves)) => std::env::set_var("DREAMSCAPE_ANDROID_SAVES", saves),
         Err(e) => {
             log::error!("asset setup failed: {e:#}");
+            engine::platform::android::show_error("Could not start", &format!("{e:#}"));
             return 1;
         }
     }
@@ -14785,6 +14786,7 @@ pub extern "C" fn SDL_main(
         Ok(()) => 0,
         Err(e) => {
             log::error!("game exited with error: {e:#}");
+            engine::platform::android::show_error("The game stopped", &format!("{e:#}"));
             1
         }
     }
