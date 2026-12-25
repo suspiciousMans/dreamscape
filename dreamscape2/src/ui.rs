@@ -37,6 +37,7 @@ pub fn ink(f: &Flow) -> Color32 {
 /// Plain text in the roman. A line written in capitals (a heading, a label) is set in small
 /// capitals instead, which is how the book sets its headings.
 pub fn text(p: &Painter, pos: Pos2, anchor: Align2, s: &str, size: f32, color: Color32) -> Rect {
+    let s = &*crate::padkeys::tr(s);
     p.text(pos, anchor, set(s), face(s, size), color)
 }
 
@@ -53,6 +54,7 @@ fn face(s: &str, size: f32) -> FontId {
 
 /// Wrapped text inside a width; returns the height used.
 pub fn wrap(p: &Painter, pos: Pos2, width: f32, s: &str, size: f32, color: Color32) -> f32 {
+    let s = &*crate::padkeys::tr(s);
     let galley = p.layout(set(s), face(s, size), color, width);
     let h = galley.size().y;
     p.galley(pos, galley, color);
@@ -475,7 +477,7 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     // The first dream shows the keys.
     if run.depth == 1 && f.save.settings.hints && f.dream_clock < 40.0 {
         let k = (1.0 - (f.dream_clock - 34.0).max(0.0) / 6.0).clamp(0.0, 1.0);
-        let keys = ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[L] hold: calm a fear", "[F] strike", "[ESC / P] pause"];
+        let keys = if crate::padkeys::on() { ["[LEFT STICK] move", "[A] jump", "[X] ability 1", "[Y] ability 2", "[D-PAD DOWN] hold: calm a fear", "[B] strike", "[START] pause"] } else { ["[WASD] move", "[SPACE] jump", "[SHIFT] ability 1", "[E] ability 2", "[L] hold: calm a fear", "[F] strike", "[ESC / P] pause"] };
         for (i, l) in keys.iter().enumerate() {
             text(p, Pos2::new(36.0 * u, m.h - 66.0 * u - (keys.len() - 1 - i) as f32 * 20.0 * u), Align2::LEFT_BOTTOM, l, 15.0 * u, a(PAPER, 0.8 * k));
         }
@@ -504,13 +506,14 @@ pub fn draw_hud(p: &Painter, m: &Metrics, f: &Flow, t: f32) {
     };
     for (i, ab) in sim.mods.abilities.iter().enumerate().take(slots) {
         let Some(ab) = ab else { continue };
-        let key = if sim.mods.deck_mode { format!("{}", i + 1) } else if i == 0 { "SHIFT".to_string() } else { "E".to_string() };
+        let pad = crate::padkeys::on();
+        let key = if pad && i < 2 { (if i == 0 { "X" } else { "Y" }).to_string() } else if sim.mods.deck_mode { format!("{}", i + 1) } else if i == 0 { "SHIFT".to_string() } else { "E".to_string() };
         let cd = sim.p.cd[i];
         let k = if cd > 0.0 { (cd / (ab.cooldown() * sim.mods.cd_mul)).clamp(0.0, 1.0) } else { 0.0 };
         chip(&ab.name().to_lowercase(), &key, k, (cd > 0.0).then(|| format!("{cd:.0}")), CYAN);
     }
     let sk = (1.0 - sim.p.strike_cd / 0.45).clamp(0.0, 1.0);
-    chip("strike", "F", if sk < 1.0 { 1.0 - sk } else { 0.0 }, None, CYAN);
+    chip("strike", if crate::padkeys::on() { "B" } else { "F" }, if sk < 1.0 { 1.0 - sk } else { 0.0 }, None, CYAN);
     if sim.mods.deck_mode && f.hand_rank != crate::cards::HandRank::None {
         let pulse = 0.75 + 0.25 * (t * 3.0).sin();
         text(p, Pos2::new(20.0 * u, chip_y - 6.0 * u), Align2::LEFT_BOTTOM, &format!("{}  {}", f.hand_rank.name(), f.hand_rank.mult_label()), 16.0 * u, a(GOLD, pulse));

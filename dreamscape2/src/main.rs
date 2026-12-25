@@ -1,6 +1,7 @@
 //! DREAMSCAPE: a PS2-style dream-escape roguelike, rebuilt on the Dust engine.
 
 mod audio;
+mod padkeys;
 mod basement;
 mod beings;
 mod chart;
@@ -1593,6 +1594,7 @@ impl Game for Dreamscape {
     fn handle_event(&mut self, _ctx: &mut Context, _event: &SdlEvent) {}
 
     fn update(&mut self, ctx: &mut Context, real_dt: f32) -> Result<()> {
+        padkeys::set(ctx.input.controller_connected() && ctx.input.last_device() == dust_engine::input::Device::Controller);
         let shot = self.opts.shot.is_some();
         let dt = if shot { 1.0 / 30.0 } else { real_dt.min(0.1) };
         self.wall += dt;
