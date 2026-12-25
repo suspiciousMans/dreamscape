@@ -113,11 +113,11 @@ fn split_text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, core: Co
 }
 
 fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, col: Color32) -> Rect {
-    p.text(at, align, s, FontId::monospace(size), col)
+    p.text(at, align, &*crate::padkeys::tr(s), FontId::monospace(size), col)
 }
 
 fn wrap(p: &Painter, at: Pos2, width: f32, s: &str, size: f32, col: Color32) -> f32 {
-    let g = p.layout(s.to_string(), FontId::monospace(size), col, width);
+    let g = p.layout(crate::padkeys::tr(s).into_owned(), FontId::monospace(size), col, width);
     let h = g.size().y;
     p.galley(at, g, col);
     h
