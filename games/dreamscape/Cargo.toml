@@ -22,9 +22,14 @@ steamworks = { version = "0.13", optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
 
+[lib]
+name = "main"
+path = "src/android_lib.rs"
+crate-type = ["cdylib"]
+
 [[bin]]
 name = "dreamscape"
-path = "src/main.rs"
+path = "src/entry.rs"
 
 [features]
 # Keep DREAMSCAPE_* dev switches working in a release build (for testing a
