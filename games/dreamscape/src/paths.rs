@@ -58,6 +58,10 @@ pub fn data_dir() -> PathBuf {
     if cfg!(target_os = "emscripten") {
         return PathBuf::from("/persist");
     }
+    // Android: app-private storage, chosen by `engine::platform::android::init`.
+    if let Some(d) = std::env::var_os("DREAMSCAPE_ANDROID_SAVES") {
+        return PathBuf::from(d);
+    }
     if cfg!(debug_assertions) {
         return PathBuf::from(REPO_PREFIX.trim_end_matches('/'));
     }

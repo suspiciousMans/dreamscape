@@ -14,3 +14,9 @@ target/
 
 # crash reports written by crash.rs
 crash-*.txt
+android/app/src/main/jniLibs/
+android/app/src/main/assets/
+android/app/src/main/java/org/
+android/app/build/
+android/.gradle/
+android/local.properties

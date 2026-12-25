@@ -14762,6 +14762,35 @@ impl DreamscapeGame {
     }
 }
 
+/// Android entry point: SDL's Java activity loads this library and calls
+/// `SDL_main`. Unpack the assets, point saves at app storage, run the game.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn SDL_main(
+    _argc: std::os::raw::c_int,
+    _argv: *mut *mut std::os::raw::c_char,
+) -> std::os::raw::c_int {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("dreamscape")
+            .with_max_level(log::LevelFilter::Info),
+    );
+    match engine::platform::android::init("dreamscape") {
+        Ok((_, saves)) => std::env::set_var("DREAMSCAPE_ANDROID_SAVES", saves),
+        Err(e) => {
+            log::error!("asset setup failed: {e:#}");
+            return 1;
+        }
+    }
+    match main() {
+        Ok(()) => 0,
+        Err(e) => {
+            log::error!("game exited with error: {e:#}");
+            1
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     init_logging();
     crash::install();
